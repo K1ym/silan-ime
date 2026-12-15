@@ -1,6 +1,7 @@
 package io.silan.ime
 
 import android.content.Intent
+import android.content.SharedPreferences
 import android.inputmethodservice.InputMethodService
 import android.os.Build
 import android.text.InputType
@@ -19,8 +20,12 @@ class SilanImeService : InputMethodService() {
     private var bar: CandidateBar? = null
     private var popupOverlay: KeyPopupOverlay? = null
     private var contentColumn: LinearLayout? = null
+    private lateinit var feedback: FeedbackController
     private var topOverflowPx = 0
     private val insetLoc = IntArray(2)
+    private val prefsListener = SharedPreferences.OnSharedPreferenceChangeListener { _, _ ->
+        feedback.reload()
+    }
 
     private var zh = true
     private var symbols = false
@@ -29,7 +34,14 @@ class SilanImeService : InputMethodService() {
 
     override fun onCreate() {
         super.onCreate()
+        feedback = FeedbackController(this)
+        FeelPrefs.prefs(this).registerOnSharedPreferenceChangeListener(prefsListener)
         RimeEngine.start(this) { refresh() }
+    }
+
+    override fun onDestroy() {
+        FeelPrefs.prefs(this).unregisterOnSharedPreferenceChangeListener(prefsListener)
+        super.onDestroy()
     }
 
     override fun onCreateInputView(): View {
@@ -46,6 +58,7 @@ class SilanImeService : InputMethodService() {
         val keyboard = KeyboardView(
             this,
             palette,
+            feedback,
             onKey = ::onKey,
             onMoveCursor = ::onMoveCursor,
             onClearSwipe = ::onClearSwipe,
@@ -110,6 +123,7 @@ class SilanImeService : InputMethodService() {
 
     override fun onStartInputView(info: EditorInfo, restarting: Boolean) {
         super.onStartInputView(info, restarting)
+        feedback.reload()
         popupOverlay?.clearAll()
         if (RimeEngine.ready) Rime.clearComposition()
         composing = false

@@ -5,10 +5,8 @@ import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Path
-import android.os.Build
 import android.os.Handler
 import android.os.Looper
-import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
 import kotlin.math.abs
@@ -18,6 +16,7 @@ import kotlin.math.hypot
 class KeyboardView(
     context: Context,
     private val palette: Palette,
+    private val feedback: FeedbackController,
     private val onKey: (String) -> Unit,
     private val onMoveCursor: (Int) -> Unit = {},
     private val onClearSwipe: () -> Unit = {},
@@ -78,7 +77,7 @@ class KeyboardView(
         override fun run() {
             if (activePlaced?.key?.code != "del" || delSwipeCleared) return
             delRepeated = true
-            performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+            feedback.play(this@KeyboardView, KeyFeedbackKind.DELETE)
             onKey("del")
             repeater.postDelayed(this, FeelDimens.DEL_REPEAT_INTERVAL_MS)
         }
@@ -91,8 +90,12 @@ class KeyboardView(
         val shown = popupOverlay?.showLongPressStrip(options, anchor) ?: false
         if (shown) {
             inLongPressPopup = true
-            performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+            feedback.play(this@KeyboardView, KeyFeedbackKind.LONG_PRESS)
         }
+    }
+
+    init {
+        isHapticFeedbackEnabled = true
     }
 
     override fun onMeasure(widthSpec: Int, heightSpec: Int) {
@@ -231,15 +234,6 @@ class KeyboardView(
         }
     }
 
-    private fun cursorTickHaptic() {
-        val constant = when {
-            Build.VERSION.SDK_INT >= 34 -> HapticFeedbackConstants.SEGMENT_FREQUENT_TICK
-            Build.VERSION.SDK_INT >= 27 -> HapticFeedbackConstants.TEXT_HANDLE_MOVE
-            else -> HapticFeedbackConstants.CLOCK_TICK
-        }
-        performHapticFeedback(constant)
-    }
-
     private fun press(target: PlacedKey, pointerId: Int, x: Float, y: Float) {
         activePlaced = target
         activePointerId = pointerId
@@ -253,7 +247,7 @@ class KeyboardView(
         delSwipeCleared = false
         updatePreview(target)
         scheduleLongPress(target)
-        performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+        feedback.play(this, feedbackKindForKey(target.key.code))
         if (target.key.code == "del") {
             repeater.postDelayed(repeatDelete, FeelDimens.DEL_REPEAT_INITIAL_DELAY_MS)
         }
@@ -270,7 +264,7 @@ class KeyboardView(
                 spaceAccumDx = 0f
                 spaceLastDir = if (dx > 0f) 1 else -1
                 onMoveCursor(spaceLastDir)
-                cursorTickHaptic()
+                feedback.play(this, KeyFeedbackKind.CURSOR_STEP)
                 return
             }
             // Only leave spacebar if moving clearly upward onto another key; horizontal drag stays on spacebar.
@@ -310,7 +304,7 @@ class KeyboardView(
             val stepDir = if (spaceAccumDx > 0f) 1 else -1
             spaceAccumDx -= stepDir * stepPx
             onMoveCursor(stepDir)
-            cursorTickHaptic()
+            feedback.play(this, KeyFeedbackKind.CURSOR_STEP)
         }
     }
 
@@ -325,12 +319,7 @@ class KeyboardView(
             delSwipeCleared = true
             repeater.removeCallbacks(repeatDelete)
             activePlaced = null
-            val constant = if (Build.VERSION.SDK_INT >= 30) {
-                HapticFeedbackConstants.CONFIRM
-            } else {
-                HapticFeedbackConstants.LONG_PRESS
-            }
-            performHapticFeedback(constant)
+            feedback.play(this, KeyFeedbackKind.CLEAR_SWIPE)
             onClearSwipe()
         }
     }
@@ -409,7 +398,7 @@ class KeyboardView(
                         when {
                             inLongPressPopup -> {
                                 val changed = popupOverlay?.updateLongPressSelection(x + overlayOffsetX()) ?: false
-                                if (changed) performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                if (changed) feedback.play(this, KeyFeedbackKind.LONG_PRESS_TICK)
                             }
                             activePlaced?.key?.code == "space" || inSpaceCursorDrag -> handleSpaceMove(x, y, cfg)
                             activePlaced?.key?.code == "del" || delSwipeCleared -> handleDeleteMove(x, y)

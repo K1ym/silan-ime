@@ -56,4 +56,8 @@ object FeelDimens {
     const val DEL_SWIPE_MIN_LEFT_DP = 16f
     const val DEL_SWIPE_MIN_UP_DP = 12f
     const val DEL_SWIPE_THRESHOLD_DP = 36f
+
+    // Keypress audio volumes (0f..1f)
+    const val SOUND_VOLUME_LIGHT = 0.35f
+    const val SOUND_VOLUME_MEDIUM = 0.70f
 }
