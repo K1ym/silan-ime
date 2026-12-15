@@ -1,0 +1,316 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Silan 输入法原型</title>
+<meta name="claude:search" content="Silan 输入法的可交互原型：一个手机聊天界面，下方是 Silan 键盘。可以打拼音出候选，按住麦克风模拟说话后自动整理成书面文字，也可以点 Silan 标志让她替你写好回复。类似微信输入法、豆包输入法这类带 AI 的手机输入法。">
+<style>
+:root{color-scheme:light dark;
+--page:light-dark(#F7F7F8,#161618);
+--chat:light-dark(#EDEDF0,#161618);
+--bub:light-dark(#FFFFFF,#26262A);
+--mine:light-dark(#DCE6F5,#24344F);
+--bar:light-dark(#F7F7F8,#1E1E21);
+--fieldbg:light-dark(#FFFFFF,#2A2A2E);
+--kb:light-dark(#D5D7DC,#1E1E21);
+--key:light-dark(#FFFFFF,#46464C);
+--fnk:light-dark(#ADB1B9,#2E2E33);
+--keysh:light-dark(#8E9097,#0E0E10);
+--ink:light-dark(#18181B,#F2F2F4);
+--ink2:light-dark(#636369,#9C9CA4);
+--ink3:light-dark(#8E8E95,#71717A);
+--line:light-dark(#E4E4E8,#313138);
+--btn:light-dark(#18181B,#F4F4F5);
+--btnink:light-dark(#FFFFFF,#161618);
+--cobalt:light-dark(#2F5FA8,#7AA7EB);
+--wash:light-dark(#DCE6F5,#2B4066);
+--halo:light-dark(rgba(24,24,27,.10),rgba(244,244,245,.14));
+}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--page);color:var(--ink);font:14px/1.55 -apple-system,"PingFang SC","Noto Sans CJK SC","Microsoft YaHei",system-ui,sans-serif;overflow-x:clip}
+button{font:inherit;color:inherit;cursor:pointer;-webkit-tap-highlight-color:transparent}
+button:focus-visible{outline:1.5px solid var(--cobalt);outline-offset:1px}
+svg{display:block}
+.stage{display:flex;gap:48px;justify-content:center;align-items:center;min-height:100dvh;padding:24px 16px}
+.note{max-width:300px}
+.note h1{font-size:20px;line-height:1.3;margin:0 0 10px}
+.note p{color:var(--ink2);margin:0 0 14px}
+.note ol{margin:0 0 14px;padding-left:18px}
+.note li{margin-bottom:6px}
+.note small{color:var(--ink3);font-size:13px}
+.phone{width:390px;height:min(844px,calc(100dvh - 48px));display:flex;flex-direction:column;overflow:hidden;border-radius:28px;border:1px solid var(--line);background:var(--chat);user-select:none;-webkit-user-select:none}
+.top{height:48px;flex:none;display:flex;align-items:center;gap:6px;padding:0 10px;background:var(--bar);border-bottom:1px solid var(--line)}
+.top b{flex:1;text-align:center;font-size:16px;margin-right:30px}
+.top svg{width:24px;height:24px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.chat{flex:1;overflow:auto;padding:12px 12px 16px;display:flex;flex-direction:column;gap:12px}
+.tip{align-self:center;font-size:12px;color:var(--ink3)}
+.m{display:flex;gap:8px;align-items:flex-start;max-width:86%}
+.m p{margin:0;padding:9px 12px;border-radius:10px;background:var(--bub);font-size:16px;line-height:1.45;user-select:text}
+.m.me{align-self:flex-end;flex-direction:row-reverse}
+.m.me p{background:var(--mine)}
+.av{width:36px;height:36px;flex:none;border-radius:8px;display:grid;place-items:center;background:light-dark(#C9CED8,#3A3A40);font-weight:600}
+.bar{flex:none;display:flex;align-items:flex-end;gap:8px;padding:8px 10px;background:var(--bar);border-top:1px solid var(--line)}
+.field{flex:1;min-height:40px;max-height:110px;overflow:auto;background:var(--fieldbg);border-radius:8px;padding:9px 11px;font-size:16px;line-height:1.4;word-break:break-word}
+.field u{text-decoration:underline dotted var(--ink3);text-underline-offset:3px}
+.caret{display:inline-block;width:2px;height:19px;margin-left:1px;vertical-align:-4px;background:var(--cobalt);border-radius:1px}
+.seg.tidy{color:var(--ink3)}
+.seg.fresh{animation:wash 1.6s ease-out 1}
+@keyframes wash{from{background:var(--wash)}to{background:transparent}}
+.kb{flex:none;background:var(--kb);padding:0 4px calc(8px + env(safe-area-inset-bottom))}
+.tool{height:46px;display:flex;align-items:center;gap:8px;padding:0 4px}
+.mark{width:32px;height:32px;flex:none;border:0;background:none;padding:3px;border-radius:8px}
+.mark svg{width:26px;height:26px}
+.msg{flex:1;font-size:14px;color:var(--ink2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.msg.dim{color:var(--ink3);font-size:13px}
+.chip{flex:none;height:30px;padding:0 12px;border-radius:15px;border:0;background:var(--key);font-size:13px}
+.mic{position:relative;width:36px;height:36px;flex:none;border:0;border-radius:18px;background:none;display:grid;place-items:center;touch-action:none}
+.mic svg{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;position:relative}
+.mic::before{content:"";position:absolute;right:0;top:0;height:36px;width:36px;border-radius:18px;background:transparent;transition:width .5s ease-out,background .3s}
+.mic.on{color:var(--btnink)}
+.mic.on::before{background:var(--btn)}
+.mic.on::after{content:"";position:absolute;right:0;top:-4px;height:44px;width:170px;border-radius:22px;background:var(--halo);z-index:-1}
+.mic.on{z-index:0}
+.cands{flex:1;display:flex;gap:2px;overflow-x:auto;scrollbar-width:none}
+.cand{flex:none;height:38px;padding:0 12px;border:0;background:none;font-size:19px;border-radius:6px}
+.cand:first-child{color:var(--cobalt)}
+.cand:active{background:var(--fnk)}
+.keys{height:216px}
+.row{display:flex;gap:6px;justify-content:center;margin-top:10px}
+.row:first-child{margin-top:2px}
+.row.r2{padding:0 18px}
+.k{flex:1 1 0;height:44px;border:0;border-radius:6px;background:var(--key);box-shadow:0 1px 0 var(--keysh);font-size:20px;display:grid;place-items:center;padding:0;touch-action:manipulation}
+.k:active{background:var(--fnk)}
+.k.fn{background:var(--fnk);font-size:15px}
+.k.fn:active{background:var(--key)}
+.k svg{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linejoin:round;stroke-linecap:round}
+.k.w13{flex-grow:1.35}.k.w15{flex-grow:1.6}.k.w4{flex-grow:4.2;font-size:13px;color:var(--ink2)}
+.k.ret.on{background:var(--btn);color:var(--btnink)}
+.k.caps{background:var(--key)}
+.zh b{font-size:16px}.zh span{font-size:11px;color:var(--ink3);margin-left:1px}
+.panel{height:262px;display:flex;flex-direction:column;gap:8px;padding:8px 6px 0;overflow:auto}
+.phead{display:flex;align-items:center;gap:8px;font-weight:600;font-size:15px}
+.phead svg.logo{width:22px;height:22px}
+.x{margin-left:auto;width:32px;height:32px;border:0;border-radius:16px;background:var(--fnk);display:grid;place-items:center}
+.x svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round}
+.ctx{font-size:13px;color:var(--ink2);margin-top:-2px}
+.asks{display:flex;flex-direction:column;gap:6px}
+.ask{text-align:left;padding:8px 12px;border-radius:10px;border:0;background:var(--key);font-size:15px}
+.ask:active{background:var(--fnk)}
+.pfield{display:flex;align-items:center;gap:8px;background:var(--key);border-radius:10px;padding:2px 2px 2px 12px;color:var(--ink3);font-size:15px;min-height:40px}
+.pfield span{flex:1}
+.pfield.hear span{color:var(--ink)}
+.quote{font-size:13px;color:var(--ink2)}
+.draft{background:var(--key);border-radius:12px;padding:11px 12px;font-size:16px;line-height:1.5}
+.draft.fresh{animation:wash 1.6s ease-out 1}
+.basis{font-size:12px;color:var(--ink2);margin:0;padding:0;list-style:none}
+.basis li::before{content:"· "}
+.acts{display:flex;gap:8px;padding-bottom:8px}
+.pbtn{height:40px;padding:0 14px;border-radius:20px;border:1px solid light-dark(#A9ACB4,#4A4A50);background:transparent;font-size:14px;white-space:nowrap}
+.pbtn.main{flex:1;background:var(--btn);color:var(--btnink);border:0}
+.ph span{display:block;height:12px;border-radius:6px;background:var(--fnk);margin:10px 0}
+@media (max-width:720px){
+ .stage{padding:0;display:block}
+ .note{display:none}
+ .phone{width:100%;height:100dvh;border-radius:0;border:0}
+}
+@media (prefers-reduced-motion:reduce){.seg.fresh,.draft.fresh{animation:none}.mic::before{transition:none}}
+</style>
+</head>
+<body>
+<div class="stage">
+  <div class="note">
+    <h1>Silan 输入法 · 原型</h1>
+    <p>一个手机聊天界面，下面是 Silan 键盘。可以试两件事：</p>
+    <ol>
+      <li><b>说话就成文</b>：按住右上角麦克风说话，松手后口语会整理成书面文字。</li>
+      <li><b>在输入框里叫 Silan</b>：点左上角的 Silan 标志，选一句指令，她会写好回复。</li>
+    </ol>
+    <p>也可以直接打拼音（内置了一个很小的词表）。</p>
+    <small>语音为模拟演示；对话、日历都是示例数据。</small>
+  </div>
+  <div class="phone">
+    <div class="top"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg><b>林舟</b></div>
+    <div class="chat" id="chat">
+      <div class="tip">原型 · 语音为模拟，对话为示例</div>
+      <div class="m"><div class="av">林</div><p>周四下午有空吗？</p></div>
+      <div class="m"><div class="av">林</div><p>想跟你过一下新版方案，大概一个小时</p></div>
+    </div>
+    <div class="bar"><div class="field" id="field"></div></div>
+    <div class="kb" id="kb"></div>
+  </div>
+</div>
+<script>
+{
+const MARK='<svg class="logo" viewBox="0 0 1024 1024" aria-hidden="true"><rect width="1024" height="1024" rx="225" fill="#2F5FA8"/><path d="M637.7 554C637.9 547.4 638.4 540.9 639.3 534.5C643.4 506 655.3 479.9 674.9 458.1C694.6 436.3 721.9 418.8 754.1 407C786.2 395.3 823.2 389.1 860.2 389.1L860.2 737.7C792.5 737.7 737.7 792.5 737.7 860.2L401.2 860.2C398.5 847.7 396.9 834.6 396.4 821C395.2 786.8 400.7 749.8 412.2 714.6C423.6 679.4 440.8 646.2 462 619.2C483.2 592.3 508.2 571.7 535 559.8C561.8 547.8 590.3 544.6 618.7 549.5C625.1 550.6 631.4 552.1 637.7 554Z" fill="#fff"/></svg>';
+const MIC='<svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21"/></svg>';
+const DEL='<svg viewBox="0 0 24 24"><path d="M9 5h11v14H9l-6-7z"/><path d="M12.5 9.5l5 5m0-5l-5 5"/></svg>';
+const SHIFT='<svg viewBox="0 0 24 24"><path d="M12 4l8 8h-4.5v7h-7v-7H4z"/></svg>';
+const X='<svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg>';
+
+const LEX={ni:'你 呢 泥',hao:'好 号 浩',nihao:'你好',wo:'我 握',zhou:'周 州 舟',si:'四 是 思',zhousi:'周四',xiawu:'下午',xia:'下 夏',wu:'午 五 无',keyi:'可以',ke:'可 课 客',yi:'一 以 已',ma:'吗 妈 马',ba:'吧 把 八',haode:'好的',de:'的 得 地',shi:'是 时 事',bu:'不 部',guo:'过 国',fangan:'方案',fang:'方 放',an:'案 安',mingtian:'明天',xiexie:'谢谢',zai:'在 再',wan:'晚 完 万',yidian:'一点',danshi:'但是',meiwenti:'没问题',dian:'点 电',san:'三',ban:'半 办',hui:'会 回',you:'有 又',ge:'个 各',kong:'空',le:'了',xing:'行 型',dou:'都',yihou:'以后',zhihou:'之后',zhiqian:'之前',xiaoshi:'小时',jintian:'今天',women:'我们',ta:'他 她',kan:'看',tian:'天',ming:'明 名',keyia:'可以啊',meishi:'没事',dao:'到 道',shihou:'时候'};
+
+const RAW='嗯，那个，周四下午可以啊，就是呃，三点之前我有个会，那个，四点吧，不对，四点半，四点半以后都行。';
+const POL='周四下午可以，不过三点前我有个会，四点半以后都行。';
+const RAW_TOK=RAW.match(/.{1,2}/gu);
+
+const ASKS=[
+ {q:'帮我回他周四可以，但要晚一点',d:['周四可以呀，不过我三点前有个会，四点半之后过方案行吗？一个小时没问题。','可以的，周四四点半以后我都有空，到时候一起过一下方案？','周四行，四点半以后吧，三点前我在开会。'],s:'周四四点半后可以～',b:['你的日历：周四 14:00–15:30 产品周会','你跟林舟说话一向随意，常用「呀」「行」']},
+ {q:'问他方案文档发我没',d:['对了，新版方案的文档方便先发我一份吗？我提前看看。','方案文档能先发我吗？我先过一遍。'],s:'文档先发我看看？',b:['上周林舟说「方案周三前出初稿」，你还没收到附件']},
+ {q:'礼貌推到下周',d:['周四我这边排满了，下周一或周二下午可以吗？方案我先看着。','这周四实在排不开，下周初找个下午过一下？'],s:'周四排满了，下周初可以吗？',b:['你的日历：周四下午已排满','下周一、周二下午空闲']}
+];
+
+const S={text:'',buf:'',zh:true,sym:false,caps:false,mode:'idle',seg:null,panel:null,sent:0};
+const $=id=>document.getElementById(id);
+const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[c]);
+
+function cands(b){
+  for(let n=b.length;n>0;n--){const p=b.slice(0,n);if(LEX[p])return LEX[p].split(' ').map(w=>({w,n})).concat(n===b.length?[{w:b,n}]:[]);}
+  return [{w:b,n:b.length}];
+}
+function segText(){return S.seg?(S.seg.cur==='pol'?S.seg.pol:S.seg.raw):''}
+function finalizeSeg(){if(S.seg&&S.mode!=='listen'&&S.mode!=='tidying'){S.text+=segText();S.seg=null;S.mode='idle';}}
+function commitBuf(){if(S.buf){S.text+=cands(S.buf)[0].w;S.buf='';}}
+function hasText(){return !!(S.text||segText()||S.buf)}
+
+function renderField(){
+  let h=esc(S.text);
+  if(S.seg)h+=`<span class="seg ${S.seg.cls||''}">${esc(segText())}</span>`;
+  if(S.buf)h+=`<u>${esc(S.buf)}</u>`;
+  $('field').innerHTML=h+'<i class="caret"></i>';
+  $('field').scrollTop=1e5;
+}
+function micBtn(on){return `<button class="mic${on?' on':''}" id="mic" aria-label="按住说话">${MIC}</button>`}
+function markBtn(){return `<button class="mark" id="mark" aria-label="叫 Silan">${MARK}</button>`}
+function toolHTML(){
+  if(S.buf)return `<div class="cands">${cands(S.buf).map((c,i)=>`<button class="cand" data-c="${i}">${esc(c.w)}</button>`).join('')}</div>`;
+  if(S.mode==='listen')return `<span class="msg">正在听…松手后整理</span>${micBtn(true)}`;
+  if(S.mode==='tidying')return `<span class="msg">正在整理成书面文字…</span>${micBtn()}`;
+  if(S.mode==='tidied'){const p=S.seg.cur==='pol';return `${markBtn()}<span class="msg">${p?'已整理 · 聊天语气':'这是你的原话'}</span><button class="chip" id="undo">${p?'看原话':'用整理版'}</button>${micBtn()}`;}
+  return `${markBtn()}<span class="msg dim">${hasText()||S.sent?'':'点 Silan 让她帮你写 · 按住麦克风说话'}</span>${micBtn()}`;
+}
+function keysHTML(){
+  const L=S.sym?['1234567890','-/:;()¥@“”','。，、？！.']:['qwertyuiop','asdfghjkl','zxcvbnm'];
+  const key=c=>`<button class="k" data-k="${esc(c)}">${esc(S.sym||S.caps||!S.zh?(S.caps?c.toUpperCase():c):c.toUpperCase())}</button>`;
+  const r3left=S.sym?'<button class="k fn w13" tabindex="-1"></button>':`<button class="k fn w13${S.caps?' caps':''}" data-k="shift" aria-label="大写">${SHIFT}</button>`;
+  const on=hasText()&&!S.buf;
+  return `<div class="keys">
+  <div class="row">${[...L[0]].map(key).join('')}</div>
+  <div class="row${S.sym?'':' r2'}">${[...L[1]].map(key).join('')}</div>
+  <div class="row">${r3left}${[...L[2]].map(key).join('')}<button class="k fn w13" data-k="del" aria-label="删除">${DEL}</button></div>
+  <div class="row"><button class="k fn w13" data-k="sym">${S.sym?(S.zh?'拼音':'ABC'):'123'}</button><button class="k" data-k="，">，</button><button class="k w4" data-k="space">Silan 输入法</button><button class="k zh" data-k="lang"><b>${S.zh?'中':'英'}</b><span>${S.zh?'英':'中'}</span></button><button class="k fn w15 ret${on?' on':''}" data-k="ret">${S.buf?'确定':'发送'}</button></div>
+  </div>`;
+}
+function panelHTML(){
+  const P=S.panel,A=ASKS[P.a||0];
+  let h=`<div class="phead">${MARK}Silan<button class="x" id="pclose" aria-label="关闭">${X}</button></div>`;
+  if(P.stage==='ask'||P.stage==='hear'){
+    h+=`<div class="ctx">在和 林舟 聊 · 他问周四下午能不能过方案</div>`;
+    h+=`<div class="pfield${P.stage==='hear'?' hear':''}"><span>${P.stage==='hear'?esc(P.heard)+'…':'按住说一句，或选下面一个'}</span>${micBtn(P.stage==='hear').replace('id="mic"','id="pmic"')}</div>`;
+    if(P.stage==='ask')h+=`<div class="asks">${ASKS.map((a,i)=>`<button class="ask" data-a="${i}">${esc(a.q)}</button>`).join('')}</div>`;
+  }else if(P.stage==='write'){
+    h+=`<div class="quote">「${esc(A.q)}」</div><div class="msg">Silan 在写…</div><div class="ph"><span style="width:92%"></span><span style="width:70%"></span><span style="width:38%"></span></div>`;
+  }else{
+    const t=P.short?A.s:A.d[P.i%A.d.length];
+    h+=`<div class="quote">「${esc(A.q)}」</div><div class="draft fresh">${esc(t)}</div><ul class="basis">${A.b.map(x=>`<li>${esc(x)}</li>`).join('')}</ul>
+    <div class="acts"><button class="pbtn main" id="put">放进输入框</button><button class="pbtn" id="alt">换个说法</button><button class="pbtn" id="short">${P.short?'正常长度':'短一点'}</button></div>`;
+  }
+  return `<div class="panel">${h}</div>`;
+}
+function render(){
+  renderField();
+  $('kb').innerHTML=S.panel?panelHTML():`<div class="tool">${toolHTML()}</div>${keysHTML()}`;
+}
+function softRender(){renderField();const t=document.querySelector('.tool');if(t)t.innerHTML=toolHTML();const r=document.querySelector('.ret');if(r){r.classList.toggle('on',hasText()&&!S.buf);r.textContent=S.buf?'确定':'发送';}}
+
+function send(){
+  finalizeSeg();commitBuf();
+  const t=S.text.trim();if(!t)return;
+  addMsg(t,true);S.text='';S.sent++;render();
+  if(S.sent===1)setTimeout(()=>addMsg('好，那就四点半，我来订会议室',false),1400);
+}
+function addMsg(t,me){
+  const d=document.createElement('div');d.className='m'+(me?' me':'');
+  d.innerHTML=(me?'':'<div class="av">林</div>')+`<p>${esc(t)}</p>`;
+  $('chat').appendChild(d);$('chat').scrollTop=1e5;
+}
+function press(k){
+  if(k==='shift'){S.caps=!S.caps;return render();}
+  if(k==='sym'){commitBuf();S.sym=!S.sym;return render();}
+  if(k==='lang'){commitBuf();S.zh=!S.zh;S.sym=false;return render();}
+  if(k==='ret'){if(S.buf){S.text+=S.buf;S.buf='';return render();}return send();}
+  finalizeSeg();
+  if(k==='del'){if(S.buf)S.buf=S.buf.slice(0,-1);else S.text=[...S.text].slice(0,-1).join('');return render();}
+  if(k==='space'){if(S.buf){pick(0);return;}S.text+=' ';return render();}
+  if(/^[a-z]$/.test(k)&&!S.sym){
+    if(S.zh)S.buf+=k;else{S.text+=S.caps?k.toUpperCase():k;}
+    if(S.caps){S.caps=false;return render();}
+    return softRender();
+  }
+  commitBuf();S.text+=k;render();
+}
+function pick(i){const c=cands(S.buf)[i];if(!c)return;S.text+=c.w;S.buf=S.buf.slice(c.n);render();}
+
+let timer=null,held=false;
+function stream(text,onTick,onDone){
+  const parts=text.match(/.{1,2}/gu);let i=0;clearInterval(timer);
+  timer=setInterval(()=>{if(i<parts.length)onTick(parts[i++]);else{clearInterval(timer);timer=null;onDone();}},140);
+}
+function micDown(){
+  if(S.mode==='listen'||S.mode==='tidying')return;
+  finalizeSeg();commitBuf();held=true;
+  S.mode='listen';S.seg={raw:'',pol:POL,cur:'raw',cls:''};render();
+  stream(RAW,p=>{S.seg.raw+=p;renderField();},()=>{if(!held)tidy();});
+}
+function tidy(){
+  S.mode='tidying';S.seg.cls='tidy';softRender();
+  setTimeout(()=>{S.seg.cur='pol';S.seg.cls='fresh';S.mode='tidied';render();},700);
+}
+function pmicDown(){
+  const P=S.panel;if(P.stage!=='ask')return;
+  held=true;P.stage='hear';P.heard='';P.a=0;render();
+  stream(ASKS[0].q,p=>{P.heard+=p;const s=document.querySelector('.pfield span');if(s)s.textContent=P.heard+'…';},()=>{if(!held)write();});
+}
+function write(){const P=S.panel;if(!P)return;P.stage='write';render();setTimeout(()=>{if(S.panel!==P)return;P.stage='draft';P.i=0;P.short=false;render();},1100);}
+addEventListener('pointerup',()=>{
+  if(!held)return;held=false;
+  if(S.mode==='listen'&&!timer)tidy();
+  if(S.panel&&S.panel.stage==='hear'&&!timer)write();
+});
+addEventListener('pointercancel',()=>dispatchEvent(new Event('pointerup')));
+
+$('kb').addEventListener('pointerdown',e=>{
+  const t=e.target.closest('button');if(!t)return;
+  if(t.id==='mic'){e.preventDefault();return micDown();}
+  if(t.id==='pmic'){e.preventDefault();return pmicDown();}
+  if(t.dataset.k){e.preventDefault();return press(t.dataset.k);}
+  if(t.dataset.c){e.preventDefault();return pick(+t.dataset.c);}
+});
+$('kb').addEventListener('click',e=>{
+  const t=e.target.closest('button');if(!t)return;
+  const P=S.panel;
+  if(t.id==='undo'){S.seg.cur=S.seg.cur==='pol'?'raw':'pol';S.seg.cls=S.seg.cur==='pol'?'fresh':'';render();}
+  else if(t.id==='mark'){finalizeSeg();commitBuf();S.panel={stage:'ask'};render();}
+  else if(t.id==='pclose'){S.panel=null;render();}
+  else if(t.dataset.a){S.panel={stage:'ask',a:+t.dataset.a};write();}
+  else if(t.id==='alt'){P.i++;P.short=false;render();}
+  else if(t.id==='short'){P.short=!P.short;render();}
+  else if(t.id==='put'){const A=ASKS[P.a||0];S.text=P.short?A.s:A.d[P.i%A.d.length];S.panel=null;render();}
+});
+addEventListener('keydown',e=>{
+  if(S.panel||e.metaKey||e.ctrlKey||e.altKey)return;
+  const k=e.key;
+  if(/^[a-zA-Z]$/.test(k)){press(k.toLowerCase());}
+  else if(k==='Backspace')press('del');
+  else if(k===' ')press('space');
+  else if(k==='Enter')press('ret');
+  else if(/^[1-9]$/.test(k)&&S.buf)pick(+k-1);
+  else return;
+  e.preventDefault();
+});
+render();
+}
+</script>
+</body>
+</html>
