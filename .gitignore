@@ -1,0 +1,24 @@
+.DS_Store
+*.log
+.env
+.env.local
+.idea/
+.vscode/
+.t3/
+.plans/
+# Rust
+target/
+# Android / Gradle
+.gradle/
+build/
+local.properties
+*.apk
+*.aab
+# Apple
+DerivedData/
+xcuserdata/
+*.xcarchive
+# Speech / language models are downloaded, never committed
+models/
+*.onnx
+*.gguf
