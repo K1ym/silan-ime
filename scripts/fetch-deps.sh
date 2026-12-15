@@ -2,8 +2,6 @@
 # Fetches the prebuilt librime static libraries and the Rime data the app ships.
 # Both are pinned; bump the revisions below on purpose.
 set -euo pipefail
-# Git Bash on Windows would rewrite the "/lib/abi/" sparse patterns into Windows paths.
-export MSYS_NO_PATHCONV=1
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 
 PREBUILT_REV=3f987c60ae1485a7b2a2cf7db301726af4700f29 # fcitx5-android/prebuilt, NDK 28.0.13004108
@@ -16,7 +14,8 @@ if [[ "$(cat "$P/.rev" 2>/dev/null)" != "$PREBUILT_REV" || ! -f "$P/librime/${AB
   git init -q "$P"
   git -C "$P" remote add origin https://github.com/fcitx5-android/prebuilt.git
   patterns=()
-  for l in "${LIBS[@]}"; do for a in "${ABIS[@]}"; do patterns+=("/$l/$a/"); done; done
+  # No leading slash: Git Bash would rewrite "/x/" into a Windows path.
+  for l in "${LIBS[@]}"; do for a in "${ABIS[@]}"; do patterns+=("$l/$a/"); done; done
   git -C "$P" sparse-checkout set --no-cone "${patterns[@]}"
   git -C "$P" fetch -q --depth 1 --filter=blob:none origin "$PREBUILT_REV"
   git -C "$P" checkout -q FETCH_HEAD
