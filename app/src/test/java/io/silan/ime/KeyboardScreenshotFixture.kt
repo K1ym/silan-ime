@@ -1,0 +1,204 @@
+package io.silan.ime
+
+import android.content.Context
+import android.view.Gravity
+import android.view.View
+import android.widget.FrameLayout
+import android.widget.LinearLayout
+import app.cash.paparazzi.DeviceConfig
+import com.android.resources.Density
+import com.android.resources.NightMode
+import com.android.resources.ScreenOrientation
+
+enum class BoardFormFactor(
+    val id: String,
+    val widthDp: Int,
+    val heightDp: Int,
+    val smallestWidthDp: Int,
+    val isLandscape: Boolean,
+) {
+    PHONE_PORTRAIT("phone_portrait", 412, 915, 412, false),
+    PHONE_LANDSCAPE("phone_landscape", 915, 412, 412, true),
+    TABLET_PORTRAIT("tablet_portrait", 800, 1280, 800, false),
+    TABLET_LANDSCAPE("tablet_landscape", 1280, 800, 800, true),
+    ;
+
+    fun deviceConfig(theme: BoardTheme): DeviceConfig {
+        val density = Density.XHIGH // 320dpi (2.0x) keeps PNGs crisp while staying well under 5MB total.
+        val scale = density.dpiValue / 160
+        return DeviceConfig.PIXEL_6.copy(
+            screenWidth = widthDp * scale,
+            screenHeight = heightDp * scale,
+            xdpi = density.dpiValue,
+            ydpi = density.dpiValue,
+            density = density,
+            orientation = if (isLandscape) ScreenOrientation.LANDSCAPE else ScreenOrientation.PORTRAIT,
+            nightMode = if (theme == BoardTheme.DARK) NightMode.NIGHT else NightMode.NOTNIGHT,
+        )
+    }
+
+    override fun toString(): String = id
+}
+
+enum class BoardTheme(
+    val id: String,
+    val themeRes: String,
+) {
+    LIGHT("light", "android:Theme.Material.Light.NoActionBar"),
+    DARK("dark", "android:Theme.Material.NoActionBar"),
+    ;
+
+    override fun toString(): String = id
+}
+
+enum class BoardState(val id: String) {
+    LETTERS("letters"),
+    SYMBOLS("symbols"),
+    ZH_COMPOSING("zh_composing"),
+    ;
+
+    override fun toString(): String = id
+}
+
+internal data class ScreenshotKeyboardRig(
+    val root: FrameLayout,
+    val column: LinearLayout,
+    val bar: CandidateBar,
+    val keyboard: KeyboardView,
+    val overlay: KeyPopupOverlay,
+)
+
+internal fun buildKeyboardRig(
+    context: Context,
+    formFactor: BoardFormFactor,
+    state: BoardState,
+): ScreenshotKeyboardRig {
+    val palette = Palette.of(context)
+    val density = context.resources.displayMetrics.density
+    val spec = resolveKeyboardLayoutSpec(
+        smallestScreenWidthDp = formFactor.smallestWidthDp,
+        isLandscape = formFactor.isLandscape,
+    )
+    val screenWidthPx = (formFactor.widthDp * density).toInt()
+    val topOverflowPx = (FeelDimens.PREVIEW_TOP_OVERFLOW_DP * density).toInt()
+    val candidateBarHeightPx = (spec.candidateBarHeightDp * density).toInt()
+    val keyboardHeightPx = ((spec.padYDp * 2f + spec.rowHeightDp * 4f + spec.gapYDp * 3f) * density).toInt()
+    val bottomPadPx = (spec.bottomPadDp * density).toInt()
+    val totalHeightPx = topOverflowPx + candidateBarHeightPx + keyboardHeightPx + bottomPadPx
+
+    val bar = CandidateBar(
+        context = context,
+        palette = palette,
+        onPick = {},
+        onNextPage = {},
+        onMark = {},
+    ).apply {
+        maxWidthDp = spec.maxWidthDp
+    }
+
+    val overlay = KeyPopupOverlay(context, palette)
+    val keyboard = KeyboardView(
+        context = context,
+        palette = palette,
+        feedback = null,
+        perf = PerfTracker(enabled = false),
+        onKey = {},
+    ).apply {
+        popupOverlay = overlay
+        layoutSpec = spec
+        zhMode = true
+        upperCaseLabels = true
+        capsOn = false
+        returnActive = false
+    }
+
+    when (state) {
+        BoardState.LETTERS -> {
+            keyboard.rows = Layouts.letters(zh = true, returnLabel = "换行")
+            bar.show(emptyArray(), hasMore = false)
+            bar.setStatus("")
+        }
+        BoardState.SYMBOLS -> {
+            keyboard.rows = Layouts.symbols(zh = true, returnLabel = "换行")
+            bar.show(emptyArray(), hasMore = false)
+            bar.setStatus("")
+        }
+        BoardState.ZH_COMPOSING -> {
+            keyboard.rows = Layouts.letters(zh = true, returnLabel = "确定")
+            bar.show(
+                candidates = arrayOf("你好", "拟好", "尼好", "泥好", "你", "拟", "尼", "泥", "逆"),
+                hasMore = true,
+            )
+        }
+    }
+
+    val column = LinearLayout(context).apply {
+        orientation = LinearLayout.VERTICAL
+        gravity = Gravity.CENTER_HORIZONTAL
+        setBackgroundColor(palette.kb)
+        setPadding(0, 0, 0, bottomPadPx)
+        addView(
+            bar,
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                candidateBarHeightPx,
+            ),
+        )
+        addView(
+            keyboard,
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ),
+        )
+    }
+
+    val root = FrameLayout(context).apply {
+        layoutParams = FrameLayout.LayoutParams(
+            screenWidthPx,
+            FrameLayout.LayoutParams.WRAP_CONTENT,
+        )
+        clipChildren = false
+        clipToPadding = false
+        minimumWidth = screenWidthPx
+        addView(
+            column,
+            FrameLayout.LayoutParams(
+                screenWidthPx,
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+            ).apply { topMargin = topOverflowPx },
+        )
+        addView(
+            overlay,
+            FrameLayout.LayoutParams(
+                screenWidthPx,
+                totalHeightPx,
+            ),
+        )
+    }
+
+    return ScreenshotKeyboardRig(root, column, bar, keyboard, overlay)
+}
+
+internal fun ScreenshotKeyboardRig.afterLayout(block: (ScreenshotKeyboardRig) -> Unit) {
+    var applied = false
+    overlay.addOnLayoutChangeListener(
+        View.OnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+            if (applied || overlay.width <= 0) return@OnLayoutChangeListener
+            applied = true
+            block(this)
+        },
+    )
+}
+
+internal fun ScreenshotKeyboardRig.anchorInOverlay(code: String): KeyRect {
+    val target = requireNotNull(keyboard.placedKeyForTest(code)) { "Key '$code' not found in layout" }
+    val dx = (column.left + keyboard.left).toFloat()
+    val dy = (column.top + keyboard.top).toFloat()
+    return KeyRect(
+        left = target.rect.left + dx,
+        top = target.rect.top + dy,
+        right = target.rect.right + dx,
+        bottom = target.rect.bottom + dy,
+    )
+}

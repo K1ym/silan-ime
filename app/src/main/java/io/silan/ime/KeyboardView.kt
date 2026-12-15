@@ -16,9 +16,9 @@ import kotlin.math.hypot
 class KeyboardView(
     context: Context,
     private val palette: Palette,
-    private val feedback: FeedbackController,
-    private val perf: PerfTracker,
-    private val onKey: (String) -> Unit,
+    private val feedback: FeedbackController? = null,
+    private val perf: PerfTracker = PerfTracker(enabled = false),
+    private val onKey: (String) -> Unit = {},
     private val onMoveCursor: (Int) -> Unit = {},
     private val onClearSwipe: () -> Unit = {},
 ) : View(context) {
@@ -89,7 +89,7 @@ class KeyboardView(
             if (activePlaced?.key?.code != "del" || delSwipeCleared) return
             delRepeated = true
             perf.markKeyStart()
-            feedback.play(this@KeyboardView, KeyFeedbackKind.DELETE)
+            feedback?.play(this@KeyboardView, KeyFeedbackKind.DELETE)
             onKey("del")
             repeater.postDelayed(this, FeelDimens.DEL_REPEAT_INTERVAL_MS)
         }
@@ -102,7 +102,7 @@ class KeyboardView(
         val shown = popupOverlay?.showLongPressStrip(options, anchor) ?: false
         if (shown) {
             inLongPressPopup = true
-            feedback.play(this@KeyboardView, KeyFeedbackKind.LONG_PRESS)
+            feedback?.play(this@KeyboardView, KeyFeedbackKind.LONG_PRESS)
         }
     }
 
@@ -270,7 +270,7 @@ class KeyboardView(
         delSwipeCleared = false
         updatePreview(target)
         scheduleLongPress(target)
-        feedback.play(this, feedbackKindForKey(target.key.code))
+        feedback?.play(this, feedbackKindForKey(target.key.code))
         if (target.key.code == "del") {
             repeater.postDelayed(repeatDelete, FeelDimens.DEL_REPEAT_INITIAL_DELAY_MS)
         }
@@ -287,7 +287,7 @@ class KeyboardView(
                 spaceAccumDx = 0f
                 spaceLastDir = if (dx > 0f) 1 else -1
                 onMoveCursor(spaceLastDir)
-                feedback.play(this, KeyFeedbackKind.CURSOR_STEP)
+                feedback?.play(this, KeyFeedbackKind.CURSOR_STEP)
                 return
             }
             // Only leave spacebar if moving clearly upward onto another key; horizontal drag stays on spacebar.
@@ -327,7 +327,7 @@ class KeyboardView(
             val stepDir = if (spaceAccumDx > 0f) 1 else -1
             spaceAccumDx -= stepDir * stepPx
             onMoveCursor(stepDir)
-            feedback.play(this, KeyFeedbackKind.CURSOR_STEP)
+            feedback?.play(this, KeyFeedbackKind.CURSOR_STEP)
         }
     }
 
@@ -342,7 +342,7 @@ class KeyboardView(
             delSwipeCleared = true
             repeater.removeCallbacks(repeatDelete)
             activePlaced = null
-            feedback.play(this, KeyFeedbackKind.CLEAR_SWIPE)
+            feedback?.play(this, KeyFeedbackKind.CLEAR_SWIPE)
             onClearSwipe()
         }
     }
@@ -430,7 +430,7 @@ class KeyboardView(
                         when {
                             inLongPressPopup -> {
                                 val changed = popupOverlay?.updateLongPressSelection(x + overlayOffsetX()) ?: false
-                                if (changed) feedback.play(this, KeyFeedbackKind.LONG_PRESS_TICK)
+                                if (changed) feedback?.play(this, KeyFeedbackKind.LONG_PRESS_TICK)
                             }
                             activePlaced?.key?.code == "space" || inSpaceCursorDrag -> handleSpaceMove(x, y, cfg)
                             activePlaced?.key?.code == "del" || delSwipeCleared -> handleDeleteMove(x, y)
@@ -469,5 +469,12 @@ class KeyboardView(
     override fun onDetachedFromWindow() {
         super.onDetachedFromWindow()
         cancelActive()
+    }
+
+    internal fun placedKeyForTest(code: String): PlacedKey? = placed.firstOrNull { it.key.code == code }
+
+    internal fun setPressedKeyForTest(code: String?) {
+        activePlaced = code?.let(::placedKeyForTest)
+        invalidate()
     }
 }
