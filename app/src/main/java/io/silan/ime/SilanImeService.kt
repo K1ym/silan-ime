@@ -2,9 +2,11 @@ package io.silan.ime
 
 import android.content.Intent
 import android.inputmethodservice.InputMethodService
+import android.os.Build
 import android.text.InputType
 import android.view.KeyEvent
 import android.view.View
+import android.view.WindowInsets
 import android.view.inputmethod.EditorInfo
 import android.widget.LinearLayout
 import io.silan.ime.rime.Keysym
@@ -38,10 +40,18 @@ class SilanImeService : InputMethodService() {
         this.bar = bar
         this.keyboard = keyboard
         refresh()
+        val bottomPad = (8 * density).toInt()
         return LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(palette.kb)
-            setPadding(0, 0, 0, (8 * density).toInt())
+            setPadding(0, 0, 0, bottomPad)
+            // Since Android 15 the keyboard draws behind the navigation bar, whose back and switcher buttons would cover the bottom row.
+            setOnApplyWindowInsetsListener { v, insets ->
+                val nav = if (Build.VERSION.SDK_INT >= 30) insets.getInsets(WindowInsets.Type.navigationBars()).bottom
+                else @Suppress("DEPRECATION") insets.systemWindowInsetBottom
+                v.setPadding(0, 0, 0, bottomPad + nav)
+                insets
+            }
             addView(bar, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, (46 * density).toInt()))
             addView(keyboard)
         }

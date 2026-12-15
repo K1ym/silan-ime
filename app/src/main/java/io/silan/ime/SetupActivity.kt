@@ -34,15 +34,17 @@ class SetupActivity : Activity() {
             addView(status)
             addView(Button(context).apply {
                 text = "1. 在系统设置里启用 Silan 输入法"
+                isAllCaps = false
                 setOnClickListener { startActivity(Intent(Settings.ACTION_INPUT_METHOD_SETTINGS)) }
             })
             addView(Button(context).apply {
                 text = "2. 切换到 Silan 输入法"
+                isAllCaps = false
                 setOnClickListener { getSystemService(InputMethodManager::class.java).showInputMethodPicker() }
             })
             addView(EditText(context).apply { hint = "3. 在这里试试打字" })
         }
-        setContentView(ScrollView(this).apply { addView(column) })
+        setContentView(ScrollView(this).apply { fitsSystemWindows = true; addView(column) })
         RimeEngine.start(this) {
             status.text = if (RimeEngine.ready) "词库已就绪" else "词库准备失败，请重新打开应用"
         }
