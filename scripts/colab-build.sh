@@ -3,6 +3,11 @@
 # on a Google Colab VM and downloads it to build/colab/app-debug.apk.
 #
 # Usage: bash scripts/colab-build.sh [gradle task...]   # default: assembleDebug
+#        IME_FETCH=<repo-relative-path> bash scripts/colab-build.sh [gradle task...]
+#
+# When IME_FETCH is set, the target path on Colab is archived and extracted to
+# build/colab/fetch/<path>/. When Gradle fails, app/build/reports/tests is also
+# fetched to build/colab/fetch/app/build/reports/tests/ if present.
 #
 # Shares the silan-pool-1..3 sessions and their flocks with silan-hq/04-ops/colab-check.sh,
 # so it waits when every slot is busy. The Android SDK, Gradle cache and fetched deps are
@@ -13,6 +18,15 @@ COLAB=${COLAB:-/home/ubuntu/.local/share/colab-cli-venv/bin/colab}
 POOL=3
 LOCKDIR=/tmp/silan-colab-locks
 TASKS=${*:-assembleDebug}
+FETCH_REL=${IME_FETCH:-}
+FETCH_REL=${FETCH_REL#./}
+FETCH_REL=${FETCH_REL%/}
+if [ -n "$FETCH_REL" ]; then
+  if [[ "$FETCH_REL" == /* || "$FETCH_REL" == ".." || "$FETCH_REL" == ../* || "$FETCH_REL" == */../* || "$FETCH_REL" == */.. || ! "$FETCH_REL" =~ ^[A-Za-z0-9._/-]+$ ]]; then
+    echo "[ime-colab] invalid IME_FETCH path: $IME_FETCH" >&2
+    exit 2
+  fi
+fi
 ROOT=$(git -C "$(dirname "$0")" rev-parse --show-toplevel)
 cd "$ROOT"
 RUN=$(date +%s)-$$
@@ -83,8 +97,23 @@ bash scripts/fetch-deps.sh
 echo "sdk.dir=\$ANDROID_HOME" > local.properties
 rc=0; ./gradlew --no-daemon -q $TASKS >/tmp/ime-gradle.log 2>&1 || rc=\$?
 tail -60 /tmp/ime-gradle.log
-mkdir -p /content/ime-out && rm -f /content/ime-out/*.apk
+mkdir -p /content/ime-out && rm -f /content/ime-out/*.apk /content/ime-out/fetch.tgz /content/ime-out/test-reports.tgz
 cp app/build/outputs/apk/debug/app-debug.apk /content/ime-out/app-debug.apk 2>/dev/null || true
+if [ -n "$FETCH_REL" ]; then
+  if [ -d "$FETCH_REL" ]; then
+    tar -C "$FETCH_REL" -czf /content/ime-out/fetch.tgz .
+    echo "IME_FETCH_OK=dir"
+  elif [ -f "$FETCH_REL" ]; then
+    tar -C "\$(dirname "$FETCH_REL")" -czf /content/ime-out/fetch.tgz "\$(basename "$FETCH_REL")"
+    echo "IME_FETCH_OK=file"
+  else
+    echo "IME_FETCH_MISSING=$FETCH_REL"
+  fi
+fi
+if [ "\$rc" != 0 ] && [ -d app/build/reports/tests ]; then
+  tar -C app/build/reports/tests -czf /content/ime-out/test-reports.tgz .
+  echo "IME_REPORTS_OK=1"
+fi
 echo "IME_RC=\$rc"
 EOF
 retry ct 900 upload -s "$NAME" "$WORK/job.sh" "/content/ime-up/job-$RUN.sh" </dev/null >/dev/null
@@ -106,5 +135,30 @@ if [ "${RC:-99}" = 0 ] && [[ " $TASKS " == *assembleDebug* ]]; then
   mkdir -p build/colab
   retry ct 900 download -s "$NAME" /content/ime-out/app-debug.apk build/colab/app-debug.apk </dev/null >/dev/null
   echo "[ime-colab] APK: $ROOT/build/colab/app-debug.apk ($(du -h build/colab/app-debug.apk | cut -f1))" >&2
+fi
+if [ -n "$FETCH_REL" ]; then
+  if grep -q '^IME_FETCH_OK=dir$' <<< "$OUT"; then
+    FETCH_DEST="build/colab/fetch/$FETCH_REL"
+    rm -rf "$FETCH_DEST" && mkdir -p "$FETCH_DEST"
+    retry ct 900 download -s "$NAME" /content/ime-out/fetch.tgz "$WORK/fetch.tgz" </dev/null >/dev/null
+    tar -xzf "$WORK/fetch.tgz" -C "$FETCH_DEST"
+    echo "[ime-colab] fetched: $ROOT/$FETCH_DEST ($(du -sh "$FETCH_DEST" | cut -f1))" >&2
+  elif grep -q '^IME_FETCH_OK=file$' <<< "$OUT"; then
+    FETCH_DEST="build/colab/fetch/$FETCH_REL"
+    rm -rf "$FETCH_DEST" && mkdir -p "$(dirname "$FETCH_DEST")"
+    retry ct 900 download -s "$NAME" /content/ime-out/fetch.tgz "$WORK/fetch.tgz" </dev/null >/dev/null
+    tar -xzf "$WORK/fetch.tgz" -C "$(dirname "$FETCH_DEST")"
+    echo "[ime-colab] fetched: $ROOT/$FETCH_DEST ($(du -sh "$FETCH_DEST" | cut -f1))" >&2
+  elif grep -q '^IME_FETCH_MISSING=' <<< "$OUT"; then
+    echo "[ime-colab] fetch path not found on Colab: $FETCH_REL" >&2
+  fi
+fi
+if [ "${RC:-99}" != 0 ] && [ "$FETCH_REL" != "app/build/reports/tests" ] && grep -q '^IME_REPORTS_OK=1$' <<< "$OUT"; then
+  REPORT_DEST="build/colab/fetch/app/build/reports/tests"
+  rm -rf "$REPORT_DEST" && mkdir -p "$REPORT_DEST"
+  if retry ct 900 download -s "$NAME" /content/ime-out/test-reports.tgz "$WORK/test-reports.tgz" </dev/null >/dev/null; then
+    tar -xzf "$WORK/test-reports.tgz" -C "$REPORT_DEST"
+    echo "[ime-colab] test reports: $ROOT/$REPORT_DEST" >&2
+  fi
 fi
 exit "${RC:-99}"
