@@ -1,0 +1,242 @@
+package io.silan.ime
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class KeyHitTestTest {
+    private val density = 2f
+    private val width = 412f * density
+    private val rowH = FeelDimens.PHONE_PORTRAIT_ROW_HEIGHT_DP * density
+    private val gapX = FeelDimens.PHONE_PORTRAIT_GAP_X_DP * density
+    private val gapY = FeelDimens.PHONE_PORTRAIT_GAP_Y_DP * density
+    private val padX = FeelDimens.PHONE_PORTRAIT_PAD_X_DP * density
+    private val padY = FeelDimens.PHONE_PORTRAIT_PAD_Y_DP * density
+    private val hysteresis = FeelDimens.HIT_MOVE_HYSTERESIS_DP * density
+
+    private val config = HitTestConfig(
+        keyboardLeft = padX,
+        keyboardRight = width - padX,
+        maxVerticalGapReach = gapY,
+        bottomRowTopAllowance = FeelDimens.HIT_BOTTOM_ROW_TOP_ALLOWANCE_DP * density,
+        topEdgeTolerance = FeelDimens.HIT_TOP_EDGE_TOLERANCE_DP * density,
+        bottomEdgeTolerance = FeelDimens.HIT_BOTTOM_EDGE_TOLERANCE_DP * density,
+        outerHorizontalTolerance = FeelDimens.HIT_OUTER_HORIZONTAL_TOLERANCE_DP * density,
+    )
+
+    private val lettersPlaced: List<PlacedKey> = layoutKeyRows(
+        rows = Layouts.letters(zh = true, returnLabel = "换行"),
+        width = width,
+        rowHeight = rowH,
+        gapX = gapX,
+        gapY = gapY,
+        padX = padX,
+        padTop = padY,
+    )
+
+    private val symbolsPlaced: List<PlacedKey> = layoutKeyRows(
+        rows = Layouts.symbols(zh = true, returnLabel = "换行"),
+        width = width,
+        rowHeight = rowH,
+        gapX = gapX,
+        gapY = gapY,
+        padX = padX,
+        padTop = padY,
+    )
+
+    private fun List<PlacedKey>.byCode(code: String): PlacedKey =
+        first { it.key.code == code }
+
+    @Test
+    fun layoutEdgeCasesAndRow2Centering() {
+        assertTrue(layoutKeyRows(emptyList(), width, rowH, gapX, gapY, padX, padY).isEmpty())
+        assertTrue(layoutKeyRows(Layouts.letters(true, "换行"), 0f, rowH, gapX, gapY, padX, padY).isEmpty())
+
+        val q = lettersPlaced.byCode("q")
+        val a = lettersPlaced.byCode("a")
+        val l = lettersPlaced.byCode("l")
+        assertEquals(q.rect.width, a.rect.width, 0.01f)
+        assertEquals(a.rect.left, width - l.rect.right, 0.01f)
+    }
+
+    @Test
+    fun keyCentersHitExactKeys() {
+        for (p in lettersPlaced) {
+            val hit = hitTestKey(lettersPlaced, p.rect.centerX, p.rect.centerY, config)
+            assertEquals("center of ${p.key.code}", p.key.code, hit?.key?.code)
+        }
+    }
+
+    @Test
+    fun symbolLayoutHitsValidKeysAndSkipsSpacerNone() {
+        for (p in symbolsPlaced) {
+            val hit = hitTestKey(symbolsPlaced, p.rect.centerX, p.rect.centerY, config)
+            if (p.key.code == "none") {
+                assertNotEquals("none", hit?.key?.code)
+            } else {
+                assertEquals("symbol center of ${p.key.code}", p.key.code, hit?.key?.code)
+            }
+        }
+    }
+
+    @Test
+    fun horizontalGapSnapsToNearestKey() {
+        val q = lettersPlaced.byCode("q")
+        val w = lettersPlaced.byCode("w")
+        assertTrue("gap between q and w should be positive", w.rect.left > q.rect.right)
+
+        val nearQ = hitTestKey(lettersPlaced, q.rect.right + 1f, q.rect.centerY, config)
+        val nearW = hitTestKey(lettersPlaced, w.rect.left - 1f, w.rect.centerY, config)
+        assertEquals("q", nearQ?.key?.code)
+        assertEquals("w", nearW?.key?.code)
+    }
+
+    @Test
+    fun verticalGapBetweenLetterRowsSnapsToCloserRow() {
+        val t = lettersPlaced.byCode("t")
+        val g = lettersPlaced.byCode("g")
+        val x = (t.rect.centerX + g.rect.centerX) * 0.5f
+
+        val nearTopRow = hitTestKey(lettersPlaced, x, t.rect.bottom + 2f, config)
+        val nearSecondRow = hitTestKey(lettersPlaced, x, g.rect.top - 2f, config)
+        assertEquals(0, nearTopRow?.rowIndex)
+        assertEquals(1, nearSecondRow?.rowIndex)
+    }
+
+    @Test
+    fun bottomRowAntiMistouchBiasesGapTowardRow3() {
+        val b = lettersPlaced.byCode("b")
+        val space = lettersPlaced.byCode("space")
+        val gapTop = b.rect.bottom
+        val gapBottom = space.rect.top
+        assertEquals(gapY, gapBottom - gapTop, 0.01f)
+
+        // Closer to space than to b, yet outside bottomRowTopAllowance -> still snaps to row 2 (b).
+        val aboveAllowanceY = gapBottom - config.bottomRowTopAllowance - 1f
+        val hitUpperGap = hitTestKey(lettersPlaced, b.rect.centerX, aboveAllowanceY, config)
+        assertEquals("b", hitUpperGap?.key?.code)
+
+        // Inside bottomRowTopAllowance just above space -> snaps to space.
+        val insideAllowanceY = gapBottom - config.bottomRowTopAllowance * 0.5f
+        val hitLowerGap = hitTestKey(lettersPlaced, b.rect.centerX, insideAllowanceY, config)
+        assertEquals("space", hitLowerGap?.key?.code)
+    }
+
+    @Test
+    fun topAndBottomEdgeTolerances() {
+        val t = lettersPlaced.byCode("t")
+        val space = lettersPlaced.byCode("space")
+
+        val withinTop = hitTestKey(lettersPlaced, t.rect.centerX, t.rect.top - config.topEdgeTolerance + 0.5f, config)
+        val beyondTop = hitTestKey(lettersPlaced, t.rect.centerX, t.rect.top - config.topEdgeTolerance - 0.5f, config)
+        assertEquals("t", withinTop?.key?.code)
+        assertNull(beyondTop)
+
+        val withinBottom = hitTestKey(lettersPlaced, space.rect.centerX, space.rect.bottom + config.bottomEdgeTolerance - 0.5f, config)
+        val beyondBottom = hitTestKey(lettersPlaced, space.rect.centerX, space.rect.bottom + config.bottomEdgeTolerance + 0.5f, config)
+        assertEquals("space", withinBottom?.key?.code)
+        assertNull(beyondBottom)
+    }
+
+    @Test
+    fun outerHorizontalToleranceAndRow2InsetMargins() {
+        val q = lettersPlaced.byCode("q")
+        val p = lettersPlaced.byCode("p")
+        val a = lettersPlaced.byCode("a")
+        val l = lettersPlaced.byCode("l")
+        val shift = lettersPlaced.byCode("shift")
+        val del = lettersPlaced.byCode("del")
+
+        val leftInside = config.keyboardLeft - config.outerHorizontalTolerance + 0.5f
+        val leftOutside = config.keyboardLeft - config.outerHorizontalTolerance - 0.5f
+        assertEquals("q", hitTestKey(lettersPlaced, leftInside, q.rect.centerY, config)?.key?.code)
+        assertEquals("a", hitTestKey(lettersPlaced, leftInside, a.rect.centerY, config)?.key?.code)
+        assertEquals("shift", hitTestKey(lettersPlaced, leftInside, shift.rect.centerY, config)?.key?.code)
+        assertNull(hitTestKey(lettersPlaced, leftOutside, q.rect.centerY, config))
+
+        val rightInside = config.keyboardRight + config.outerHorizontalTolerance - 0.5f
+        val rightOutside = config.keyboardRight + config.outerHorizontalTolerance + 0.5f
+        assertEquals("p", hitTestKey(lettersPlaced, rightInside, p.rect.centerY, config)?.key?.code)
+        assertEquals("l", hitTestKey(lettersPlaced, rightInside, l.rect.centerY, config)?.key?.code)
+        assertEquals("del", hitTestKey(lettersPlaced, rightInside, del.rect.centerY, config)?.key?.code)
+        assertNull(hitTestKey(lettersPlaced, rightOutside, p.rect.centerY, config))
+
+        // Row 2 inset margins inside the keyboard bounds snap to a / l.
+        assertEquals("a", hitTestKey(lettersPlaced, config.keyboardLeft + 1f, a.rect.centerY, config)?.key?.code)
+        assertEquals("l", hitTestKey(lettersPlaced, config.keyboardRight - 1f, l.rect.centerY, config)?.key?.code)
+    }
+
+    @Test
+    fun wideKeyEdgesAndAdjacentGapsUseEdgeDistance() {
+        val q = lettersPlaced.byCode("q")
+        val shift = lettersPlaced.byCode("shift")
+        val z = lettersPlaced.byCode("z")
+        val m = lettersPlaced.byCode("m")
+        val del = lettersPlaced.byCode("del")
+        val comma = lettersPlaced.byCode("，")
+        val space = lettersPlaced.byCode("space")
+        val lang = lettersPlaced.byCode("lang")
+
+        assertTrue(shift.rect.width > q.rect.width)
+        assertTrue(del.rect.width > q.rect.width)
+        assertTrue(space.rect.width > q.rect.width * 3f)
+
+        // Edges just inside each wide key hit that wide key.
+        for (wide in listOf(shift, del, space)) {
+            assertEquals(wide.key.code, hitTestKey(lettersPlaced, wide.rect.left + 0.5f, wide.rect.centerY, config)?.key?.code)
+            assertEquals(wide.key.code, hitTestKey(lettersPlaced, wide.rect.right - 0.5f, wide.rect.centerY, config)?.key?.code)
+        }
+
+        // Gap next to wide keys snaps by nearest edge (not center, which is far away for Space).
+        assertEquals("space", hitTestKey(lettersPlaced, space.rect.left - 2f, space.rect.centerY, config)?.key?.code)
+        assertEquals("，", hitTestKey(lettersPlaced, comma.rect.right + 2f, comma.rect.centerY, config)?.key?.code)
+        assertEquals("space", hitTestKey(lettersPlaced, space.rect.right + 2f, space.rect.centerY, config)?.key?.code)
+        assertEquals("lang", hitTestKey(lettersPlaced, lang.rect.left - 2f, lang.rect.centerY, config)?.key?.code)
+
+        assertEquals("shift", hitTestKey(lettersPlaced, shift.rect.right + 2f, shift.rect.centerY, config)?.key?.code)
+        assertEquals("z", hitTestKey(lettersPlaced, z.rect.left - 2f, z.rect.centerY, config)?.key?.code)
+        assertEquals("m", hitTestKey(lettersPlaced, m.rect.right + 2f, m.rect.centerY, config)?.key?.code)
+        assertEquals("del", hitTestKey(lettersPlaced, del.rect.left - 2f, del.rect.centerY, config)?.key?.code)
+    }
+
+    @Test
+    fun moveHysteresisHoldsInGapAndSwitchesImmediatelyIntoNeighborRect() {
+        val f = lettersPlaced.byCode("f")
+        val g = lettersPlaced.byCode("g")
+
+        // Point inside gap, closer to g than f, yet still inside f's hysteresis margin (gapX=12, hysteresis=8).
+        val gapNearG = f.rect.right + hysteresis - 1f
+        assertTrue(gapNearG < g.rect.left)
+        assertEquals("g", hitTestKey(lettersPlaced, gapNearG, f.rect.centerY, config)?.key?.code)
+        assertEquals("f", resolveMovedKey(lettersPlaced, f, gapNearG, f.rect.centerY, config, hysteresis)?.key?.code)
+
+        // Deliberately entering g's visual rect switches immediately even if hysteresis reaches across the gap.
+        val largeHysteresis = gapX + 4f
+        val insideG = g.rect.left + 1f
+        assertEquals("g", resolveMovedKey(lettersPlaced, f, insideG, g.rect.centerY, config, largeHysteresis)?.key?.code)
+
+        // Moving past hysteresis in the gap falls back to hitTestKey and switches to g.
+        val pastHysteresisInGap = f.rect.right + hysteresis + 1f
+        assertTrue(pastHysteresisInGap < g.rect.left)
+        assertEquals("g", resolveMovedKey(lettersPlaced, f, pastHysteresisInGap, f.rect.centerY, config, hysteresis)?.key?.code)
+
+        // Moving outside all tolerances and hysteresis returns null.
+        val farOut = resolveMovedKey(lettersPlaced, f, -500f, f.rect.centerY, config, hysteresis)
+        assertNull(farOut)
+    }
+
+    @Test
+    fun moveHysteresisDoesNotSwitchIntoSpacerNone() {
+        val period = symbolsPlaced.byCode("。")
+        val none = symbolsPlaced.byCode("none")
+        val insideNoneNearPeriod = none.rect.right - 1f
+        val largeHysteresis = gapX + 10f
+
+        val moved = resolveMovedKey(symbolsPlaced, period, insideNoneNearPeriod, period.rect.centerY, config, largeHysteresis)
+        assertNotNull(moved)
+        assertEquals("。", moved?.key?.code)
+    }
+}
