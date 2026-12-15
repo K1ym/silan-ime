@@ -26,9 +26,12 @@ class KeyboardView(
     var upperCaseLabels = true
     var capsOn = false
     var returnActive = false
+    var popupOverlay: KeyPopupOverlay? = null
 
     private val density = resources.displayMetrics.density
     private fun dp(v: Float) = v * density
+    private val selfLoc = IntArray(2)
+    private val overlayLoc = IntArray(2)
 
     private val rowH = dp(44f)
     private val gapX = dp(6f)
@@ -144,9 +147,32 @@ class KeyboardView(
         canvas.restore()
     }
 
+    private fun shouldShowPreview(k: Key): Boolean =
+        !k.fn && k.code != "space" && k.code != "lang" && k.code != "none" && labelOf(k).length == 1
+
+    private fun toOverlayRect(rect: KeyRect): KeyRect? {
+        val overlay = popupOverlay ?: return null
+        getLocationInWindow(selfLoc)
+        overlay.getLocationInWindow(overlayLoc)
+        val dx = (selfLoc[0] - overlayLoc[0]).toFloat()
+        val dy = (selfLoc[1] - overlayLoc[1]).toFloat()
+        return KeyRect(rect.left + dx, rect.top + dy, rect.right + dx, rect.bottom + dy)
+    }
+
+    private fun updatePreview(target: PlacedKey?) {
+        val overlay = popupOverlay ?: return
+        if (target == null || !shouldShowPreview(target.key)) {
+            overlay.clearAll()
+            return
+        }
+        val anchor = toOverlayRect(target.rect) ?: return
+        overlay.showKeyPreview(labelOf(target.key), anchor)
+    }
+
     private fun press(target: PlacedKey, pointerId: Int) {
         activePlaced = target
         activePointerId = pointerId
+        updatePreview(target)
         performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
         if (target.key.code == "del") {
             onKey("del")
@@ -155,11 +181,12 @@ class KeyboardView(
     }
 
     // Letters fire on release (or when a second finger presses a key in rolling input); delete fires on press and repeats.
-    private fun commitActive() {
+    private fun commitActive(hidePreview: Boolean = true) {
         repeater.removeCallbacks(repeatDelete)
         val key = activePlaced?.key
         activePlaced = null
         activePointerId = MotionEvent.INVALID_POINTER_ID
+        if (hidePreview) popupOverlay?.hideKeyPreviewDelayed()
         if (key != null && key.code != "del") onKey(key.code)
     }
 
@@ -167,6 +194,7 @@ class KeyboardView(
         repeater.removeCallbacks(repeatDelete)
         activePlaced = null
         activePointerId = MotionEvent.INVALID_POINTER_ID
+        popupOverlay?.clearAll()
     }
 
     @SuppressLint("ClickableViewAccessibility")
@@ -179,7 +207,7 @@ class KeyboardView(
                 if (target != null) {
                     // Rolling input: commit the previous finger's key before starting the new one so
                     // rapid two-finger alternating typing preserves exact press order and never drops keys.
-                    if (activePlaced != null) commitActive()
+                    if (activePlaced != null) commitActive(hidePreview = false)
                     // Re-resolve if committing the previous key switched layouts (e.g., sym/lang).
                     val resolved = hitTestKey(placed, e.getX(i), e.getY(i), hitTestConfig()) ?: target
                     press(resolved, e.getPointerId(i))
@@ -199,6 +227,7 @@ class KeyboardView(
                         )
                         if (moved != null && moved !== activePlaced) {
                             activePlaced = moved
+                            updatePreview(moved)
                         }
                     }
                 }

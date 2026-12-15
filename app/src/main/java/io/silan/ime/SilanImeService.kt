@@ -8,6 +8,7 @@ import android.view.KeyEvent
 import android.view.View
 import android.view.WindowInsets
 import android.view.inputmethod.EditorInfo
+import android.widget.FrameLayout
 import android.widget.LinearLayout
 import io.silan.ime.rime.Keysym
 import io.silan.ime.rime.Rime
@@ -16,6 +17,10 @@ import io.silan.ime.rime.RimeEngine
 class SilanImeService : InputMethodService() {
     private var keyboard: KeyboardView? = null
     private var bar: CandidateBar? = null
+    private var popupOverlay: KeyPopupOverlay? = null
+    private var contentColumn: LinearLayout? = null
+    private var topOverflowPx = 0
+    private val insetLoc = IntArray(2)
 
     private var zh = true
     private var symbols = false
@@ -30,18 +35,23 @@ class SilanImeService : InputMethodService() {
     override fun onCreateInputView(): View {
         val palette = Palette.of(this)
         val density = resources.displayMetrics.density
+        topOverflowPx = (FeelDimens.PREVIEW_TOP_OVERFLOW_DP * density).toInt()
         val bar = CandidateBar(
             this, palette,
             onPick = { i -> if (RimeEngine.ready) Rime.selectCandidate(i); sync() },
             onNextPage = { if (RimeEngine.ready) Rime.changePage(false); sync() },
             onMark = { startActivity(Intent(this, SetupActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) },
         )
-        val keyboard = KeyboardView(this, palette, ::onKey)
+        val overlay = KeyPopupOverlay(this, palette)
+        val keyboard = KeyboardView(this, palette, ::onKey).apply {
+            popupOverlay = overlay
+        }
         this.bar = bar
         this.keyboard = keyboard
+        this.popupOverlay = overlay
         refresh()
         val bottomPad = (8 * density).toInt()
-        return LinearLayout(this).apply {
+        val column = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(palette.kb)
             setPadding(0, 0, 0, bottomPad)
@@ -55,10 +65,46 @@ class SilanImeService : InputMethodService() {
             addView(bar, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, (46 * density).toInt()))
             addView(keyboard)
         }
+        this.contentColumn = column
+        return FrameLayout(this).apply {
+            clipChildren = false
+            clipToPadding = false
+            addView(
+                column,
+                FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                    FrameLayout.LayoutParams.WRAP_CONTENT,
+                ).apply { topMargin = topOverflowPx },
+            )
+            addView(
+                overlay,
+                FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                ),
+            )
+        }
+    }
+
+    override fun onComputeInsets(outInsets: Insets) {
+        super.onComputeInsets(outInsets)
+        if (!isFullscreenMode) {
+            val column = contentColumn
+            val contentTop = if (column != null && column.isLaidOut && column.height > 0) {
+                column.getLocationInWindow(insetLoc)
+                insetLoc[1]
+            } else {
+                outInsets.contentTopInsets + topOverflowPx
+            }
+            outInsets.contentTopInsets = contentTop
+            outInsets.visibleTopInsets = contentTop
+            outInsets.touchableInsets = Insets.TOUCHABLE_INSETS_CONTENT
+        }
     }
 
     override fun onStartInputView(info: EditorInfo, restarting: Boolean) {
         super.onStartInputView(info, restarting)
+        popupOverlay?.clearAll()
         if (RimeEngine.ready) Rime.clearComposition()
         composing = false
         val cls = info.inputType and InputType.TYPE_MASK_CLASS
@@ -71,6 +117,7 @@ class SilanImeService : InputMethodService() {
 
     override fun onFinishInputView(finishingInput: Boolean) {
         super.onFinishInputView(finishingInput)
+        popupOverlay?.clearAll()
         if (RimeEngine.ready) Rime.clearComposition()
         composing = false
     }
