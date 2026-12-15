@@ -5,49 +5,11 @@ import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Path
-import android.graphics.RectF
 import android.os.Handler
 import android.os.Looper
 import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
-
-data class Key(val code: String, val label: String = code, val weight: Float = 1f, val fn: Boolean = false)
-
-/** A row either stretches edge to edge or is centered at the width of a ten-key row's keys. */
-data class KeyRow(val keys: List<Key>, val stretch: Boolean = true)
-
-object Layouts {
-    private fun letters(s: String) = s.map { Key(it.toString()) }
-
-    private fun bottom(symbolLabel: String, zh: Boolean, returnLabel: String) = KeyRow(
-        listOf(
-            Key("sym", symbolLabel, 1.35f, fn = true),
-            Key("，", if (zh) "，" else ","),
-            Key("space", "Silan 输入法", 4.2f),
-            Key("lang", if (zh) "中" else "英"),
-            Key("ret", returnLabel, 1.6f, fn = true),
-        ),
-    )
-
-    fun letters(zh: Boolean, returnLabel: String) = listOf(
-        KeyRow(letters("qwertyuiop")),
-        KeyRow(letters("asdfghjkl"), stretch = false),
-        KeyRow(listOf(Key("shift", "", 1.35f, fn = true)) + letters("zxcvbnm") + Key("del", "", 1.35f, fn = true)),
-        bottom("123", zh, returnLabel),
-    )
-
-    fun symbols(zh: Boolean, returnLabel: String) = listOf(
-        KeyRow(letters("1234567890")),
-        KeyRow("-/:;()¥@“”".map { Key(it.toString()) }),
-        KeyRow(
-            listOf(Key("none", "", 1.35f, fn = true)) +
-                (if (zh) "。，、？！." else ".,?!'\"").map { Key(it.toString()) } +
-                Key("del", "", 1.35f, fn = true),
-        ),
-        bottom(if (zh) "拼音" else "ABC", zh, returnLabel),
-    )
-}
 
 @SuppressLint("ViewConstructor")
 class KeyboardView(
@@ -73,7 +35,7 @@ class KeyboardView(
     private val gapY = dp(10f)
     private val pad = dp(4f)
 
-    private val placed = mutableListOf<Pair<RectF, Key>>()
+    private var placed: List<PlacedKey> = emptyList()
     private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
     private val text = Paint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.CENTER }
     private val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -82,8 +44,8 @@ class KeyboardView(
         strokeCap = Paint.Cap.ROUND
     }
 
-    private var pressed: Key? = null
-    private var pressedId = -1
+    private var activePlaced: PlacedKey? = null
+    private var activePointerId = MotionEvent.INVALID_POINTER_ID
     private val repeater = Handler(Looper.getMainLooper())
     private val repeatDelete = object : Runnable {
         override fun run() {
@@ -100,39 +62,44 @@ class KeyboardView(
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) = layoutKeys()
 
     private fun layoutKeys() {
-        placed.clear()
-        if (width == 0) return
-        val avail = width - pad * 2
-        val unit = (avail - gapX * 9) / 10
-        var y = pad
-        for (row in rows) {
-            val total = row.keys.sumOf { it.weight.toDouble() }.toFloat()
-            val gaps = gapX * (row.keys.size - 1)
-            val scale = if (row.stretch) (avail - gaps) / total else unit
-            var x = (width - (scale * total + gaps)) / 2
-            for (k in row.keys) {
-                val w = scale * k.weight
-                placed += RectF(x, y, x + w, y + rowH) to k
-                x += w + gapX
-            }
-            y += rowH + gapY
-        }
+        placed = layoutKeyRows(
+            rows = rows,
+            width = width.toFloat(),
+            rowHeight = rowH,
+            gapX = gapX,
+            gapY = gapY,
+            padX = pad,
+            padTop = pad,
+        )
     }
+
+    private fun hitTestConfig(): HitTestConfig = HitTestConfig(
+        keyboardLeft = pad,
+        keyboardRight = (width - pad).coerceAtLeast(pad),
+        maxVerticalGapReach = gapY,
+        bottomRowTopAllowance = dp(FeelDimens.HIT_BOTTOM_ROW_TOP_ALLOWANCE_DP),
+        topEdgeTolerance = dp(FeelDimens.HIT_TOP_EDGE_TOLERANCE_DP),
+        bottomEdgeTolerance = dp(FeelDimens.HIT_BOTTOM_EDGE_TOLERANCE_DP),
+        outerHorizontalTolerance = dp(FeelDimens.HIT_OUTER_HORIZONTAL_TOLERANCE_DP),
+    )
 
     override fun onDraw(canvas: Canvas) {
         val r = dp(6f)
-        for ((rect, k) in placed) {
+        val pressedKey = activePlaced?.key
+        for (p in placed) {
+            val rect = p.rect
+            val k = p.key
             val isReturnOn = k.code == "ret" && returnActive
             val bg = when {
                 isReturnOn -> palette.btn
-                k === pressed -> if (k.fn) palette.key else palette.fn
+                k === pressedKey -> if (k.fn) palette.key else palette.fn
                 k.fn -> palette.fn
                 else -> palette.key
             }
             fill.color = palette.shadow
             canvas.drawRoundRect(rect.left, rect.top + dp(1f), rect.right, rect.bottom + dp(1f), r, r, fill)
             fill.color = bg
-            canvas.drawRoundRect(rect, r, r, fill)
+            canvas.drawRoundRect(rect.left, rect.top, rect.right, rect.bottom, r, r, fill)
 
             val ink = if (isReturnOn) palette.btnInk else palette.ink
             when (k.code) {
@@ -144,7 +111,7 @@ class KeyboardView(
                     text.textSize = dp(if (single) 21f else if (k.code == "space") 13f else 15f)
                     text.color = if (k.code == "space") palette.ink2 else ink
                     val fm = text.fontMetrics
-                    canvas.drawText(label, rect.centerX(), rect.centerY() - (fm.ascent + fm.descent) / 2, text)
+                    canvas.drawText(label, rect.centerX, rect.centerY - (fm.ascent + fm.descent) / 2, text)
                 }
             }
         }
@@ -165,10 +132,10 @@ class KeyboardView(
         moveTo(12.5f, 9.5f); lineTo(17.5f, 14.5f); moveTo(17.5f, 9.5f); lineTo(12.5f, 14.5f)
     }
 
-    private fun drawIcon(canvas: Canvas, rect: RectF, color: Int, path: Path, filled: Boolean) {
+    private fun drawIcon(canvas: Canvas, rect: KeyRect, color: Int, path: Path, filled: Boolean) {
         val size = dp(22f)
         canvas.save()
-        canvas.translate(rect.centerX() - size / 2, rect.centerY() - size / 2)
+        canvas.translate(rect.centerX - size / 2, rect.centerY - size / 2)
         canvas.scale(size / 24f, size / 24f)
         stroke.color = color
         stroke.strokeWidth = 1.7f
@@ -177,56 +144,78 @@ class KeyboardView(
         canvas.restore()
     }
 
-    private fun keyAt(x: Float, y: Float): Key? =
-        placed.firstOrNull { (rect, _) ->
-            x >= rect.left - gapX / 2 && x <= rect.right + gapX / 2 && y >= rect.top - gapY / 2 && y <= rect.bottom + gapY / 2
-        }?.second?.takeIf { it.code != "none" }
-
-    private fun press(key: Key?, id: Int) {
-        pressed = key
-        pressedId = id
-        if (key == null) return
+    private fun press(target: PlacedKey, pointerId: Int) {
+        activePlaced = target
+        activePointerId = pointerId
         performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-        if (key.code == "del") {
+        if (target.key.code == "del") {
             onKey("del")
             repeater.postDelayed(repeatDelete, 400)
         }
     }
 
-    // Letters fire on release so a finger can slide to the right key; delete fires on press and repeats.
-    private fun release() {
+    // Letters fire on release (or when a second finger presses a key in rolling input); delete fires on press and repeats.
+    private fun commitActive() {
         repeater.removeCallbacks(repeatDelete)
-        val key = pressed
-        pressed = null
-        pressedId = -1
+        val key = activePlaced?.key
+        activePlaced = null
+        activePointerId = MotionEvent.INVALID_POINTER_ID
         if (key != null && key.code != "del") onKey(key.code)
+    }
+
+    private fun cancelActive() {
+        repeater.removeCallbacks(repeatDelete)
+        activePlaced = null
+        activePointerId = MotionEvent.INVALID_POINTER_ID
     }
 
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(e: MotionEvent): Boolean {
+        val cfg = hitTestConfig()
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
-                if (pressed != null) release() // rolling input: a new finger commits the previous key
                 val i = e.actionIndex
-                press(keyAt(e.getX(i), e.getY(i)), e.getPointerId(i))
+                val target = hitTestKey(placed, e.getX(i), e.getY(i), cfg)
+                if (target != null) {
+                    // Rolling input: commit the previous finger's key before starting the new one so
+                    // rapid two-finger alternating typing preserves exact press order and never drops keys.
+                    if (activePlaced != null) commitActive()
+                    // Re-resolve if committing the previous key switched layouts (e.g., sym/lang).
+                    val resolved = hitTestKey(placed, e.getX(i), e.getY(i), hitTestConfig()) ?: target
+                    press(resolved, e.getPointerId(i))
+                }
             }
             MotionEvent.ACTION_MOVE -> {
-                val i = e.findPointerIndex(pressedId)
-                if (i >= 0 && pressed?.code != "del") {
-                    val k = keyAt(e.getX(i), e.getY(i))
-                    if (k != null && k !== pressed) pressed = k
+                if (activePointerId != MotionEvent.INVALID_POINTER_ID) {
+                    val i = e.findPointerIndex(activePointerId)
+                    if (i >= 0 && activePlaced?.key?.code != "del") {
+                        val moved = resolveMovedKey(
+                            placed = placed,
+                            current = activePlaced,
+                            x = e.getX(i),
+                            y = e.getY(i),
+                            config = cfg,
+                            hysteresis = dp(FeelDimens.HIT_MOVE_HYSTERESIS_DP),
+                        )
+                        if (moved != null && moved !== activePlaced) {
+                            activePlaced = moved
+                        }
+                    }
                 }
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> {
-                if (e.getPointerId(e.actionIndex) == pressedId) release()
+                if (e.getPointerId(e.actionIndex) == activePointerId) {
+                    commitActive()
+                }
             }
-            MotionEvent.ACTION_CANCEL -> {
-                repeater.removeCallbacks(repeatDelete)
-                pressed = null
-                pressedId = -1
-            }
+            MotionEvent.ACTION_CANCEL -> cancelActive()
         }
         invalidate()
         return true
+    }
+
+    override fun onDetachedFromWindow() {
+        super.onDetachedFromWindow()
+        cancelActive()
     }
 }
