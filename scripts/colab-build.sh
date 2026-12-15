@@ -50,8 +50,11 @@ fi
 # Tracked + untracked-but-not-ignored files, so local edits build without a commit.
 git ls-files -z --cached --others --exclude-standard | tar --null -T - -czf "$WORK/src.tgz"
 printf '%%%%bash\nmkdir -p /content/ime-up && rm -f /content/ime-up/src-*.tgz\necho READY\n' >"$WORK/prep.sh"
-grep -q READY <<< "$(rexec 120 "$WORK/prep.sh" || true)" || { echo "IME_RC=99 ($NAME did not answer)"; exit 99; }
-ct 900 upload -s "$NAME" "$WORK/src.tgz" "/content/ime-up/src-$RUN.tgz" </dev/null >/dev/null
+# `colab exec` sometimes drops its connection ("Connection was lost"); every step is safe to repeat.
+retry() { local n; for n in 1 2 3; do "$@" && return 0; echo "[ime-colab] retrying after a dropped Colab call" >&2; sleep 10; done; return 1; }
+answers() { grep -q "$1" <<< "$(rexec 120 "$2" || true)"; }
+retry answers READY "$WORK/prep.sh" || { echo "IME_RC=99 ($NAME did not answer)"; exit 99; }
+retry ct 900 upload -s "$NAME" "$WORK/src.tgz" "/content/ime-up/src-$RUN.tgz" </dev/null >/dev/null
 
 cat >"$WORK/job.sh" <<EOF
 trap 'touch /content/ime-$RUN.done' EXIT
@@ -84,10 +87,10 @@ mkdir -p /content/ime-out && rm -f /content/ime-out/*.apk
 cp app/build/outputs/apk/debug/app-debug.apk /content/ime-out/app-debug.apk 2>/dev/null || true
 echo "IME_RC=\$rc"
 EOF
-ct 900 upload -s "$NAME" "$WORK/job.sh" "/content/ime-up/job-$RUN.sh" </dev/null >/dev/null
-printf '%%%%bash\nsetsid nohup bash /content/ime-up/job-%s.sh >/content/ime-%s.out 2>&1 </dev/null &\necho JOB_STARTED\n' "$RUN" "$RUN" >"$WORK/start.sh"
+retry ct 900 upload -s "$NAME" "$WORK/job.sh" "/content/ime-up/job-$RUN.sh" </dev/null >/dev/null
+printf '%%%%bash\nif [ ! -f /content/ime-%s.started ]; then touch /content/ime-%s.started; setsid nohup bash /content/ime-up/job-%s.sh >/content/ime-%s.out 2>&1 </dev/null & fi\necho JOB_STARTED\n' "$RUN" "$RUN" "$RUN" "$RUN" >"$WORK/start.sh"
 printf '%%%%bash\nif [ -f /content/ime-%s.done ]; then cat /content/ime-%s.out; echo __JOB_DONE__; else echo __JOB_RUNNING__; fi\n' "$RUN" "$RUN" >"$WORK/poll.sh"
-grep -q JOB_STARTED <<< "$(rexec 120 "$WORK/start.sh" || true)" || { echo "IME_RC=99 (job did not start)"; exit 99; }
+retry answers JOB_STARTED "$WORK/start.sh" || { echo "IME_RC=99 (job did not start)"; exit 99; }
 echo "[ime-colab] building '$TASKS' on $NAME (run $RUN)" >&2
 
 OUT=""; deadline=$(( $(date +%s) + 2400 ))
@@ -101,7 +104,7 @@ printf '%s\n' "$OUT" >&2
 RC=$(printf '%s\n' "$OUT" | grep -oE 'IME_RC=[0-9]+' | tail -1 | cut -d= -f2)
 if [ "${RC:-99}" = 0 ] && [[ " $TASKS " == *assembleDebug* ]]; then
   mkdir -p build/colab
-  ct 900 download -s "$NAME" /content/ime-out/app-debug.apk build/colab/app-debug.apk </dev/null >/dev/null
+  retry ct 900 download -s "$NAME" /content/ime-out/app-debug.apk build/colab/app-debug.apk </dev/null >/dev/null
   echo "[ime-colab] APK: $ROOT/build/colab/app-debug.apk ($(du -h build/colab/app-debug.apk | cut -f1))" >&2
 fi
 exit "${RC:-99}"
