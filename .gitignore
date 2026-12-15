@@ -22,3 +22,7 @@ xcuserdata/
 models/
 *.onnx
 *.gguf
+# Fetched by scripts/fetch-deps.sh
+third_party/
+app/src/main/assets/rime/
+.cxx/

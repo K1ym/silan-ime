@@ -6,7 +6,17 @@
 
 ## 现状
 
-刚起步，还没有可用的代码。
+- `prototype/web/`：可交互的网页原型（说话就成文、在输入框里叫 Silan）。
+- `app/`：Android 输入法 v0，只有打字：librime 拼音（袖珍简化字词库）+ 自绘键盘。
+
+## 构建 Android
+
+```sh
+scripts/fetch-deps.sh      # 拉取 librime 预编译静态库和 Rime 词库（都已锁定版本）
+./gradlew assembleDebug    # 需要 JDK 17、Android SDK、NDK 28.0.13004108、CMake 3.31.6
+```
+
+每次推送到 main，GitHub Actions 都会编译一个 debug APK，可在 Actions 页面下载。
 
 | 已定 | 内容 |
 |---|---|

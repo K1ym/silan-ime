@@ -1,0 +1,166 @@
+package io.silan.ime
+
+import android.content.Intent
+import android.inputmethodservice.InputMethodService
+import android.text.InputType
+import android.view.KeyEvent
+import android.view.View
+import android.view.inputmethod.EditorInfo
+import android.widget.LinearLayout
+import io.silan.ime.rime.Keysym
+import io.silan.ime.rime.Rime
+import io.silan.ime.rime.RimeEngine
+
+class SilanImeService : InputMethodService() {
+    private var keyboard: KeyboardView? = null
+    private var bar: CandidateBar? = null
+
+    private var zh = true
+    private var symbols = false
+    private var caps = false
+    private var composing = false
+
+    override fun onCreate() {
+        super.onCreate()
+        RimeEngine.start(this) { refresh() }
+    }
+
+    override fun onCreateInputView(): View {
+        val palette = Palette.of(this)
+        val density = resources.displayMetrics.density
+        val bar = CandidateBar(
+            this, palette,
+            onPick = { i -> if (RimeEngine.ready) Rime.selectCandidate(i); sync() },
+            onNextPage = { if (RimeEngine.ready) Rime.changePage(false); sync() },
+            onMark = { startActivity(Intent(this, SetupActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) },
+        )
+        val keyboard = KeyboardView(this, palette, ::onKey)
+        this.bar = bar
+        this.keyboard = keyboard
+        refresh()
+        return LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(palette.kb)
+            setPadding(0, 0, 0, (8 * density).toInt())
+            addView(bar, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, (46 * density).toInt()))
+            addView(keyboard)
+        }
+    }
+
+    override fun onStartInputView(info: EditorInfo, restarting: Boolean) {
+        super.onStartInputView(info, restarting)
+        if (RimeEngine.ready) Rime.clearComposition()
+        composing = false
+        val cls = info.inputType and InputType.TYPE_MASK_CLASS
+        val variation = info.inputType and InputType.TYPE_MASK_VARIATION
+        symbols = cls == InputType.TYPE_CLASS_NUMBER || cls == InputType.TYPE_CLASS_PHONE
+        zh = !(cls == InputType.TYPE_CLASS_TEXT && variation in LATIN_VARIATIONS)
+        caps = false
+        refresh()
+    }
+
+    override fun onFinishInputView(finishingInput: Boolean) {
+        super.onFinishInputView(finishingInput)
+        if (RimeEngine.ready) Rime.clearComposition()
+        composing = false
+    }
+
+    private fun onKey(code: String) {
+        val ic = currentInputConnection ?: return
+        val rime = zh && RimeEngine.ready
+        when (code) {
+            "shift" -> caps = !caps
+            "sym" -> { commitRaw(); symbols = !symbols }
+            "lang" -> { commitRaw(); zh = !zh; symbols = false }
+            "del" -> if (composing) rimeKey(Keysym.BACKSPACE) else sendDownUpKeyEvents(KeyEvent.KEYCODE_DEL)
+            "space" -> if (composing) rimeKey(Keysym.SPACE) else ic.commitText(" ", 1)
+            "ret" -> if (composing) commitRaw() else enter()
+            "，" -> if (rime) rimeKey(','.code) else ic.commitText(if (zh) "，" else ",", 1)
+            else -> when {
+                !symbols && code.length == 1 && code[0] in 'a'..'z' -> {
+                    if (rime && !caps) rimeKey(code[0].code) else ic.commitText(if (caps) code.uppercase() else code, 1)
+                    caps = false
+                }
+                else -> { commitRaw(); ic.commitText(code, 1) }
+            }
+        }
+        refresh()
+    }
+
+    private fun rimeKey(keysym: Int) {
+        Rime.processKey(keysym, 0)
+        sync()
+    }
+
+    /** Pulls Rime's committed text and composition into the editor and the candidate bar. */
+    private fun sync() {
+        val ic = currentInputConnection ?: return
+        if (!RimeEngine.ready) return
+        Rime.takeCommit()?.let { ic.commitText(it, 1) }
+        val preedit = Rime.preedit()
+        composing = preedit.isNotEmpty()
+        if (composing) ic.setComposingText(preedit, 1) else ic.finishComposingText()
+        refresh()
+    }
+
+    private fun commitRaw() {
+        if (!composing) return
+        val raw = Rime.rawInput()
+        Rime.clearComposition()
+        composing = false
+        currentInputConnection?.commitText(raw, 1)
+    }
+
+    private fun enter() {
+        val info = currentInputEditorInfo
+        val action = info.imeOptions and EditorInfo.IME_MASK_ACTION
+        val noAction = info.imeOptions and EditorInfo.IME_FLAG_NO_ENTER_ACTION != 0
+        if (!noAction && action != EditorInfo.IME_ACTION_NONE && action != EditorInfo.IME_ACTION_UNSPECIFIED) {
+            currentInputConnection?.performEditorAction(action)
+        } else {
+            sendDownUpKeyEvents(KeyEvent.KEYCODE_ENTER)
+        }
+    }
+
+    private fun returnLabel(): String {
+        if (composing) return "确定"
+        val info = currentInputEditorInfo ?: return "换行"
+        if (info.imeOptions and EditorInfo.IME_FLAG_NO_ENTER_ACTION != 0) return "换行"
+        return when (info.imeOptions and EditorInfo.IME_MASK_ACTION) {
+            EditorInfo.IME_ACTION_SEND -> "发送"
+            EditorInfo.IME_ACTION_SEARCH -> "搜索"
+            EditorInfo.IME_ACTION_GO -> "前往"
+            EditorInfo.IME_ACTION_NEXT -> "下一项"
+            EditorInfo.IME_ACTION_DONE -> "完成"
+            else -> "换行"
+        }
+    }
+
+    private fun refresh() {
+        val keyboard = keyboard ?: return
+        val label = returnLabel()
+        keyboard.rows = if (symbols) Layouts.symbols(zh, label) else Layouts.letters(zh, label)
+        keyboard.upperCaseLabels = zh
+        keyboard.capsOn = caps
+        keyboard.returnActive = !composing && label != "换行" &&
+            !currentInputConnection?.getTextBeforeCursor(1, 0).isNullOrEmpty()
+        keyboard.invalidate()
+
+        val bar = bar ?: return
+        val candidates = if (composing && RimeEngine.ready) Rime.candidates() else emptyArray()
+        bar.show(candidates, hasMore = candidates.size >= PAGE_SIZE)
+        bar.setStatus(if (RimeEngine.ready || !zh) "" else "正在准备词库…")
+    }
+
+    private companion object {
+        const val PAGE_SIZE = 9 // matches menu/page_size in default.custom.yaml
+        val LATIN_VARIATIONS = setOf(
+            InputType.TYPE_TEXT_VARIATION_PASSWORD,
+            InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD,
+            InputType.TYPE_TEXT_VARIATION_WEB_PASSWORD,
+            InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS,
+            InputType.TYPE_TEXT_VARIATION_WEB_EMAIL_ADDRESS,
+            InputType.TYPE_TEXT_VARIATION_URI,
+        )
+    }
+}
