@@ -18,7 +18,9 @@ scripts/fetch-deps.sh      # 拉取 librime 预编译静态库和 Rime 词库（
 
 每次推送到 main，GitHub Actions 都会编译一个 debug APK，可在 Actions 页面下载。
 
-| 已定 | 内容 |
+## 已定
+
+| 项 | 内容 |
 |---|---|
 | 定位 | Silan 的衍生软件，作为独立的「Silan 输入法」上架，不装 Silan 也能用 |
 | 先做什么 | 打字先行，语音第二步 |
