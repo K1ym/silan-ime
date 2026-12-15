@@ -26,15 +26,24 @@ fi
 # Rime data (LGPL-3.0 / Apache-2.0, see each repo), copied into the APK as assets.
 D="$ROOT/app/src/main/assets/rime"
 mkdir -p "$D"
-fetch() { curl -fsSL --retry 3 "https://raw.githubusercontent.com/rime/$1/$2/$3" -o "$D/$3"; }
-fetch rime-prelude cdda3e9a58eb8e980004c69daecd7692df48c02b default.yaml
-fetch rime-prelude cdda3e9a58eb8e980004c69daecd7692df48c02b key_bindings.yaml
-fetch rime-prelude cdda3e9a58eb8e980004c69daecd7692df48c02b punctuation.yaml
-fetch rime-prelude cdda3e9a58eb8e980004c69daecd7692df48c02b symbols.yaml
-fetch rime-essay aacf6d4b09294574231b56630584b62707c5aa27 essay.txt
-fetch rime-pinyin-simp 0c6861ef7420ee780270ca6d993d18d4101049d0 pinyin_simp.schema.yaml
-fetch rime-pinyin-simp 0c6861ef7420ee780270ca6d993d18d4101049d0 pinyin_simp.dict.yaml
-fetch rime-stroke 1e8fff9b9494ddec23b0cbc526bcfd8171a6fd48 stroke.schema.yaml
-fetch rime-stroke 1e8fff9b9494ddec23b0cbc526bcfd8171a6fd48 stroke.dict.yaml
+DATA=(
+  "rime-prelude cdda3e9a58eb8e980004c69daecd7692df48c02b default.yaml"
+  "rime-prelude cdda3e9a58eb8e980004c69daecd7692df48c02b key_bindings.yaml"
+  "rime-prelude cdda3e9a58eb8e980004c69daecd7692df48c02b punctuation.yaml"
+  "rime-prelude cdda3e9a58eb8e980004c69daecd7692df48c02b symbols.yaml"
+  "rime-essay aacf6d4b09294574231b56630584b62707c5aa27 essay.txt"
+  "rime-pinyin-simp 0c6861ef7420ee780270ca6d993d18d4101049d0 pinyin_simp.schema.yaml"
+  "rime-pinyin-simp 0c6861ef7420ee780270ca6d993d18d4101049d0 pinyin_simp.dict.yaml"
+  "rime-stroke 1e8fff9b9494ddec23b0cbc526bcfd8171a6fd48 stroke.schema.yaml"
+  "rime-stroke 1e8fff9b9494ddec23b0cbc526bcfd8171a6fd48 stroke.dict.yaml"
+)
+# Re-download only when the pinned list changes.
+if [[ "$(cat "$D/.rev" 2>/dev/null)" != "${DATA[*]}" ]]; then
+  for entry in "${DATA[@]}"; do
+    read -r repo rev file <<<"$entry"
+    curl -fsSL --retry 5 "https://raw.githubusercontent.com/rime/$repo/$rev/$file" -o "$D/$file"
+  done
+  echo "${DATA[*]}" > "$D/.rev"
+fi
 cp "$ROOT/app/src/main/rime/"*.yaml "$D/"
 echo "deps ready"
