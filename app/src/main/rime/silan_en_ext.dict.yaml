@@ -1,0 +1,72 @@
+# Rime dictionary
+# encoding: utf-8
+#
+# Curated modern technology, developer, and product terms supplementing AOSP LatinIME.
+---
+name: silan_en_ext
+version: "1.0"
+sort: by_weight
+...
+Silan	silan	180
+GitHub	github	175
+Docker	docker	170
+ChatGPT	chatgpt	170
+OpenAI	openai	170
+Anthropic	anthropic	165
+DeepSeek	deepseek	165
+Claude	claude	165
+Gemini	gemini	165
+TypeScript	typescript	160
+JavaScript	javascript	160
+Kotlin	kotlin	160
+Python	python	165
+Rust	rust	155
+Swift	swift	155
+Kubernetes	kubernetes	155
+Android	android	165
+iOS	ios	165
+macOS	macos	160
+iPhone	iphone	170
+iPad	ipad	165
+MacBook	macbook	160
+WiFi	wifi	165
+LLM	llm	160
+API	api	165
+SDK	sdk	160
+GPU	gpu	160
+CPU	cpu	160
+VPN	vpn	160
+PDF	pdf	165
+JSON	json	160
+YAML	yaml	155
+SQL	sql	160
+URL	url	160
+HTTP	http	155
+HTTPS	https	155
+SSH	ssh	155
+Git	git	165
+Linux	linux	165
+React	react	160
+Vite	vite	155
+Markdown	markdown	155
+Notion	notion	155
+Figma	figma	155
+Slack	slack	155
+Discord	discord	155
+Telegram	telegram	155
+WeChat	wechat	165
+Alipay	alipay	160
+TikTok	tiktok	160
+Bilibili	bilibili	160
+Xiaohongshu	xiaohongshu	155
+YouTube	youtube	165
+Nvidia	nvidia	160
+Tesla	tesla	160
+PPT	ppt	165
+Excel	excel	165
+OK	ok	175
+App	app	165
+UI	ui	155
+UX	ux	155
+PR	pr	155
+AI	ai	150

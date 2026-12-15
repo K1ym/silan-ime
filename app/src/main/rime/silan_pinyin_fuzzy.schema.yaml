@@ -1,0 +1,105 @@
+# Rime schema
+# encoding: utf-8
+
+schema:
+  schema_id: silan_pinyin_fuzzy
+  name: Silan 拼音（模糊音）
+  version: "1.0"
+  author:
+    - Silan
+  description: |
+    Silan 输入法模糊音变体方案：与 silan_pinyin 共享词库和用户词典，开启平翘舌、鼻边音、前后鼻音模糊音。
+  dependencies:
+    - silan_en
+
+switches:
+  - name: ascii_mode
+    reset: 0
+    states: [ 中文, 西文 ]
+  - name: full_shape
+    states: [ 半角, 全角 ]
+  - name: ascii_punct
+    states: [ 。，, ．， ]
+
+engine:
+  processors:
+    - ascii_composer
+    - recognizer
+    - key_binder
+    - speller
+    - punctuator
+    - selector
+    - navigator
+    - express_editor
+  segmentors:
+    - ascii_segmentor
+    - matcher
+    - abc_segmentor
+    - punct_segmentor
+    - fallback_segmentor
+  translators:
+    - punct_translator
+    - script_translator
+    - table_translator@english
+  filters:
+    - uniquifier
+
+speller:
+  alphabet: zyxwvutsrqponmlkjihgfedcba
+  delimiter: " '"
+  algebra:
+    - derive/^n$/en/
+    - erase/^hm$/
+    - erase/^m$/
+    - erase/^n$/
+    - erase/^ng$/
+    # 模糊音：平翘舌 (z/zh, c/ch, s/sh)、鼻边音 (n/l)、前后鼻音 (an/ang, en/eng, in/ing)
+    - derive/^([zcs])h/$1/
+    - derive/^([zcs])([^h])/$1h$2/
+    - derive/^n/l/
+    - derive/^l/n/
+    - derive/([aei])n$/$1ng/
+    - derive/([aei])ng$/$1n/
+    # 简拼默认开启（如 zsxw -> 周四下午）
+    - abbrev/^([a-z]).+$/$1/
+    - abbrev/^([zcs]h).+$/$1/
+    # 常见 ü/v 与韵母简写容错
+    - derive/^([nl])ve$/$1ue/
+    - derive/^([nl])ue$/$1ve/
+    - derive/^([jqxy])u/$1v/
+    - derive/un$/uen/
+    - derive/ui$/uei/
+    - derive/iu$/iou/
+
+translator:
+  dictionary: silan_pinyin
+  prism: silan_pinyin_fuzzy
+  user_dict: silan_pinyin
+  enable_user_dict: true
+  enable_sentence: true
+  enable_encoder: true
+  encode_commit_history: true
+  max_phrase_length: 7
+  initial_quality: 1.2
+  preedit_format:
+    - xform/([nl])v/$1ü/
+    - xform/([nl])ue/$1üe/
+    - xform/([jqxy])v/$1u/
+
+english:
+  dictionary: silan_en
+  enable_completion: false
+  enable_sentence: false
+  enable_user_dict: false
+  initial_quality: 1.0
+
+punctuator:
+  import_preset: symbols
+
+key_binder:
+  bindings: []
+
+recognizer:
+  import_preset: default
+  patterns:
+    punct: "^/([0-9]+[a-z]*|[a-z]+)$"

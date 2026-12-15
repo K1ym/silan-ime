@@ -1,0 +1,14 @@
+# Rime dictionary
+# encoding: utf-8
+#
+# Silan English dictionary for Chinese-English mixed input.
+# Combines AOSP LatinIME en_US_wordlist (Apache-2.0) with Silan modern tech terms.
+---
+name: silan_en
+version: "1.0"
+sort: by_weight
+use_preset_vocabulary: false
+import_tables:
+  - silan_en.aosp
+  - silan_en_ext
+...

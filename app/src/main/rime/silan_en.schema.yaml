@@ -1,0 +1,28 @@
+# Rime schema
+# encoding: utf-8
+
+schema:
+  schema_id: silan_en
+  name: Silan English
+  version: "1.0"
+  description: |
+    供 silan_pinyin 方案作为依赖编译的英文混输词典（AOSP LatinIME + 常用科技词）。
+
+engine:
+  processors:
+    - speller
+    - selector
+    - express_editor
+  segmentors:
+    - abc_segmentor
+    - fallback_segmentor
+  translators:
+    - table_translator
+
+speller:
+  alphabet: zyxwvutsrqponmlkjihgfedcba
+
+translator:
+  dictionary: silan_en
+  enable_sentence: false
+  enable_user_dict: false

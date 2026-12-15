@@ -1,0 +1,16 @@
+# Rime dictionary
+# encoding: utf-8
+#
+# Silan Pinyin main dictionary table.
+# Combines Wanxiang (CC-BY-4.0, tone-stripped & pruned) and THUOCL domain supplement (MIT).
+---
+name: silan_pinyin
+version: "1.0"
+sort: by_weight
+use_preset_vocabulary: false
+import_tables:
+  - silan_pinyin.zi
+  - silan_pinyin.base
+  - silan_pinyin.ext
+  - silan_pinyin.thuocl
+...
