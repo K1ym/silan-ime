@@ -23,6 +23,7 @@ class SilanImeService : InputMethodService() {
     private var popupOverlay: KeyPopupOverlay? = null
     private var contentColumn: LinearLayout? = null
     private lateinit var feedback: FeedbackController
+    private lateinit var perf: PerfTracker
     private var topOverflowPx = 0
     private var bottomPadPx = 0
     private var navInsetBottomPx = 0
@@ -39,6 +40,7 @@ class SilanImeService : InputMethodService() {
     override fun onCreate() {
         super.onCreate()
         feedback = FeedbackController(this)
+        perf = PerfTracker.forContext(this)
         FeelPrefs.prefs(this).registerOnSharedPreferenceChangeListener(prefsListener)
         RimeEngine.start(this) { refresh() }
     }
@@ -67,6 +69,7 @@ class SilanImeService : InputMethodService() {
             this,
             palette,
             feedback,
+            perf,
             onKey = ::onKey,
             onMoveCursor = ::onMoveCursor,
             onClearSwipe = ::onClearSwipe,
@@ -177,6 +180,7 @@ class SilanImeService : InputMethodService() {
     override fun onStartInputView(info: EditorInfo, restarting: Boolean) {
         super.onStartInputView(info, restarting)
         feedback.reload()
+        perf.clearPending()
         applyLayoutSpec(resources.configuration)
         popupOverlay?.clearAll()
         if (RimeEngine.ready) Rime.clearComposition()
@@ -191,6 +195,7 @@ class SilanImeService : InputMethodService() {
 
     override fun onFinishInputView(finishingInput: Boolean) {
         super.onFinishInputView(finishingInput)
+        perf.clearPending()
         popupOverlay?.clearAll()
         if (RimeEngine.ready) Rime.clearComposition()
         composing = false
@@ -246,18 +251,18 @@ class SilanImeService : InputMethodService() {
 
     private fun rimeKey(keysym: Int) {
         Rime.processKey(keysym, 0)
-        sync()
+        sync(refreshUi = false)
     }
 
     /** Pulls Rime's committed text and composition into the editor and the candidate bar. */
-    private fun sync() {
+    private fun sync(refreshUi: Boolean = true) {
         val ic = currentInputConnection ?: return
         if (!RimeEngine.ready) return
         Rime.takeCommit()?.let { ic.commitText(it, 1) }
         val preedit = Rime.preedit()
         composing = preedit.isNotEmpty()
         if (composing) ic.setComposingText(preedit, 1) else ic.finishComposingText()
-        refresh()
+        if (refreshUi) refresh()
     }
 
     private fun commitRaw() {
@@ -308,6 +313,7 @@ class SilanImeService : InputMethodService() {
         val candidates = if (composing && RimeEngine.ready) Rime.candidates() else emptyArray()
         bar.show(candidates, hasMore = candidates.size >= PAGE_SIZE)
         bar.setStatus(if (RimeEngine.ready || !zh) "" else "正在准备词库…")
+        perf.markCandidatesUpdated()
     }
 
     private companion object {

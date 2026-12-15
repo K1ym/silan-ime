@@ -17,6 +17,7 @@ class KeyboardView(
     context: Context,
     private val palette: Palette,
     private val feedback: FeedbackController,
+    private val perf: PerfTracker,
     private val onKey: (String) -> Unit,
     private val onMoveCursor: (Int) -> Unit = {},
     private val onClearSwipe: () -> Unit = {},
@@ -87,6 +88,7 @@ class KeyboardView(
         override fun run() {
             if (activePlaced?.key?.code != "del" || delSwipeCleared) return
             delRepeated = true
+            perf.markKeyStart()
             feedback.play(this@KeyboardView, KeyFeedbackKind.DELETE)
             onKey("del")
             repeater.postDelayed(this, FeelDimens.DEL_REPEAT_INTERVAL_MS)
@@ -354,7 +356,7 @@ class KeyboardView(
         delSwipeCleared = false
     }
 
-    private fun commitActive(hidePreview: Boolean = true) {
+    private fun commitActive(hidePreview: Boolean = true, eventStartNs: Long = 0L) {
         repeater.removeCallbacks(repeatDelete)
         repeater.removeCallbacks(triggerLongPress)
         if (inLongPressPopup) {
@@ -363,7 +365,10 @@ class KeyboardView(
             activePlaced = null
             activePointerId = MotionEvent.INVALID_POINTER_ID
             popupOverlay?.clearAll()
-            if (selected != null) onKey(selected)
+            if (selected != null) {
+                perf.markKeyStart(eventStartNs)
+                onKey(selected)
+            }
             return
         }
         if (inSpaceCursorDrag || delSwipeCleared) {
@@ -379,7 +384,10 @@ class KeyboardView(
         activePlaced = null
         activePointerId = MotionEvent.INVALID_POINTER_ID
         if (hidePreview) popupOverlay?.hideKeyPreviewDelayed()
-        if (key != null && !shouldSkipDel) onKey(key.code)
+        if (key != null && !shouldSkipDel) {
+            perf.markKeyStart(eventStartNs)
+            onKey(key.code)
+        }
     }
 
     private fun cancelActive() {
@@ -393,6 +401,7 @@ class KeyboardView(
 
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(e: MotionEvent): Boolean {
+        val touchStartNs = perf.nowIfEnabled()
         val cfg = hitTestConfig()
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
@@ -404,7 +413,9 @@ class KeyboardView(
                 if (target != null) {
                     // Rolling input: commit the previous finger's key before starting the new one so
                     // rapid two-finger alternating typing preserves exact press order and never drops keys.
-                    if (activePlaced != null || delSwipeCleared) commitActive(hidePreview = false)
+                    if (activePlaced != null || delSwipeCleared) {
+                        commitActive(hidePreview = false, eventStartNs = touchStartNs)
+                    }
                     // Re-resolve if committing the previous key switched layouts (e.g., sym/lang).
                     val resolved = hitTestKey(placed, x, y, hitTestConfig()) ?: target
                     press(resolved, e.getPointerId(i), x, y)
@@ -446,7 +457,7 @@ class KeyboardView(
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> {
                 if (e.getPointerId(e.actionIndex) == activePointerId) {
-                    commitActive()
+                    commitActive(eventStartNs = touchStartNs)
                 }
             }
             MotionEvent.ACTION_CANCEL -> cancelActive()
