@@ -41,4 +41,19 @@ object FeelDimens {
     const val LONG_PRESS_TEXT_SIZE_DP = 20f
     const val LONG_PRESS_SHADOW_OFFSET_DP = 1.5f
     const val LONG_PRESS_BORDER_WIDTH_DP = 1f
+
+    // Spacebar cursor scrub gesture (dp)
+    const val SPACE_SWIPE_SLOP_DP = 14f
+    const val SPACE_CURSOR_TIER2_DIST_DP = 60f
+    const val SPACE_CURSOR_TIER3_DIST_DP = 140f
+    const val SPACE_CURSOR_STEP_NEAR_DP = 14f
+    const val SPACE_CURSOR_STEP_MID_DP = 9f
+    const val SPACE_CURSOR_STEP_FAR_DP = 5f
+
+    // Delete repeat & swipe left-up clear gesture (dp / ms)
+    const val DEL_REPEAT_INITIAL_DELAY_MS = 350L
+    const val DEL_REPEAT_INTERVAL_MS = 50L
+    const val DEL_SWIPE_MIN_LEFT_DP = 16f
+    const val DEL_SWIPE_MIN_UP_DP = 12f
+    const val DEL_SWIPE_THRESHOLD_DP = 36f
 }

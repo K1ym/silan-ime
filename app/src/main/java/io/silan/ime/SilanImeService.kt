@@ -43,7 +43,13 @@ class SilanImeService : InputMethodService() {
             onMark = { startActivity(Intent(this, SetupActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) },
         )
         val overlay = KeyPopupOverlay(this, palette)
-        val keyboard = KeyboardView(this, palette, ::onKey).apply {
+        val keyboard = KeyboardView(
+            this,
+            palette,
+            onKey = ::onKey,
+            onMoveCursor = ::onMoveCursor,
+            onClearSwipe = ::onClearSwipe,
+        ).apply {
             popupOverlay = overlay
         }
         this.bar = bar
@@ -142,6 +148,32 @@ class SilanImeService : InputMethodService() {
             }
         }
         refresh()
+    }
+
+    private fun onMoveCursor(delta: Int) {
+        if (delta == 0) return
+        if (composing) {
+            commitRaw()
+            refresh()
+        }
+        sendDownUpKeyEvents(if (delta > 0) KeyEvent.KEYCODE_DPAD_RIGHT else KeyEvent.KEYCODE_DPAD_LEFT)
+    }
+
+    private fun onClearSwipe() {
+        val ic = currentInputConnection ?: return
+        if (composing) {
+            if (RimeEngine.ready) Rime.clearComposition()
+            composing = false
+            ic.setComposingText("", 1)
+            ic.finishComposingText()
+            refresh()
+            return
+        }
+        val selected = ic.getSelectedText(0)
+        if (!selected.isNullOrEmpty()) {
+            ic.commitText("", 1)
+            refresh()
+        }
     }
 
     private fun rimeKey(keysym: Int) {

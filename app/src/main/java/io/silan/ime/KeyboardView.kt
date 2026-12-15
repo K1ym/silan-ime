@@ -5,17 +5,22 @@ import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Path
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
+import kotlin.math.abs
+import kotlin.math.hypot
 
 @SuppressLint("ViewConstructor")
 class KeyboardView(
     context: Context,
     private val palette: Palette,
     private val onKey: (String) -> Unit,
+    private val onMoveCursor: (Int) -> Unit = {},
+    private val onClearSwipe: () -> Unit = {},
 ) : View(context) {
     var rows: List<KeyRow> = emptyList()
         set(value) {
@@ -54,13 +59,28 @@ class KeyboardView(
 
     private var activePlaced: PlacedKey? = null
     private var activePointerId = MotionEvent.INVALID_POINTER_ID
+    private var downX = 0f
+    private var downY = 0f
+
     private var inLongPressPopup = false
+
+    private var inSpaceCursorDrag = false
+    private var spaceOriginX = 0f
+    private var spaceLastX = 0f
+    private var spaceAccumDx = 0f
+    private var spaceLastDir = 0
+
+    private var delRepeated = false
+    private var delSwipeCleared = false
 
     private val repeater = Handler(Looper.getMainLooper())
     private val repeatDelete = object : Runnable {
         override fun run() {
+            if (activePlaced?.key?.code != "del" || delSwipeCleared) return
+            delRepeated = true
+            performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
             onKey("del")
-            repeater.postDelayed(this, 50)
+            repeater.postDelayed(this, FeelDimens.DEL_REPEAT_INTERVAL_MS)
         }
     }
     private val triggerLongPress = Runnable {
@@ -132,7 +152,7 @@ class KeyboardView(
                 "shift" -> drawIcon(canvas, rect, ink, shiftPath, filled = capsOn)
                 "del" -> drawIcon(canvas, rect, ink, deletePath, filled = false)
                 else -> {
-                    val label = labelOf(k)
+                    val label = if (k.code == "space" && inSpaceCursorDrag) "◀  ▶" else labelOf(k)
                     val single = label.length == 1 && !k.fn
                     text.textSize = dp(if (single) 21f else if (k.code == "space") 13f else 15f)
                     text.color = if (k.code == "space") palette.ink2 else ink
@@ -211,43 +231,151 @@ class KeyboardView(
         }
     }
 
-    private fun press(target: PlacedKey, pointerId: Int) {
+    private fun cursorTickHaptic() {
+        val constant = when {
+            Build.VERSION.SDK_INT >= 34 -> HapticFeedbackConstants.SEGMENT_FREQUENT_TICK
+            Build.VERSION.SDK_INT >= 27 -> HapticFeedbackConstants.TEXT_HANDLE_MOVE
+            else -> HapticFeedbackConstants.CLOCK_TICK
+        }
+        performHapticFeedback(constant)
+    }
+
+    private fun press(target: PlacedKey, pointerId: Int, x: Float, y: Float) {
         activePlaced = target
         activePointerId = pointerId
+        downX = x
+        downY = y
         inLongPressPopup = false
+        inSpaceCursorDrag = false
+        spaceAccumDx = 0f
+        spaceLastDir = 0
+        delRepeated = false
+        delSwipeCleared = false
         updatePreview(target)
         scheduleLongPress(target)
         performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
         if (target.key.code == "del") {
-            onKey("del")
-            repeater.postDelayed(repeatDelete, 400)
+            repeater.postDelayed(repeatDelete, FeelDimens.DEL_REPEAT_INITIAL_DELAY_MS)
         }
     }
 
-    // Letters fire on release (or when a second finger presses a key in rolling input); delete fires on press and repeats.
+    private fun handleSpaceMove(x: Float, y: Float, cfg: HitTestConfig) {
+        if (!inSpaceCursorDrag) {
+            val dx = x - downX
+            val dy = y - downY
+            if (abs(dx) >= dp(FeelDimens.SPACE_SWIPE_SLOP_DP) && abs(dx) >= abs(dy)) {
+                inSpaceCursorDrag = true
+                spaceOriginX = x
+                spaceLastX = x
+                spaceAccumDx = 0f
+                spaceLastDir = if (dx > 0f) 1 else -1
+                onMoveCursor(spaceLastDir)
+                cursorTickHaptic()
+                return
+            }
+            // Only leave spacebar if moving clearly upward onto another key; horizontal drag stays on spacebar.
+            if (dy < -dp(FeelDimens.SPACE_SWIPE_SLOP_DP) && abs(dy) > abs(dx)) {
+                val moved = resolveMovedKey(placed, activePlaced, x, y, cfg, dp(FeelDimens.HIT_MOVE_HYSTERESIS_DP))
+                if (moved != null && moved !== activePlaced) {
+                    activePlaced = moved
+                    downX = x
+                    downY = y
+                    updatePreview(moved)
+                    scheduleLongPress(moved)
+                }
+            }
+            return
+        }
+
+        val deltaX = x - spaceLastX
+        spaceLastX = x
+        if (deltaX == 0f) return
+
+        val dir = if (deltaX > 0f) 1 else -1
+        if (spaceLastDir != 0 && dir != spaceLastDir) {
+            // Reversing direction resets speed tier back to fine positioning.
+            spaceOriginX = x
+            spaceAccumDx = 0f
+            spaceLastDir = dir
+        }
+
+        spaceAccumDx += deltaX
+        val distFromOrigin = abs(x - spaceOriginX)
+        val stepPx = when {
+            distFromOrigin >= dp(FeelDimens.SPACE_CURSOR_TIER3_DIST_DP) -> dp(FeelDimens.SPACE_CURSOR_STEP_FAR_DP)
+            distFromOrigin >= dp(FeelDimens.SPACE_CURSOR_TIER2_DIST_DP) -> dp(FeelDimens.SPACE_CURSOR_STEP_MID_DP)
+            else -> dp(FeelDimens.SPACE_CURSOR_STEP_NEAR_DP)
+        }
+        while (abs(spaceAccumDx) >= stepPx) {
+            val stepDir = if (spaceAccumDx > 0f) 1 else -1
+            spaceAccumDx -= stepDir * stepPx
+            onMoveCursor(stepDir)
+            cursorTickHaptic()
+        }
+    }
+
+    private fun handleDeleteMove(x: Float, y: Float) {
+        if (delRepeated || delSwipeCleared) return
+        val dx = x - downX
+        val dy = y - downY
+        if (dx <= -dp(FeelDimens.DEL_SWIPE_MIN_LEFT_DP) &&
+            dy <= -dp(FeelDimens.DEL_SWIPE_MIN_UP_DP) &&
+            hypot(dx, dy) >= dp(FeelDimens.DEL_SWIPE_THRESHOLD_DP)
+        ) {
+            delSwipeCleared = true
+            repeater.removeCallbacks(repeatDelete)
+            activePlaced = null
+            val constant = if (Build.VERSION.SDK_INT >= 30) {
+                HapticFeedbackConstants.CONFIRM
+            } else {
+                HapticFeedbackConstants.LONG_PRESS
+            }
+            performHapticFeedback(constant)
+            onClearSwipe()
+        }
+    }
+
+    private fun resetGestureState() {
+        inLongPressPopup = false
+        inSpaceCursorDrag = false
+        spaceAccumDx = 0f
+        spaceLastDir = 0
+        delRepeated = false
+        delSwipeCleared = false
+    }
+
     private fun commitActive(hidePreview: Boolean = true) {
         repeater.removeCallbacks(repeatDelete)
         repeater.removeCallbacks(triggerLongPress)
         if (inLongPressPopup) {
             val selected = popupOverlay?.currentLongPressSelection()
-            inLongPressPopup = false
+            resetGestureState()
             activePlaced = null
             activePointerId = MotionEvent.INVALID_POINTER_ID
             popupOverlay?.clearAll()
             if (selected != null) onKey(selected)
             return
         }
+        if (inSpaceCursorDrag || delSwipeCleared) {
+            resetGestureState()
+            activePlaced = null
+            activePointerId = MotionEvent.INVALID_POINTER_ID
+            popupOverlay?.clearAll()
+            return
+        }
         val key = activePlaced?.key
+        val shouldSkipDel = key?.code == "del" && delRepeated
+        resetGestureState()
         activePlaced = null
         activePointerId = MotionEvent.INVALID_POINTER_ID
         if (hidePreview) popupOverlay?.hideKeyPreviewDelayed()
-        if (key != null && key.code != "del") onKey(key.code)
+        if (key != null && !shouldSkipDel) onKey(key.code)
     }
 
     private fun cancelActive() {
         repeater.removeCallbacks(repeatDelete)
         repeater.removeCallbacks(triggerLongPress)
-        inLongPressPopup = false
+        resetGestureState()
         activePlaced = null
         activePointerId = MotionEvent.INVALID_POINTER_ID
         popupOverlay?.clearAll()
@@ -258,38 +386,49 @@ class KeyboardView(
         val cfg = hitTestConfig()
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
-                if (inLongPressPopup) return true
+                if (inLongPressPopup || inSpaceCursorDrag) return true
                 val i = e.actionIndex
-                val target = hitTestKey(placed, e.getX(i), e.getY(i), cfg)
+                val x = e.getX(i)
+                val y = e.getY(i)
+                val target = hitTestKey(placed, x, y, cfg)
                 if (target != null) {
                     // Rolling input: commit the previous finger's key before starting the new one so
                     // rapid two-finger alternating typing preserves exact press order and never drops keys.
-                    if (activePlaced != null) commitActive(hidePreview = false)
+                    if (activePlaced != null || delSwipeCleared) commitActive(hidePreview = false)
                     // Re-resolve if committing the previous key switched layouts (e.g., sym/lang).
-                    val resolved = hitTestKey(placed, e.getX(i), e.getY(i), hitTestConfig()) ?: target
-                    press(resolved, e.getPointerId(i))
+                    val resolved = hitTestKey(placed, x, y, hitTestConfig()) ?: target
+                    press(resolved, e.getPointerId(i), x, y)
                 }
             }
             MotionEvent.ACTION_MOVE -> {
                 if (activePointerId != MotionEvent.INVALID_POINTER_ID) {
                     val i = e.findPointerIndex(activePointerId)
                     if (i >= 0) {
-                        if (inLongPressPopup) {
-                            val changed = popupOverlay?.updateLongPressSelection(e.getX(i) + overlayOffsetX()) ?: false
-                            if (changed) performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-                        } else if (activePlaced?.key?.code != "del") {
-                            val moved = resolveMovedKey(
-                                placed = placed,
-                                current = activePlaced,
-                                x = e.getX(i),
-                                y = e.getY(i),
-                                config = cfg,
-                                hysteresis = dp(FeelDimens.HIT_MOVE_HYSTERESIS_DP),
-                            )
-                            if (moved != null && moved !== activePlaced) {
-                                activePlaced = moved
-                                updatePreview(moved)
-                                scheduleLongPress(moved)
+                        val x = e.getX(i)
+                        val y = e.getY(i)
+                        when {
+                            inLongPressPopup -> {
+                                val changed = popupOverlay?.updateLongPressSelection(x + overlayOffsetX()) ?: false
+                                if (changed) performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                            }
+                            activePlaced?.key?.code == "space" || inSpaceCursorDrag -> handleSpaceMove(x, y, cfg)
+                            activePlaced?.key?.code == "del" || delSwipeCleared -> handleDeleteMove(x, y)
+                            else -> {
+                                val moved = resolveMovedKey(
+                                    placed = placed,
+                                    current = activePlaced,
+                                    x = x,
+                                    y = y,
+                                    config = cfg,
+                                    hysteresis = dp(FeelDimens.HIT_MOVE_HYSTERESIS_DP),
+                                )
+                                if (moved != null && moved !== activePlaced) {
+                                    activePlaced = moved
+                                    downX = x
+                                    downY = y
+                                    updatePreview(moved)
+                                    scheduleLongPress(moved)
+                                }
                             }
                         }
                     }
