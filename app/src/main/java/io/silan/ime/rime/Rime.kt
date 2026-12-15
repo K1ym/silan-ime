@@ -5,6 +5,8 @@ import android.os.Handler
 import android.os.Looper
 import android.util.Log
 import java.io.File
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 
 /** Thin JNI surface over librime. All calls are no-ops until [RimeEngine] reports ready. */
 object Rime {
@@ -21,6 +23,11 @@ object Rime {
     external fun changePage(backward: Boolean): Boolean
     external fun rawInput(): String
     external fun clearComposition()
+    external fun syncUserData(): Boolean
+    external fun setOption(option: String, value: Boolean)
+    external fun getOption(option: String): Boolean
+    external fun selectSchema(schemaId: String): Boolean
+    external fun currentSchema(): String
 }
 
 /** X11 keysyms Rime expects for non-printable keys. */
@@ -30,6 +37,9 @@ object Keysym {
 }
 
 object RimeEngine {
+    const val SCHEMA_PINYIN = "silan_pinyin"
+    const val SCHEMA_PINYIN_FUZZY = "silan_pinyin_fuzzy"
+
     @Volatile
     var ready = false
         private set
@@ -37,6 +47,10 @@ object RimeEngine {
     private val main = Handler(Looper.getMainLooper())
     private val waiters = mutableListOf<() -> Unit>()
     private var starting = false
+    private val syncQueued = AtomicBoolean(false)
+    private val syncExecutor = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "rime-sync").apply { isDaemon = true }
+    }
 
     /** Copies the bundled Rime data and deploys it once per install; [onReady] runs on the main thread. */
     fun start(context: Context, onReady: () -> Unit) {
@@ -62,6 +76,41 @@ object RimeEngine {
         }, "rime-start").start()
     }
 
+    /**
+     * Flushes and syncs user dictionary data (`files/rime/user/silan_pinyin.userdb` -> `sync/`) off the UI thread.
+     * Safe to invoke from `InputMethodService.onFinishInputView` and `onDestroy`.
+     */
+    fun syncUserData() {
+        if (!ready) return
+        if (!syncQueued.compareAndSet(false, true)) return
+        syncExecutor.execute {
+            syncQueued.set(false)
+            if (!ready) return@execute
+            runCatching { Rime.syncUserData() }
+                .onFailure { Log.e("SilanIme", "Rime failed to sync user data", it) }
+        }
+    }
+
+    /** Returns whether fuzzy pinyin (`z/zh`, `c/ch`, `s/sh`, `n/l`, `an/ang`, `en/eng`, `in/ing`) is active. */
+    fun isFuzzyPinyinEnabled(): Boolean =
+        ready && Rime.currentSchema() == SCHEMA_PINYIN_FUZZY
+
+    /**
+     * Toggles fuzzy pinyin at runtime by switching between [SCHEMA_PINYIN] and [SCHEMA_PINYIN_FUZZY].
+     * Both schemas share the same dictionary and user_dict; Rime persists the selection in `user/user.yaml`.
+     */
+    fun setFuzzyPinyin(enabled: Boolean): Boolean {
+        if (!ready) return false
+        return Rime.selectSchema(if (enabled) SCHEMA_PINYIN_FUZZY else SCHEMA_PINYIN)
+    }
+
+    fun setOption(option: String, value: Boolean) {
+        if (ready) Rime.setOption(option, value)
+    }
+
+    fun getOption(option: String): Boolean =
+        ready && Rime.getOption(option)
+
     private fun prepare(context: Context): Boolean {
         val root = File(context.filesDir, "rime")
         val shared = File(root, "shared")
@@ -74,6 +123,8 @@ object RimeEngine {
         val installedAt = context.packageManager.getPackageInfo(context.packageName, 0).lastUpdateTime.toString()
         val fresh = runCatching { stamp.readText() }.getOrNull() != installedAt
         if (fresh) {
+            // Clear stale shared schemas/dicts from previous installs; never touch user/ (keeps userdb).
+            shared.listFiles()?.forEach { it.deleteRecursively() }
             for (name in context.assets.list("rime").orEmpty()) {
                 val dest = File(if (name.endsWith(".custom.yaml")) user else shared, name)
                 context.assets.open("rime/$name").use { input -> dest.outputStream().use { input.copyTo(it) } }

@@ -12,7 +12,19 @@ RimeApi* rime() {
 }
 
 std::mutex mu;
+bool initialized = false;
 RimeSessionId session = 0;
+
+bool ensureSessionLocked(const std::string& preferredSchema = {}) {
+  if (!initialized) return false;
+  if (!session || !rime()->find_session(session)) {
+    session = rime()->create_session();
+    if (session && !preferredSchema.empty()) {
+      rime()->select_schema(session, preferredSchema.c_str());
+    }
+  }
+  return session != 0;
+}
 
 // NewStringUTF expects modified UTF-8 and mangles characters outside the BMP.
 jstring toJString(JNIEnv* env, const char* s) {
@@ -51,7 +63,7 @@ extern "C" {
 JNIEXPORT jboolean JNICALL Java_io_silan_ime_rime_Rime_nativeStart(
     JNIEnv* env, jobject, jstring sharedDir, jstring userDir, jstring logDir, jboolean fullCheck) {
   std::lock_guard<std::mutex> lock(mu);
-  if (session) return JNI_TRUE;
+  if (initialized && ensureSessionLocked()) return JNI_TRUE;
   static std::string shared, user, log;
   shared = fromJString(env, sharedDir);
   user = fromJString(env, userDir);
@@ -71,7 +83,8 @@ JNIEXPORT jboolean JNICALL Java_io_silan_ime_rime_Rime_nativeStart(
   rime()->initialize(&traits);
   if (rime()->start_maintenance(fullCheck ? True : False)) rime()->join_maintenance_thread();
   session = rime()->create_session();
-  return session ? JNI_TRUE : JNI_FALSE;
+  initialized = (session != 0);
+  return initialized ? JNI_TRUE : JNI_FALSE;
 }
 
 JNIEXPORT jboolean JNICALL Java_io_silan_ime_rime_Rime_processKey(JNIEnv*, jobject, jint keycode, jint mask) {
@@ -132,6 +145,53 @@ JNIEXPORT jstring JNICALL Java_io_silan_ime_rime_Rime_rawInput(JNIEnv* env, jobj
 JNIEXPORT void JNICALL Java_io_silan_ime_rime_Rime_clearComposition(JNIEnv*, jobject) {
   std::lock_guard<std::mutex> lock(mu);
   if (session) rime()->clear_composition(session);
+}
+
+// Runs RimeSyncUserData and recreates the session if maintenance invalidated it; call off the main thread.
+JNIEXPORT jboolean JNICALL Java_io_silan_ime_rime_Rime_syncUserData(JNIEnv*, jobject) {
+  std::lock_guard<std::mutex> lock(mu);
+  if (!initialized) return JNI_FALSE;
+  std::string savedSchema;
+  if (session) {
+    char buf[128] = {0};
+    if (rime()->get_current_schema(session, buf, sizeof(buf))) savedSchema = buf;
+  }
+  Bool ok = rime()->sync_user_data();
+  rime()->join_maintenance_thread();
+  ensureSessionLocked(savedSchema);
+  return ok ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT void JNICALL Java_io_silan_ime_rime_Rime_setOption(
+    JNIEnv* env, jobject, jstring option, jboolean value) {
+  std::lock_guard<std::mutex> lock(mu);
+  if (!ensureSessionLocked()) return;
+  std::string opt = fromJString(env, option);
+  rime()->set_option(session, opt.c_str(), value ? True : False);
+}
+
+JNIEXPORT jboolean JNICALL Java_io_silan_ime_rime_Rime_getOption(
+    JNIEnv* env, jobject, jstring option) {
+  std::lock_guard<std::mutex> lock(mu);
+  if (!ensureSessionLocked()) return JNI_FALSE;
+  std::string opt = fromJString(env, option);
+  return rime()->get_option(session, opt.c_str()) ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jboolean JNICALL Java_io_silan_ime_rime_Rime_selectSchema(
+    JNIEnv* env, jobject, jstring schemaId) {
+  std::lock_guard<std::mutex> lock(mu);
+  if (!ensureSessionLocked()) return JNI_FALSE;
+  std::string id = fromJString(env, schemaId);
+  return rime()->select_schema(session, id.c_str()) ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jstring JNICALL Java_io_silan_ime_rime_Rime_currentSchema(JNIEnv* env, jobject) {
+  std::lock_guard<std::mutex> lock(mu);
+  if (!ensureSessionLocked()) return toJString(env, "");
+  char buf[128] = {0};
+  if (!rime()->get_current_schema(session, buf, sizeof(buf))) return toJString(env, "");
+  return toJString(env, buf);
 }
 
 }  // extern "C"
