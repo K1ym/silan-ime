@@ -2,9 +2,11 @@ package io.silan.ime
 
 import android.content.Intent
 import android.content.SharedPreferences
+import android.content.res.Configuration
 import android.inputmethodservice.InputMethodService
 import android.os.Build
 import android.text.InputType
+import android.view.Gravity
 import android.view.KeyEvent
 import android.view.View
 import android.view.WindowInsets
@@ -22,6 +24,8 @@ class SilanImeService : InputMethodService() {
     private var contentColumn: LinearLayout? = null
     private lateinit var feedback: FeedbackController
     private var topOverflowPx = 0
+    private var bottomPadPx = 0
+    private var navInsetBottomPx = 0
     private val insetLoc = IntArray(2)
     private val prefsListener = SharedPreferences.OnSharedPreferenceChangeListener { _, _ ->
         feedback.reload()
@@ -47,13 +51,17 @@ class SilanImeService : InputMethodService() {
     override fun onCreateInputView(): View {
         val palette = Palette.of(this)
         val density = resources.displayMetrics.density
+        val spec = currentLayoutSpec(resources.configuration)
         topOverflowPx = (FeelDimens.PREVIEW_TOP_OVERFLOW_DP * density).toInt()
+        bottomPadPx = (spec.bottomPadDp * density).toInt()
         val bar = CandidateBar(
             this, palette,
             onPick = { i -> if (RimeEngine.ready) Rime.selectCandidate(i); sync() },
             onNextPage = { if (RimeEngine.ready) Rime.changePage(false); sync() },
             onMark = { startActivity(Intent(this, SetupActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) },
-        )
+        ).apply {
+            maxWidthDp = spec.maxWidthDp
+        }
         val overlay = KeyPopupOverlay(this, palette)
         val keyboard = KeyboardView(
             this,
@@ -64,25 +72,38 @@ class SilanImeService : InputMethodService() {
             onClearSwipe = ::onClearSwipe,
         ).apply {
             popupOverlay = overlay
+            layoutSpec = spec
         }
         this.bar = bar
         this.keyboard = keyboard
         this.popupOverlay = overlay
         refresh()
-        val bottomPad = (8 * density).toInt()
         val column = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
             setBackgroundColor(palette.kb)
-            setPadding(0, 0, 0, bottomPad)
+            setPadding(0, 0, 0, bottomPadPx + navInsetBottomPx)
             // Since Android 15 the keyboard draws behind the navigation bar, whose back and switcher buttons would cover the bottom row.
             setOnApplyWindowInsetsListener { v, insets ->
-                val nav = if (Build.VERSION.SDK_INT >= 30) insets.getInsets(WindowInsets.Type.navigationBars()).bottom
+                navInsetBottomPx = if (Build.VERSION.SDK_INT >= 30) insets.getInsets(WindowInsets.Type.navigationBars()).bottom
                 else @Suppress("DEPRECATION") insets.systemWindowInsetBottom
-                v.setPadding(0, 0, 0, bottomPad + nav)
+                v.setPadding(0, 0, 0, bottomPadPx + navInsetBottomPx)
                 insets
             }
-            addView(bar, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, (46 * density).toInt()))
-            addView(keyboard)
+            addView(
+                bar,
+                LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    (spec.candidateBarHeightDp * density).toInt(),
+                ),
+            )
+            addView(
+                keyboard,
+                LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                ),
+            )
         }
         this.contentColumn = column
         return FrameLayout(this).apply {
@@ -105,6 +126,38 @@ class SilanImeService : InputMethodService() {
         }
     }
 
+    override fun onEvaluateFullscreenMode(): Boolean = false
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        applyLayoutSpec(newConfig)
+    }
+
+    private fun currentLayoutSpec(config: Configuration): KeyboardLayoutSpec =
+        resolveKeyboardLayoutSpec(
+            smallestScreenWidthDp = config.smallestScreenWidthDp,
+            isLandscape = config.orientation == Configuration.ORIENTATION_LANDSCAPE,
+        )
+
+    private fun applyLayoutSpec(config: Configuration) {
+        val density = resources.displayMetrics.density
+        val spec = currentLayoutSpec(config)
+        bottomPadPx = (spec.bottomPadDp * density).toInt()
+        popupOverlay?.clearAll()
+        keyboard?.layoutSpec = spec
+        bar?.let { b ->
+            b.maxWidthDp = spec.maxWidthDp
+            val lp = b.layoutParams
+            val targetH = (spec.candidateBarHeightDp * density).toInt()
+            if (lp != null && lp.height != targetH) {
+                lp.height = targetH
+                b.layoutParams = lp
+            }
+            b.requestLayout()
+        }
+        contentColumn?.setPadding(0, 0, 0, bottomPadPx + navInsetBottomPx)
+    }
+
     override fun onComputeInsets(outInsets: Insets) {
         super.onComputeInsets(outInsets)
         if (!isFullscreenMode) {
@@ -124,6 +177,7 @@ class SilanImeService : InputMethodService() {
     override fun onStartInputView(info: EditorInfo, restarting: Boolean) {
         super.onStartInputView(info, restarting)
         feedback.reload()
+        applyLayoutSpec(resources.configuration)
         popupOverlay?.clearAll()
         if (RimeEngine.ready) Rime.clearComposition()
         composing = false

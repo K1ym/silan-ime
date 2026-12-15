@@ -32,16 +32,26 @@ class KeyboardView(
     var capsOn = false
     var returnActive = false
     var popupOverlay: KeyPopupOverlay? = null
+    var layoutSpec: KeyboardLayoutSpec = resolveKeyboardLayoutSpec(0, isLandscape = false)
+        set(value) {
+            if (field == value) return
+            field = value
+            applyMetrics()
+            layoutKeys()
+            requestLayout()
+            invalidate()
+        }
 
     private val density = resources.displayMetrics.density
     private fun dp(v: Float) = v * density
     private val selfLoc = IntArray(2)
     private val overlayLoc = IntArray(2)
 
-    private val rowH = dp(44f)
-    private val gapX = dp(6f)
-    private val gapY = dp(10f)
-    private val pad = dp(4f)
+    private var rowH = dp(FeelDimens.PHONE_PORTRAIT_ROW_HEIGHT_DP)
+    private var gapX = dp(FeelDimens.PHONE_PORTRAIT_GAP_X_DP)
+    private var gapY = dp(FeelDimens.PHONE_PORTRAIT_GAP_Y_DP)
+    private var padX = dp(FeelDimens.PHONE_PORTRAIT_PAD_X_DP)
+    private var padY = dp(FeelDimens.PHONE_PORTRAIT_PAD_Y_DP)
 
     private var placed: List<PlacedKey> = emptyList()
     private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -98,9 +108,20 @@ class KeyboardView(
         isHapticFeedbackEnabled = true
     }
 
+    private fun applyMetrics() {
+        rowH = dp(layoutSpec.rowHeightDp)
+        gapX = dp(layoutSpec.gapXDp)
+        gapY = dp(layoutSpec.gapYDp)
+        padX = dp(layoutSpec.padXDp)
+        padY = dp(layoutSpec.padYDp)
+    }
+
     override fun onMeasure(widthSpec: Int, heightSpec: Int) {
-        val height = pad + rowH * 4 + gapY * 3 + pad
-        setMeasuredDimension(MeasureSpec.getSize(widthSpec), height.toInt())
+        val availW = MeasureSpec.getSize(widthSpec)
+        val maxW = layoutSpec.maxWidthDp?.let { dp(it).toInt() } ?: availW
+        val measuredW = if (availW > 0) minOf(availW, maxW) else maxW
+        val height = padY + rowH * 4 + gapY * 3 + padY
+        setMeasuredDimension(measuredW, height.toInt())
     }
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) = layoutKeys()
@@ -112,14 +133,14 @@ class KeyboardView(
             rowHeight = rowH,
             gapX = gapX,
             gapY = gapY,
-            padX = pad,
-            padTop = pad,
+            padX = padX,
+            padTop = padY,
         )
     }
 
     private fun hitTestConfig(): HitTestConfig = HitTestConfig(
-        keyboardLeft = pad,
-        keyboardRight = (width - pad).coerceAtLeast(pad),
+        keyboardLeft = padX,
+        keyboardRight = (width - padX).coerceAtLeast(padX),
         maxVerticalGapReach = gapY,
         bottomRowTopAllowance = dp(FeelDimens.HIT_BOTTOM_ROW_TOP_ALLOWANCE_DP),
         topEdgeTolerance = dp(FeelDimens.HIT_TOP_EDGE_TOLERANCE_DP),

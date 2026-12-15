@@ -23,6 +23,25 @@ class CandidateBar(
     private val density = resources.displayMetrics.density
     private fun dp(v: Int) = (v * density).toInt()
 
+    var maxWidthDp: Float? = null
+        set(value) {
+            if (field == value) return
+            field = value
+            requestLayout()
+        }
+
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        val cap = maxWidthDp?.let { (it * density).toInt() }
+        val mode = MeasureSpec.getMode(widthMeasureSpec)
+        val avail = MeasureSpec.getSize(widthMeasureSpec)
+        val adjustedWidthSpec = if (cap != null && (mode == MeasureSpec.EXACTLY || mode == MeasureSpec.AT_MOST) && avail > cap) {
+            MeasureSpec.makeMeasureSpec(cap, MeasureSpec.EXACTLY)
+        } else {
+            widthMeasureSpec
+        }
+        super.onMeasure(adjustedWidthSpec, heightMeasureSpec)
+    }
+
     private val idle = LinearLayout(context).apply {
         orientation = LinearLayout.HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL

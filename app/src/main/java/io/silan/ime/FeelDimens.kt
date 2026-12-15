@@ -60,4 +60,41 @@ object FeelDimens {
     // Keypress audio volumes (0f..1f)
     const val SOUND_VOLUME_LIGHT = 0.35f
     const val SOUND_VOLUME_MEDIUM = 0.70f
+
+    // Responsive tablet & landscape layout metrics (dp)
+    const val TABLET_MIN_SMALLEST_WIDTH_DP = 600
+    const val TABLET_MAX_WIDTH_DP = 720f
+    const val PHONE_LANDSCAPE_MAX_WIDTH_DP = 680f
+
+    const val PHONE_PORTRAIT_ROW_HEIGHT_DP = 44f
+    const val PHONE_PORTRAIT_GAP_X_DP = 6f
+    const val PHONE_PORTRAIT_GAP_Y_DP = 10f
+    const val PHONE_PORTRAIT_PAD_X_DP = 4f
+    const val PHONE_PORTRAIT_PAD_Y_DP = 4f
+    const val PHONE_PORTRAIT_CANDIDATE_BAR_HEIGHT_DP = 46f
+    const val PHONE_PORTRAIT_BOTTOM_PAD_DP = 8f
+
+    const val PHONE_LANDSCAPE_ROW_HEIGHT_DP = 32f
+    const val PHONE_LANDSCAPE_GAP_X_DP = 5f
+    const val PHONE_LANDSCAPE_GAP_Y_DP = 6f
+    const val PHONE_LANDSCAPE_PAD_X_DP = 4f
+    const val PHONE_LANDSCAPE_PAD_Y_DP = 3f
+    const val PHONE_LANDSCAPE_CANDIDATE_BAR_HEIGHT_DP = 36f
+    const val PHONE_LANDSCAPE_BOTTOM_PAD_DP = 4f
+
+    const val TABLET_PORTRAIT_ROW_HEIGHT_DP = 54f
+    const val TABLET_PORTRAIT_GAP_X_DP = 7f
+    const val TABLET_PORTRAIT_GAP_Y_DP = 10f
+    const val TABLET_PORTRAIT_PAD_X_DP = 6f
+    const val TABLET_PORTRAIT_PAD_Y_DP = 6f
+    const val TABLET_PORTRAIT_CANDIDATE_BAR_HEIGHT_DP = 48f
+    const val TABLET_PORTRAIT_BOTTOM_PAD_DP = 8f
+
+    const val TABLET_LANDSCAPE_ROW_HEIGHT_DP = 44f
+    const val TABLET_LANDSCAPE_GAP_X_DP = 7f
+    const val TABLET_LANDSCAPE_GAP_Y_DP = 8f
+    const val TABLET_LANDSCAPE_PAD_X_DP = 6f
+    const val TABLET_LANDSCAPE_PAD_Y_DP = 4f
+    const val TABLET_LANDSCAPE_CANDIDATE_BAR_HEIGHT_DP = 40f
+    const val TABLET_LANDSCAPE_BOTTOM_PAD_DP = 6f
 }
