@@ -48,6 +48,8 @@ object RimeEngine {
     private val waiters = mutableListOf<() -> Unit>()
     private var starting = false
     private val syncQueued = AtomicBoolean(false)
+    @Volatile private var lastSyncMs = 0L
+    private const val SYNC_INTERVAL_MS = 10 * 60 * 1000L
     private val syncExecutor = Executors.newSingleThreadExecutor { r ->
         Thread(r, "rime-sync").apply { isDaemon = true }
     }
@@ -80,9 +82,13 @@ object RimeEngine {
      * Flushes and syncs user dictionary data (`files/rime/user/silan_pinyin.userdb` -> `sync/`) off the UI thread.
      * Safe to invoke from `InputMethodService.onFinishInputView` and `onDestroy`.
      */
-    fun syncUserData() {
+    fun syncUserData(force: Boolean = false) {
         if (!ready) return
+        // The keyboard hides on every field switch; a sync snapshots the whole userdb, so space them out.
+        val now = System.currentTimeMillis()
+        if (!force && now - lastSyncMs < SYNC_INTERVAL_MS) return
         if (!syncQueued.compareAndSet(false, true)) return
+        lastSyncMs = now
         syncExecutor.execute {
             syncQueued.set(false)
             if (!ready) return@execute

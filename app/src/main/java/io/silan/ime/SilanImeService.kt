@@ -46,6 +46,7 @@ class SilanImeService : InputMethodService() {
     }
 
     override fun onDestroy() {
+        RimeEngine.syncUserData(force = true)
         FeelPrefs.prefs(this).unregisterOnSharedPreferenceChangeListener(prefsListener)
         super.onDestroy()
     }
@@ -199,6 +200,7 @@ class SilanImeService : InputMethodService() {
         popupOverlay?.clearAll()
         if (RimeEngine.ready) Rime.clearComposition()
         composing = false
+        RimeEngine.syncUserData()
     }
 
     private fun onKey(code: String) {
