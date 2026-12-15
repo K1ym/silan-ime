@@ -26,4 +26,19 @@ object FeelDimens {
     const val PREVIEW_SHADOW_OFFSET_DP = 1.5f
     const val PREVIEW_BORDER_WIDTH_DP = 1f
     const val PREVIEW_DISMISS_DELAY_MS = 50L
+
+    // Long-press hints & candidate strip (dp / ms)
+    const val LONG_PRESS_TIMEOUT_MS = 300L
+    const val HINT_TEXT_SIZE_DP = 9.5f
+    const val HINT_MARGIN_TOP_DP = 3f
+    const val HINT_MARGIN_END_DP = 4f
+    const val LONG_PRESS_ITEM_WIDTH_DP = 42f
+    const val LONG_PRESS_ITEM_HEIGHT_DP = 48f
+    const val LONG_PRESS_STRIP_PAD_DP = 4f
+    const val LONG_PRESS_STRIP_OFFSET_Y_DP = 6f
+    const val LONG_PRESS_STRIP_CORNER_RADIUS_DP = 8f
+    const val LONG_PRESS_ITEM_CORNER_RADIUS_DP = 6f
+    const val LONG_PRESS_TEXT_SIZE_DP = 20f
+    const val LONG_PRESS_SHADOW_OFFSET_DP = 1.5f
+    const val LONG_PRESS_BORDER_WIDTH_DP = 1f
 }

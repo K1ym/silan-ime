@@ -198,6 +198,7 @@ class SilanImeService : InputMethodService() {
         val label = returnLabel()
         keyboard.rows = if (symbols) Layouts.symbols(zh, label) else Layouts.letters(zh, label)
         keyboard.upperCaseLabels = zh
+        keyboard.zhMode = zh
         keyboard.capsOn = caps
         keyboard.returnActive = !composing && label != "换行" &&
             !currentInputConnection?.getTextBeforeCursor(1, 0).isNullOrEmpty()

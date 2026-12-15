@@ -24,6 +24,7 @@ class KeyboardView(
             invalidate()
         }
     var upperCaseLabels = true
+    var zhMode = true
     var capsOn = false
     var returnActive = false
     var popupOverlay: KeyPopupOverlay? = null
@@ -41,6 +42,10 @@ class KeyboardView(
     private var placed: List<PlacedKey> = emptyList()
     private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
     private val text = Paint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.CENTER }
+    private val hintPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        textAlign = Paint.Align.RIGHT
+        color = palette.ink2
+    }
     private val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeJoin = Paint.Join.ROUND
@@ -49,11 +54,24 @@ class KeyboardView(
 
     private var activePlaced: PlacedKey? = null
     private var activePointerId = MotionEvent.INVALID_POINTER_ID
+    private var inLongPressPopup = false
+
     private val repeater = Handler(Looper.getMainLooper())
     private val repeatDelete = object : Runnable {
         override fun run() {
             onKey("del")
             repeater.postDelayed(this, 50)
+        }
+    }
+    private val triggerLongPress = Runnable {
+        val target = activePlaced ?: return@Runnable
+        val options = LongPressMap.optionsFor(target.key.code, zhMode)
+        if (options.isEmpty()) return@Runnable
+        val anchor = toOverlayRect(target.rect) ?: return@Runnable
+        val shown = popupOverlay?.showLongPressStrip(options, anchor) ?: false
+        if (shown) {
+            inLongPressPopup = true
+            performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
         }
     }
 
@@ -89,6 +107,11 @@ class KeyboardView(
     override fun onDraw(canvas: Canvas) {
         val r = dp(6f)
         val pressedKey = activePlaced?.key
+        hintPaint.textSize = dp(FeelDimens.HINT_TEXT_SIZE_DP)
+        hintPaint.color = palette.ink2
+        val hintTopInset = dp(FeelDimens.HINT_MARGIN_TOP_DP) - hintPaint.fontMetrics.ascent
+        val hintEndInset = dp(FeelDimens.HINT_MARGIN_END_DP)
+
         for (p in placed) {
             val rect = p.rect
             val k = p.key
@@ -115,6 +138,11 @@ class KeyboardView(
                     text.color = if (k.code == "space") palette.ink2 else ink
                     val fm = text.fontMetrics
                     canvas.drawText(label, rect.centerX, rect.centerY - (fm.ascent + fm.descent) / 2, text)
+
+                    val hint = LongPressMap.hintFor(k.code, zhMode)
+                    if (hint != null) {
+                        canvas.drawText(hint, rect.right - hintEndInset, rect.top + hintTopInset, hintPaint)
+                    }
                 }
             }
         }
@@ -150,6 +178,13 @@ class KeyboardView(
     private fun shouldShowPreview(k: Key): Boolean =
         !k.fn && k.code != "space" && k.code != "lang" && k.code != "none" && labelOf(k).length == 1
 
+    private fun overlayOffsetX(): Float {
+        val overlay = popupOverlay ?: return 0f
+        getLocationInWindow(selfLoc)
+        overlay.getLocationInWindow(overlayLoc)
+        return (selfLoc[0] - overlayLoc[0]).toFloat()
+    }
+
     private fun toOverlayRect(rect: KeyRect): KeyRect? {
         val overlay = popupOverlay ?: return null
         getLocationInWindow(selfLoc)
@@ -169,10 +204,19 @@ class KeyboardView(
         overlay.showKeyPreview(labelOf(target.key), anchor)
     }
 
+    private fun scheduleLongPress(target: PlacedKey) {
+        repeater.removeCallbacks(triggerLongPress)
+        if (LongPressMap.optionsFor(target.key.code, zhMode).isNotEmpty()) {
+            repeater.postDelayed(triggerLongPress, FeelDimens.LONG_PRESS_TIMEOUT_MS)
+        }
+    }
+
     private fun press(target: PlacedKey, pointerId: Int) {
         activePlaced = target
         activePointerId = pointerId
+        inLongPressPopup = false
         updatePreview(target)
+        scheduleLongPress(target)
         performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
         if (target.key.code == "del") {
             onKey("del")
@@ -183,6 +227,16 @@ class KeyboardView(
     // Letters fire on release (or when a second finger presses a key in rolling input); delete fires on press and repeats.
     private fun commitActive(hidePreview: Boolean = true) {
         repeater.removeCallbacks(repeatDelete)
+        repeater.removeCallbacks(triggerLongPress)
+        if (inLongPressPopup) {
+            val selected = popupOverlay?.currentLongPressSelection()
+            inLongPressPopup = false
+            activePlaced = null
+            activePointerId = MotionEvent.INVALID_POINTER_ID
+            popupOverlay?.clearAll()
+            if (selected != null) onKey(selected)
+            return
+        }
         val key = activePlaced?.key
         activePlaced = null
         activePointerId = MotionEvent.INVALID_POINTER_ID
@@ -192,6 +246,8 @@ class KeyboardView(
 
     private fun cancelActive() {
         repeater.removeCallbacks(repeatDelete)
+        repeater.removeCallbacks(triggerLongPress)
+        inLongPressPopup = false
         activePlaced = null
         activePointerId = MotionEvent.INVALID_POINTER_ID
         popupOverlay?.clearAll()
@@ -202,6 +258,7 @@ class KeyboardView(
         val cfg = hitTestConfig()
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
+                if (inLongPressPopup) return true
                 val i = e.actionIndex
                 val target = hitTestKey(placed, e.getX(i), e.getY(i), cfg)
                 if (target != null) {
@@ -216,18 +273,24 @@ class KeyboardView(
             MotionEvent.ACTION_MOVE -> {
                 if (activePointerId != MotionEvent.INVALID_POINTER_ID) {
                     val i = e.findPointerIndex(activePointerId)
-                    if (i >= 0 && activePlaced?.key?.code != "del") {
-                        val moved = resolveMovedKey(
-                            placed = placed,
-                            current = activePlaced,
-                            x = e.getX(i),
-                            y = e.getY(i),
-                            config = cfg,
-                            hysteresis = dp(FeelDimens.HIT_MOVE_HYSTERESIS_DP),
-                        )
-                        if (moved != null && moved !== activePlaced) {
-                            activePlaced = moved
-                            updatePreview(moved)
+                    if (i >= 0) {
+                        if (inLongPressPopup) {
+                            val changed = popupOverlay?.updateLongPressSelection(e.getX(i) + overlayOffsetX()) ?: false
+                            if (changed) performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                        } else if (activePlaced?.key?.code != "del") {
+                            val moved = resolveMovedKey(
+                                placed = placed,
+                                current = activePlaced,
+                                x = e.getX(i),
+                                y = e.getY(i),
+                                config = cfg,
+                                hysteresis = dp(FeelDimens.HIT_MOVE_HYSTERESIS_DP),
+                            )
+                            if (moved != null && moved !== activePlaced) {
+                                activePlaced = moved
+                                updatePreview(moved)
+                                scheduleLongPress(moved)
+                            }
                         }
                     }
                 }

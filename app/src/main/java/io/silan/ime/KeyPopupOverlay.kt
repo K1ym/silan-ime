@@ -10,7 +10,7 @@ import android.view.View
 
 /**
  * In-window Canvas overlay drawn above both CandidateBar and the transparent top overflow strip.
- * Avoids PopupWindow Binder IPC on every keystroke and OEM IME window clipping issues.
+ * Renders both single-key preview bubbles and long-press symbol strips without PopupWindow IPC.
  * Strictly uses existing [Palette] colors and [FeelDimens] sizing constants.
  */
 @SuppressLint("ViewConstructor")
@@ -42,6 +42,9 @@ class KeyPopupOverlay(
     private var previewLabel: String? = null
     private var previewAnchor: KeyRect? = null
 
+    private var stripLayout: LongPressStripLayout? = null
+    private var stripSelectedIndex = 0
+
     init {
         isClickable = false
         isFocusable = false
@@ -50,6 +53,7 @@ class KeyPopupOverlay(
 
     fun showKeyPreview(label: String, anchorInOverlay: KeyRect) {
         handler.removeCallbacks(hidePreviewRunnable)
+        stripLayout = null
         previewLabel = label
         previewAnchor = anchorInOverlay
         invalidate()
@@ -62,20 +66,62 @@ class KeyPopupOverlay(
         }
     }
 
+    fun showLongPressStrip(options: List<String>, anchorInOverlay: KeyRect): Boolean {
+        handler.removeCallbacks(hidePreviewRunnable)
+        val layout = computeLongPressStrip(
+            options = options,
+            anchor = anchorInOverlay,
+            overlayWidth = width.toFloat(),
+            cellWidth = dp(FeelDimens.LONG_PRESS_ITEM_WIDTH_DP),
+            cellHeight = dp(FeelDimens.LONG_PRESS_ITEM_HEIGHT_DP),
+            stripPad = dp(FeelDimens.LONG_PRESS_STRIP_PAD_DP),
+            offsetY = dp(FeelDimens.LONG_PRESS_STRIP_OFFSET_Y_DP),
+            edgeMargin = dp(FeelDimens.PREVIEW_EDGE_MARGIN_DP),
+        ) ?: return false
+        previewLabel = null
+        previewAnchor = null
+        stripLayout = layout
+        stripSelectedIndex = layout.defaultIndex
+        invalidate()
+        return true
+    }
+
+    fun updateLongPressSelection(xInOverlay: Float): Boolean {
+        val layout = stripLayout ?: return false
+        val next = selectLongPressIndex(layout, xInOverlay)
+        if (next == stripSelectedIndex) return false
+        stripSelectedIndex = next
+        invalidate()
+        return true
+    }
+
+    fun currentLongPressSelection(): String? =
+        stripLayout?.options?.getOrNull(stripSelectedIndex)
+
     fun clearAll() {
         handler.removeCallbacks(hidePreviewRunnable)
-        if (previewLabel != null) {
+        if (previewLabel != null || stripLayout != null) {
             previewLabel = null
             previewAnchor = null
+            stripLayout = null
+            stripSelectedIndex = 0
             invalidate()
         }
     }
 
     override fun onDraw(canvas: Canvas) {
+        if (width <= 0 || height <= 0) return
+        val strip = stripLayout
+        if (strip != null) {
+            drawLongPressStrip(canvas, strip)
+            return
+        }
         val label = previewLabel ?: return
         val anchor = previewAnchor ?: return
-        if (width <= 0 || height <= 0) return
+        drawKeyPreview(canvas, label, anchor)
+    }
 
+    private fun drawKeyPreview(canvas: Canvas, label: String, anchor: KeyRect) {
         val edgeMargin = dp(FeelDimens.PREVIEW_EDGE_MARGIN_DP)
         val bubbleW = (anchor.width * FeelDimens.PREVIEW_WIDTH_SCALE)
             .coerceIn(dp(FeelDimens.PREVIEW_MIN_WIDTH_DP), dp(FeelDimens.PREVIEW_MAX_WIDTH_DP))
@@ -94,6 +140,7 @@ class KeyPopupOverlay(
 
         fillPaint.color = palette.key
         canvas.drawRoundRect(left, top, right, bottom, radius, radius, fillPaint)
+        borderPaint.strokeWidth = dp(FeelDimens.PREVIEW_BORDER_WIDTH_DP)
         canvas.drawRoundRect(left, top, right, bottom, radius, radius, borderPaint)
 
         textPaint.color = palette.ink
@@ -101,6 +148,36 @@ class KeyPopupOverlay(
         val fm = textPaint.fontMetrics
         val baseline = (top + bottom) * 0.5f - (fm.ascent + fm.descent) * 0.5f
         canvas.drawText(label, (left + right) * 0.5f, baseline, textPaint)
+    }
+
+    private fun drawLongPressStrip(canvas: Canvas, strip: LongPressStripLayout) {
+        val r = strip.stripRect
+        val outerRadius = dp(FeelDimens.LONG_PRESS_STRIP_CORNER_RADIUS_DP)
+        val itemRadius = dp(FeelDimens.LONG_PRESS_ITEM_CORNER_RADIUS_DP)
+        val shadowOffset = dp(FeelDimens.LONG_PRESS_SHADOW_OFFSET_DP)
+
+        fillPaint.color = palette.shadow
+        canvas.drawRoundRect(r.left, r.top + shadowOffset, r.right, r.bottom + shadowOffset, outerRadius, outerRadius, fillPaint)
+
+        fillPaint.color = palette.key
+        canvas.drawRoundRect(r.left, r.top, r.right, r.bottom, outerRadius, outerRadius, fillPaint)
+        borderPaint.strokeWidth = dp(FeelDimens.LONG_PRESS_BORDER_WIDTH_DP)
+        canvas.drawRoundRect(r.left, r.top, r.right, r.bottom, outerRadius, outerRadius, borderPaint)
+
+        textPaint.textSize = dp(FeelDimens.LONG_PRESS_TEXT_SIZE_DP)
+        val fm = textPaint.fontMetrics
+
+        for (i in strip.options.indices) {
+            val cell = strip.cellRects[i]
+            val selected = i == stripSelectedIndex
+            if (selected) {
+                fillPaint.color = palette.accent
+                canvas.drawRoundRect(cell.left, cell.top, cell.right, cell.bottom, itemRadius, itemRadius, fillPaint)
+            }
+            textPaint.color = if (selected) palette.btnInk else palette.ink
+            val baseline = cell.centerY - (fm.ascent + fm.descent) * 0.5f
+            canvas.drawText(strip.options[i], cell.centerX, baseline, textPaint)
+        }
     }
 
     override fun onDetachedFromWindow() {
