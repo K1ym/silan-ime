@@ -172,4 +172,63 @@ class EditorSensitivityTest {
             assertFalse("Expected voice polish blocked for $signal", EditorSensitivity.isVoicePolishAllowed(signal))
         }
     }
+
+    @Test
+    fun typingCaptureCircuitBreakerBlocksSensitiveFinanceSpecialFieldsAndUserExclusions() {
+        assertTrue(EditorSensitivity.isTypingCaptureBlocked(null as EditorInfo?))
+
+        val allowed = listOf(
+            EditorSignal(inputType = InputType.TYPE_CLASS_TEXT, packageName = "com.tencent.mm"),
+            EditorSignal(
+                inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS,
+                packageName = "md.obsidian",
+            ),
+            EditorSignal(
+                inputType = InputType.TYPE_CLASS_TEXT,
+                imeOptions = EditorInfo.IME_ACTION_SEND,
+                packageName = "com.ss.android.lark",
+            ),
+        )
+        for (signal in allowed) {
+            assertFalse("Expected allowed for $signal", EditorSensitivity.isTypingCaptureBlocked(signal))
+        }
+
+        val hardBlocked = listOf(
+            // Passwords & incognito
+            EditorSignal(inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD, packageName = "com.tencent.mm"),
+            EditorSignal(inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_VARIATION_PASSWORD, packageName = "com.tencent.mm"),
+            EditorSignal(
+                inputType = InputType.TYPE_CLASS_TEXT,
+                imeOptions = EditorSensitivity.FLAG_NO_PERSONALIZED_LEARNING,
+                packageName = "com.tencent.mm",
+            ),
+            // Password managers & sensitive hints
+            EditorSignal(inputType = InputType.TYPE_CLASS_TEXT, packageName = "com.onepassword.android"),
+            EditorSignal(inputType = InputType.TYPE_CLASS_TEXT, hintText = "请输入验证码"),
+            // Finance / payment apps (case-insensitive package matching)
+            EditorSignal(inputType = InputType.TYPE_CLASS_TEXT, packageName = "com.eg.android.AlipayGphone"),
+            EditorSignal(inputType = InputType.TYPE_CLASS_TEXT, packageName = "com.unionpay"),
+            EditorSignal(inputType = InputType.TYPE_CLASS_TEXT, packageName = "com.icbc"),
+            EditorSignal(inputType = InputType.TYPE_CLASS_TEXT, packageName = "cmb.pb"),
+            EditorSignal(inputType = InputType.TYPE_CLASS_TEXT, packageName = "com.paypal.android.p2pmobile"),
+            // Numeric / phone / datetime / URI / email / search
+            EditorSignal(inputType = InputType.TYPE_CLASS_NUMBER, packageName = "com.tencent.mm"),
+            EditorSignal(inputType = InputType.TYPE_CLASS_PHONE, packageName = "com.tencent.mm"),
+            EditorSignal(inputType = InputType.TYPE_CLASS_DATETIME, packageName = "com.tencent.mm"),
+            EditorSignal(inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI, packageName = "com.android.chrome"),
+            EditorSignal(inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS, packageName = "com.google.android.gm"),
+            EditorSignal(inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_WEB_EMAIL_ADDRESS, packageName = "com.android.chrome"),
+            EditorSignal(inputType = InputType.TYPE_CLASS_TEXT, imeOptions = EditorInfo.IME_ACTION_SEARCH, packageName = "com.tencent.mm"),
+        )
+        for (signal in hardBlocked) {
+            assertTrue("Expected typing capture blocked for $signal", EditorSensitivity.isTypingCaptureBlocked(signal))
+        }
+
+        // User exclusion blocks any chosen package; hard-blocked packages remain protected regardless.
+        val chat = EditorSignal(inputType = InputType.TYPE_CLASS_TEXT, packageName = "com.tencent.mm")
+        assertTrue(EditorSensitivity.isTypingCaptureBlocked(chat, userExcludedPackages = setOf("com.tencent.mm")))
+        assertTrue(EditorSensitivity.isHardBlockedTypingPackage("com.eg.android.AlipayGphone"))
+        assertTrue(EditorSensitivity.isHardBlockedTypingPackage("com.onepassword.android"))
+        assertFalse(EditorSensitivity.isHardBlockedTypingPackage("com.tencent.mm"))
+    }
 }

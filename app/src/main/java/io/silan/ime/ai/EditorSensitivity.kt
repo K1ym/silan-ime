@@ -70,6 +70,53 @@ object EditorSensitivity {
         "com.yubico.yubioath",
     )
 
+    /**
+     * Built-in finance, payment, banking, brokerage, and crypto-wallet packages that are
+     * unconditionally hard-blocked from typing data capture.
+     */
+    val DEFAULT_FINANCE_PAYMENT_PACKAGES: Set<String> = setOf(
+        // Payment & wallets
+        "com.eg.android.alipaygphone",
+        "com.unionpay",
+        "com.paypal.android.p2pmobile",
+        "com.venmo",
+        "com.squareup.cash",
+        "com.google.android.apps.walletnfcrel",
+        "com.samsung.android.spay",
+        "com.huawei.wallet",
+        "com.mipay.wallet",
+        "com.finshell.wallet",
+        "com.vivo.wallet",
+        // Major Chinese banks
+        "com.icbc",
+        "com.chinamworld.main",
+        "com.chinamworld.bocmbci",
+        "com.android.bankabc",
+        "com.bankcomm.bankcomm",
+        "cmb.pb",
+        "com.cmbchina.ccd.pluto.cmbactivity",
+        "com.pingan.paces.ccms",
+        "com.spdbccc.app",
+        "com.cib.cibmb",
+        "com.ecitic.bank.mobile",
+        "com.cebbank.mobile.cemb",
+        "cn.com.cmbc.newmbank",
+        "com.yitong.mbank.psbc",
+        "com.mybank.android.phone",
+        "com.webank.wemoney",
+        "com.hxb.mobile.client",
+        "com.cgbchina.xpt",
+        // Brokers & crypto wallets
+        "com.eastmoney.android.berlin",
+        "com.hexin.plat.android",
+        "com.lphtsccft",
+        "com.futunn.android",
+        "com.tigerbrokers.stock",
+        "io.metamask",
+        "com.wallet.crypto.trustapp",
+        "com.coinbase.android",
+    )
+
     private val SENSITIVE_ZH_KEYWORDS: List<String> = listOf(
         "密码",
         "口令",
@@ -275,6 +322,63 @@ object EditorSensitivity {
         if (imeAction == EditorInfo.IME_ACTION_SEARCH) return true
 
         return false
+    }
+
+    /**
+     * Hard circuit breaker for ALL typing-data capture (Tier A & Tier B).
+     * Fails closed on null, passwords, incognito, sensitive hints/labels, password managers,
+     * authenticators, finance/payment apps, user-excluded packages, numeric/phone/datetime fields,
+     * and email/URI/filter/search boxes.
+     */
+    fun isTypingCaptureBlocked(
+        info: EditorInfo?,
+        userExcludedPackages: Set<String> = emptySet(),
+    ): Boolean {
+        if (info == null) return true
+        return isTypingCaptureBlocked(EditorSignal.from(info), userExcludedPackages)
+    }
+
+    fun isTypingCaptureBlocked(
+        signal: EditorSignal,
+        userExcludedPackages: Set<String> = emptySet(),
+    ): Boolean {
+        if (isAiBlocked(signal, userExcludedPackages)) return true
+        if (isFinanceOrPaymentPackage(signal.packageName)) return true
+
+        val inputClass = signal.inputType and InputType.TYPE_MASK_CLASS
+        val variation = signal.inputType and InputType.TYPE_MASK_VARIATION
+
+        if (inputClass == InputType.TYPE_CLASS_NUMBER ||
+            inputClass == InputType.TYPE_CLASS_PHONE ||
+            inputClass == InputType.TYPE_CLASS_DATETIME
+        ) {
+            return true
+        }
+
+        if (inputClass == InputType.TYPE_CLASS_TEXT) {
+            if (variation == InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS ||
+                variation == InputType.TYPE_TEXT_VARIATION_WEB_EMAIL_ADDRESS ||
+                variation == InputType.TYPE_TEXT_VARIATION_URI ||
+                variation == InputType.TYPE_TEXT_VARIATION_FILTER
+            ) {
+                return true
+            }
+        }
+
+        val imeAction = signal.imeOptions and EditorInfo.IME_MASK_ACTION
+        if (imeAction == EditorInfo.IME_ACTION_SEARCH) return true
+
+        return false
+    }
+
+    /** True for packages that are permanently blocked from typing capture and cannot be un-excluded. */
+    fun isHardBlockedTypingPackage(packageName: String?): Boolean =
+        isSensitivePackage(packageName) || isFinanceOrPaymentPackage(packageName)
+
+    fun isFinanceOrPaymentPackage(packageName: String?): Boolean {
+        val normalized = packageName?.trim()?.lowercase(Locale.US) ?: return false
+        if (normalized.isEmpty()) return false
+        return normalized in DEFAULT_FINANCE_PAYMENT_PACKAGES
     }
 
     fun isPasswordInputType(inputType: Int): Boolean {
