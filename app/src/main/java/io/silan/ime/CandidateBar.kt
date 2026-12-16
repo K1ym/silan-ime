@@ -7,11 +7,9 @@ import android.graphics.Color
 import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.Path
-import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.StateListDrawable
-import android.os.Build
 import android.text.SpannableStringBuilder
 import android.text.Spanned
 import android.text.TextUtils
@@ -19,7 +17,6 @@ import android.text.style.ForegroundColorSpan
 import android.text.style.UnderlineSpan
 import android.util.TypedValue
 import android.view.Gravity
-import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
@@ -36,11 +33,12 @@ import io.silan.ime.voice.VoiceBarAction
 import io.silan.ime.voice.VoiceBarPresentation
 import io.silan.ime.voice.VoiceBarStripModel
 import io.silan.ime.voice.VoiceChipTone
-import io.silan.ime.voice.VoiceMicVisualState
+import io.silan.ime.voice.VoiceInlineProgressBar
+import io.silan.ime.voice.VoiceLevelView
+import io.silan.ime.voice.VoiceMicButton
 import io.silan.ime.voice.VoicePhase
 import io.silan.ime.voice.VoiceTextTone
 import io.silan.ime.voice.VoiceUiState
-import kotlin.math.abs
 
 /**
  * The strip above the keys: optional pinyin preedit row + candidate row.
@@ -613,7 +611,14 @@ class CandidateBar(
         setPadding(pad, pad, pad, pad)
         visibility = View.GONE
     }
-    private val voiceMicButton = VoiceMicButton(context, palette).apply {
+    private val voiceMicButton = VoiceMicButton(
+        context = context,
+        pal = palette,
+        onPressDown = { onVoiceMicPressDown() },
+        onDrag = { dyDp -> onVoiceMicDrag(dyDp) },
+        onRelease = { onVoiceMicRelease() },
+        onCancel = { onVoiceMicCancel() },
+    ).apply {
         contentDescription = "按住说话"
         visibility = View.GONE
     }
@@ -1686,213 +1691,6 @@ class CandidateBar(
                 val dh = voiceDismissButton.measuredHeight
                 val top = (h - dh) / 2
                 voiceDismissButton.layout(x, top, x + dw, top + dh)
-            }
-        }
-    }
-
-    /**
-     * Right-anchored hold-to-talk microphone button with slide-up cancel tracking.
-     * Uses `rawY` screen coordinates so layout updates never skew the 48dp / 42dp hysteresis.
-     */
-    private inner class VoiceMicButton(
-        context: Context,
-        private val pal: Palette,
-    ) : View(context) {
-        private val iconDrawable = context.getDrawable(R.drawable.ic_voice_mic)?.mutate()
-        private val circleFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.FILL
-        }
-        private val circleStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.STROKE
-            strokeWidth = dpf(FeelDimens.REWRITE_CHIP_BORDER_DP)
-            color = pal.errorBorder
-        }
-
-        private var activePointerId = MotionEvent.INVALID_POINTER_ID
-        private var downRawY = 0f
-        private var trackingHold = false
-
-        var visualState: VoiceMicVisualState = VoiceMicVisualState.IDLE
-            set(value) {
-                if (field == value) return
-                field = value
-                invalidate()
-            }
-
-        init {
-            isClickable = true
-            isFocusable = false
-        }
-
-        fun resetTouchTracking() {
-            trackingHold = false
-            activePointerId = MotionEvent.INVALID_POINTER_ID
-        }
-
-        @SuppressLint("ClickableViewAccessibility")
-        override fun onTouchEvent(event: MotionEvent): Boolean {
-            when (event.actionMasked) {
-                MotionEvent.ACTION_DOWN -> {
-                    activePointerId = event.getPointerId(0)
-                    downRawY = event.rawY
-                    parent?.requestDisallowInterceptTouchEvent(true)
-                    trackingHold = onVoiceMicPressDown()
-                    return true
-                }
-                MotionEvent.ACTION_MOVE -> {
-                    if (!trackingHold) return true
-                    val idx = event.findPointerIndex(activePointerId)
-                    if (idx >= 0) {
-                        val currentRawY = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                            event.getRawY(idx)
-                        } else {
-                            event.rawY + (event.getY(idx) - event.getY(0))
-                        }
-                        val dragUpDp = VoiceBarPresentation.computeMicDragUpDp(downRawY, currentRawY, density)
-                        onVoiceMicDrag(dragUpDp)
-                    }
-                    return true
-                }
-                MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> {
-                    val liftedId = event.getPointerId(event.actionIndex)
-                    if (event.actionMasked == MotionEvent.ACTION_UP || liftedId == activePointerId) {
-                        parent?.requestDisallowInterceptTouchEvent(false)
-                        val wasHolding = trackingHold
-                        resetTouchTracking()
-                        if (wasHolding) onVoiceMicRelease()
-                    }
-                    return true
-                }
-                MotionEvent.ACTION_CANCEL -> {
-                    parent?.requestDisallowInterceptTouchEvent(false)
-                    val wasHolding = trackingHold
-                    resetTouchTracking()
-                    if (wasHolding) onVoiceMicCancel()
-                    return true
-                }
-            }
-            return super.onTouchEvent(event)
-        }
-
-        override fun onDetachedFromWindow() {
-            super.onDetachedFromWindow()
-            resetTouchTracking()
-        }
-
-        override fun onDraw(canvas: Canvas) {
-            val cx = width * 0.5f
-            val cy = height * 0.5f
-            val radius = (dpf(FeelDimens.VOICE_MIC_ACTIVE_CIRCLE_DP) * 0.5f)
-                .coerceAtMost(minOf(width, height) * 0.5f)
-
-            val iconTint = when (visualState) {
-                VoiceMicVisualState.IDLE -> pal.ink2
-                VoiceMicVisualState.LISTENING -> {
-                    circleFillPaint.color = pal.btn
-                    canvas.drawCircle(cx, cy, radius, circleFillPaint)
-                    pal.btnInk
-                }
-                VoiceMicVisualState.CANCEL_PENDING -> {
-                    circleFillPaint.color = pal.errorSoft
-                    canvas.drawCircle(cx, cy, radius, circleFillPaint)
-                    canvas.drawCircle(cx, cy, radius - circleStrokePaint.strokeWidth * 0.5f, circleStrokePaint)
-                    pal.errorInk
-                }
-                VoiceMicVisualState.DISABLED -> pal.hintInk
-            }
-
-            val icon = iconDrawable ?: return
-            val iconPx = dp(FeelDimens.VOICE_MIC_ICON_SIZE_DP)
-            val left = ((width - iconPx) * 0.5f).toInt()
-            val top = ((height - iconPx) * 0.5f).toInt()
-            icon.setTint(iconTint)
-            icon.setBounds(left, top, left + iconPx, top + iconPx)
-            icon.draw(canvas)
-        }
-    }
-
-    /**
-     * Three-bar audio level meter driven strictly by incoming RMS updates (zero idle loops).
-     */
-    private inner class VoiceLevelView(
-        context: Context,
-        pal: Palette,
-    ) : View(context) {
-        private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.FILL
-            color = pal.accent
-        }
-        private val rect = RectF()
-        private var barFractions = floatArrayOf(0f, 0f, 0f)
-
-        fun setLevel(rmsLevel: Float) {
-            val next = VoiceBarPresentation.computeLevelBarFractions(rmsLevel)
-            var changed = false
-            for (i in barFractions.indices) {
-                if (abs(barFractions[i] - next[i]) >= 0.02f) {
-                    changed = true
-                    break
-                }
-            }
-            if (!changed) return
-            barFractions = next
-            invalidate()
-        }
-
-        override fun onDraw(canvas: Canvas) {
-            val barW = dpf(FeelDimens.VOICE_LEVEL_BAR_WIDTH_DP)
-            val gap = dpf(FeelDimens.VOICE_LEVEL_BAR_GAP_DP)
-            val minH = dpf(FeelDimens.VOICE_LEVEL_BAR_MIN_HEIGHT_DP)
-            val maxH = dpf(FeelDimens.VOICE_LEVEL_BAR_MAX_HEIGHT_DP).coerceAtMost(height.toFloat())
-            val totalW = barW * barFractions.size + gap * (barFractions.size - 1)
-            val startX = (width - totalW) * 0.5f
-            val centerY = height * 0.5f
-            val r = barW * 0.5f
-
-            for (i in barFractions.indices) {
-                val barH = (minH + (maxH - minH) * barFractions[i]).coerceIn(minH, maxH)
-                val left = startX + i * (barW + gap)
-                val top = centerY - barH * 0.5f
-                rect.set(left, top, left + barW, top + barH)
-                canvas.drawRoundRect(rect, r, r, paint)
-            }
-        }
-    }
-
-    /** Subtle 3dp cobalt progress track rendered under inline model-download text. */
-    private inner class VoiceInlineProgressBar(
-        context: Context,
-        pal: Palette,
-    ) : View(context) {
-        private val trackPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.FILL
-            color = pal.fn
-        }
-        private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.FILL
-            color = pal.accent
-        }
-        private val rect = RectF()
-        private val radius = dpf(FeelDimens.VOICE_PROGRESS_BAR_RADIUS_DP)
-
-        var progress: Float = 0f
-            set(value) {
-                val clamped = value.coerceIn(0f, 1f)
-                if (abs(field - clamped) < 0.005f) return
-                field = clamped
-                invalidate()
-            }
-
-        override fun onDraw(canvas: Canvas) {
-            val w = width.toFloat()
-            val h = height.toFloat()
-            if (w <= 0f || h <= 0f) return
-            rect.set(0f, 0f, w, h)
-            canvas.drawRoundRect(rect, radius, radius, trackPaint)
-            if (progress > 0f) {
-                val fillW = (w * progress).coerceIn(radius * 2f, w)
-                rect.set(0f, 0f, fillW, h)
-                canvas.drawRoundRect(rect, radius, radius, fillPaint)
             }
         }
     }

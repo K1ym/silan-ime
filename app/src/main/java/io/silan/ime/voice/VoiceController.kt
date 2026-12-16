@@ -522,10 +522,13 @@ class VoiceController(
             cancelCaptureAndShowNotice(ctx)
             return
         }
-        if (state.phase is VoicePhase.Flushing) {
+        val flushing = state.phase as? VoicePhase.Flushing
+        if (flushing != null) {
             sessionSeq++
             cancelComposingThrottle()
-            editorBridge.clearComposingText()
+            if (flushing.target == VoiceTarget.EDITOR) {
+                editorBridge.clearComposingText()
+            }
             emitPhase(VoicePhase.Idle)
             return
         }

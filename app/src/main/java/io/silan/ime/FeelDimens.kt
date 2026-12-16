@@ -249,6 +249,15 @@ object FeelDimens {
     const val ASK_INSTRUCTION_FIELD_HEIGHT_DP = 32f
     const val ASK_INSTRUCTION_FIELD_HEIGHT_COMPACT_DP = 28f
     const val ASK_INSTRUCTION_TEXT_SIZE_SP = 14f
+    const val ASK_PANEL_MIC_TOUCH_DP = 36f
+    const val ASK_PANEL_MIC_TOUCH_COMPACT_DP = 32f
+    const val ASK_PANEL_MIC_ACTIVE_CIRCLE_DP = 30f
+    const val ASK_PANEL_MIC_ACTIVE_CIRCLE_COMPACT_DP = 26f
+    const val ASK_PANEL_MIC_ICON_SIZE_DP = 20f
+    const val ASK_PANEL_MIC_ICON_SIZE_COMPACT_DP = 18f
+    const val ASK_PANEL_HEARING_BORDER_DP = 1.5f
+    const val ASK_PANEL_VOICE_GUIDANCE_CHIP_HEIGHT_DP = 24f
+    const val ASK_PANEL_VOICE_GUIDANCE_CHIP_PAD_X_DP = 10f
 
     // Voice candidate-bar mic, slide-up cancel, level meter & inline strips (dp / sp)
     const val VOICE_MIC_TOUCH_DP = 34f
