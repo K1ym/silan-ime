@@ -197,13 +197,13 @@ class CompletionControllerTest {
         assertEquals(1, env.backend.calls.size)
 
         // Only +1 char beyond last triggered -> blocked.
-        env.editor.before = "明天下午三点在会议室见，顺"
+        env.editor.before = "明天下午三点在会议室见顺"
         env.controller.onTextCommitted()
         env.clock.advanceBy(CompletionController.DEBOUNCE_MS)
         assertEquals(1, env.backend.calls.size)
 
         // +2 non-whitespace chars -> triggers!
-        env.editor.before = "明天下午三点在会议室见，顺便"
+        env.editor.before = "明天下午三点在会议室见顺便"
         env.controller.onTextCommitted()
         env.clock.advanceBy(CompletionController.DEBOUNCE_MS)
         assertEquals(2, env.backend.calls.size)
