@@ -48,6 +48,7 @@ data class ClipboardPanelUiState(
     val maxPinned: Int = EncryptedClipboardStore.MAX_PINNED,
     val confirmClear: Boolean = false,
     val activeActionEntryId: String? = null,
+    val notice: String? = null,
 ) {
     val isEmpty: Boolean
         get() = pinned.isEmpty() && recent.isEmpty()

@@ -23,19 +23,39 @@ if [[ "$(cat "$P/.rev" 2>/dev/null)" != "$PREBUILT_REV" || ! -f "$P/librime/${AB
   echo "$PREBUILT_REV" > "$P/.rev"
 fi
 
-# Upstream lexicon sources cached under third_party/lexicon-src (reused across runs).
+verify_sha256() {
+  python3 - "$1" "$2" <<'PY'
+import hashlib, pathlib, sys
+p, expected = pathlib.Path(sys.argv[1]), sys.argv[2].lower()
+if not p.is_file():
+    sys.exit(1)
+h = hashlib.sha256()
+with p.open("rb") as f:
+    for chunk in iter(lambda: f.read(1024 * 1024), b""):
+        h.update(chunk)
+actual = h.hexdigest().lower()
+if actual != expected:
+    print(f"SHA-256 mismatch for {p.name}: expected={expected} actual={actual}", file=sys.stderr)
+    sys.exit(1)
+PY
+}
+
+# Upstream lexicon & emoji sources cached under third_party/lexicon-src (reused across runs).
 WANXIANG_REV=f9aca0d3e2c578fc1d471454d6ff06832f124e55 # amzxyz/rime-wanxiang-data (CC-BY-4.0, dicts/ data only)
 THUOCL_REV=a30ce79d895d01ab5132a5c74c29703ff7efb4cc   # thunlp/THUOCL (MIT)
 AOSP_LATINIME_REV=127336e9f29d69607eab55982324b210279ae8c5 # AOSP LatinIME en_US_wordlist (Apache-2.0)
+EMOJI_VERSION=16.0                                         # Unicode Emoji 16.0 emoji-test.txt (Unicode License v3)
+EMOJI_TEST_URL="https://www.unicode.org/Public/emoji/${EMOJI_VERSION}/emoji-test.txt"
+EMOJI_TEST_SHA256="24f0c534e86cf142e2496953e8f0e46a3e702392911eddcd29c6cced85139697"
 
 WANXIANG_FILES=(zi.dict.yaml jichu.dict.yaml duoyin.dict.yaml cuoyin.dict.yaml diming.dict.yaml mingren.dict.yaml yiren.dict.yaml)
 THUOCL_FILES=(THUOCL_IT.txt THUOCL_chengyu.txt THUOCL_caijing.txt THUOCL_law.txt THUOCL_medical.txt THUOCL_food.txt)
 
 LEX_SRC="$ROOT/third_party/lexicon-src"
-LEX_REV="wanxiang=$WANXIANG_REV thuocl=$THUOCL_REV aosp=$AOSP_LATINIME_REV"
+LEX_REV="wanxiang=$WANXIANG_REV thuocl=$THUOCL_REV aosp=$AOSP_LATINIME_REV emoji=$EMOJI_VERSION:$EMOJI_TEST_SHA256"
 if [[ "$(cat "$LEX_SRC/.rev" 2>/dev/null)" != "$LEX_REV" ]]; then
   rm -rf "$LEX_SRC"
-  mkdir -p "$LEX_SRC/wanxiang" "$LEX_SRC/thuocl" "$LEX_SRC/aosp"
+  mkdir -p "$LEX_SRC/wanxiang" "$LEX_SRC/thuocl" "$LEX_SRC/aosp" "$LEX_SRC/unicode"
   for f in "${WANXIANG_FILES[@]}"; do
     curl -fsSL --retry 5 "https://raw.githubusercontent.com/amzxyz/rime-wanxiang-data/$WANXIANG_REV/dicts/$f" -o "$LEX_SRC/wanxiang/$f"
   done
@@ -46,6 +66,8 @@ if [[ "$(cat "$LEX_SRC/.rev" 2>/dev/null)" != "$LEX_REV" ]]; then
   curl -fsSL --retry 5 \
     "https://android.googlesource.com/platform/packages/inputmethods/LatinIME/+/$AOSP_LATINIME_REV/dictionaries/en_US_wordlist.combined.gz?format=TEXT" \
     | base64 -d > "$LEX_SRC/aosp/en_US_wordlist.combined.gz"
+  curl -fsSL --retry 5 "$EMOJI_TEST_URL" -o "$LEX_SRC/unicode/emoji-test.txt"
+  verify_sha256 "$LEX_SRC/unicode/emoji-test.txt" "$EMOJI_TEST_SHA256"
   echo "$LEX_REV" > "$LEX_SRC/.rev"
 fi
 
@@ -80,23 +102,6 @@ SHERPA_ONNX_SHA256="0a8a733aeec4da28f0a22375606ee1c7d8b9c7125babd707a9a0d4e3a397
 SHERPA_DIR="$ROOT/third_party/sherpa-onnx"
 SHERPA_PATH="$SHERPA_DIR/$SHERPA_ONNX_AAR"
 mkdir -p "$SHERPA_DIR"
-
-verify_sha256() {
-  python3 - "$1" "$2" <<'PY'
-import hashlib, pathlib, sys
-p, expected = pathlib.Path(sys.argv[1]), sys.argv[2].lower()
-if not p.is_file():
-    sys.exit(1)
-h = hashlib.sha256()
-with p.open("rb") as f:
-    for chunk in iter(lambda: f.read(1024 * 1024), b""):
-        h.update(chunk)
-actual = h.hexdigest().lower()
-if actual != expected:
-    print(f"SHA-256 mismatch for {p.name}: expected={expected} actual={actual}", file=sys.stderr)
-    sys.exit(1)
-PY
-}
 
 if ! verify_sha256 "$SHERPA_PATH" "$SHERPA_ONNX_SHA256" 2>/dev/null; then
   rm -f "$SHERPA_PATH.tmp"

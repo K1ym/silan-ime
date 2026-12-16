@@ -5,6 +5,7 @@ Inputs (expected in --src):
   wanxiang/{zi,jichu,duoyin,cuoyin,diming,mingren,yiren}.dict.yaml  (CC-BY-4.0)
   thuocl/THUOCL_{IT,chengyu,caijing,law,medical,food}.txt           (MIT)
   aosp/en_US_wordlist.combined.gz                                   (Apache-2.0)
+  unicode/emoji-test.txt                                            (Unicode License v3)
 
 Outputs (written to --out):
   silan_pinyin.zi.dict.yaml
@@ -13,6 +14,7 @@ Outputs (written to --out):
   silan_pinyin.thuocl.dict.yaml
   silan_en.aosp.dict.yaml
   silan_predict_seed.tsv
+  silan_emoji.tsv
 """
 
 from __future__ import annotations
@@ -63,6 +65,20 @@ PREDICT_SEED_MIN_CHAR_WEIGHT = 50_000
 PREDICT_SEED_CHAR_WEIGHT_SCALE = 0.05
 PREDICT_SEED_MAX_PREFIXES = 12_000
 PREDICT_SEED_MAX_NEXT_PER_PREFIX = 8
+
+# Canonical Unicode emoji groups kept in silan_emoji.tsv (Component and skin-tone variants skipped).
+EMOJI_GROUPS = (
+    "Smileys & Emotion",
+    "People & Body",
+    "Animals & Nature",
+    "Food & Drink",
+    "Travel & Places",
+    "Activities",
+    "Objects",
+    "Symbols",
+    "Flags",
+)
+EMOJI_SKIN_TONE_MODIFIERS = frozenset({0x1F3FB, 0x1F3FC, 0x1F3FD, 0x1F3FE, 0x1F3FF})
 
 
 def strip_tone(raw_pinyin: str) -> str | None:
@@ -245,6 +261,51 @@ def build_prediction_seed(
     }
 
 
+def build_emoji_asset(emoji_test_path: Path, out_path: Path) -> dict[str, object]:
+    """Generate compact UTF-8 TSV grouped emoji catalog from Unicode emoji-test.txt (Unicode License v3)."""
+    grouped: dict[str, list[str]] = {group: [] for group in EMOJI_GROUPS}
+    seen_per_group: dict[str, set[str]] = {group: set() for group in EMOJI_GROUPS}
+    current_group: str | None = None
+
+    with emoji_test_path.open("r", encoding="utf-8") as fh:
+        for raw_line in fh:
+            line = raw_line.strip()
+            if line.startswith("# group:"):
+                current_group = line.split(":", 1)[1].strip()
+                continue
+            if not line or line.startswith("#") or ";" not in line:
+                continue
+            if current_group not in grouped:
+                continue
+            codepoints_part, rest = line.split(";", 1)
+            status = rest.split("#", 1)[0].strip()
+            if status != "fully-qualified":
+                continue
+            cps = [int(token, 16) for token in codepoints_part.strip().split()]
+            if not cps or any(cp in EMOJI_SKIN_TONE_MODIFIERS for cp in cps):
+                continue
+            emoji = "".join(chr(cp) for cp in cps)
+            if any(ch.isspace() for ch in emoji):
+                continue
+            if emoji not in seen_per_group[current_group]:
+                seen_per_group[current_group].add(emoji)
+                grouped[current_group].append(emoji)
+
+    with out_path.open("w", encoding="utf-8", newline="\n") as fh:
+        fh.write("# Silan IME emoji catalog (UTF-8 TSV: group\\temoji1 emoji2 ...)\n")
+        fh.write("# Derived from Unicode Emoji 16.0 emoji-test.txt (Unicode License v3, https://www.unicode.org/license.txt).\n")
+        fh.write("# Fully-qualified emoji only; Component group and skin-tone variants (U+1F3FB..U+1F3FF) omitted.\n")
+        for group in EMOJI_GROUPS:
+            items = grouped[group]
+            fh.write(f"{group}\t{' '.join(items)}\n")
+
+    return {
+        "total": sum(len(v) for v in grouped.values()),
+        "groups": {group: len(grouped[group]) for group in EMOJI_GROUPS},
+        "bytes": out_path.stat().st_size,
+    }
+
+
 def build_all(src_dir: Path, out_dir: Path) -> dict[str, object]:
     out_dir.mkdir(parents=True, exist_ok=True)
     wx_dir = src_dir / "wanxiang"
@@ -420,6 +481,13 @@ def build_all(src_dir: Path, out_dir: Path) -> dict[str, object]:
         jichu_map=jichu_map,
         zi_map=zi_map,
         out_path=out_dir / "silan_predict_seed.tsv",
+    )
+
+    # 7. Compact grouped emoji catalog derived from Unicode emoji-test.txt (Unicode License v3)
+    emoji_test_path = src_dir / "unicode" / "emoji-test.txt"
+    stats["emoji"] = build_emoji_asset(
+        emoji_test_path=emoji_test_path,
+        out_path=out_dir / "silan_emoji.tsv",
     )
 
     return stats

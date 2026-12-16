@@ -41,6 +41,7 @@ class ClipboardPanel(
     private val onClose: () -> Unit = {},
     private val onPaste: (ClipboardEntry) -> Unit = {},
     private val onTogglePin: (ClipboardEntry) -> Unit = {},
+    private val onSaveAsPhrase: (ClipboardEntry) -> Unit = {},
     private val onDelete: (ClipboardEntry) -> Unit = {},
     private val onClearUnpinned: () -> Unit = {},
 ) : LinearLayout(context) {
@@ -292,7 +293,8 @@ class ClipboardPanel(
 
     fun render(state: ClipboardPanelUiState, resetScroll: Boolean = false) {
         currentState = state
-        subtitleText.text = "本机 · ${state.recent.size}/${state.maxUnpinned}"
+        subtitleText.text = state.notice?.takeIf { it.isNotEmpty() }
+            ?: "本机 · ${state.recent.size}/${state.maxUnpinned}"
 
         val hasUnpinned = state.recent.isNotEmpty()
         if (state.confirmClear && hasUnpinned) {
@@ -564,7 +566,19 @@ class ClipboardPanel(
                     render(currentState.copy(activeActionEntryId = null))
                     onTogglePin(entry)
                 }
-                val sep = View(context).apply {
+                val sep1 = View(context).apply {
+                    setBackgroundColor(palette.candSep)
+                }
+                val savePhraseBtn = popActionButton(
+                    iconRes = R.drawable.ic_toolbar_phrases,
+                    label = "存为常用语",
+                    tintColor = palette.ink,
+                    enabled = true,
+                ) {
+                    render(currentState.copy(activeActionEntryId = null))
+                    onSaveAsPhrase(entry)
+                }
+                val sep2 = View(context).apply {
                     setBackgroundColor(palette.candSep)
                 }
                 val delBtn = popActionButton(
@@ -579,7 +593,15 @@ class ClipboardPanel(
 
                 addView(pinBtn, LayoutParams(LayoutParams.WRAP_CONTENT, dp(FeelDimens.CLIPBOARD_ACTION_POP_HEIGHT_DP)))
                 addView(
-                    sep,
+                    sep1,
+                    LayoutParams(dp(1f).coerceAtLeast(1), dp(16f)).apply {
+                        marginStart = dp(2f)
+                        marginEnd = dp(2f)
+                    },
+                )
+                addView(savePhraseBtn, LayoutParams(LayoutParams.WRAP_CONTENT, dp(FeelDimens.CLIPBOARD_ACTION_POP_HEIGHT_DP)))
+                addView(
+                    sep2,
                     LayoutParams(dp(1f).coerceAtLeast(1), dp(16f)).apply {
                         marginStart = dp(2f)
                         marginEnd = dp(2f)
@@ -621,7 +643,7 @@ class ClipboardPanel(
         isFocusable = false
         isEnabled = enabled
         alpha = if (enabled) 1f else 0.5f
-        setPadding(dp(10f), 0, dp(10f), 0)
+        setPadding(dp(8f), 0, dp(8f), 0)
         background = pressableRoundedBg(
             normalFill = 0,
             pressedFill = palette.keyPressed,

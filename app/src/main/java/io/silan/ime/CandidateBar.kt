@@ -1255,7 +1255,9 @@ class CandidateBar(
         state.items.forEachIndexed { index, item ->
             val drawableRes = when (item.id) {
                 IdleToolbarItemId.CLIPBOARD -> R.drawable.ic_toolbar_clipboard
+                IdleToolbarItemId.EMOJI -> R.drawable.ic_toolbar_emoji
                 IdleToolbarItemId.EDIT -> R.drawable.ic_toolbar_edit
+                IdleToolbarItemId.PHRASES -> R.drawable.ic_toolbar_phrases
                 IdleToolbarItemId.SETTINGS -> R.drawable.ic_toolbar_settings
             }
             val btn = ImageView(context).apply {

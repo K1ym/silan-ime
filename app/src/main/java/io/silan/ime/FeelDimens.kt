@@ -301,13 +301,13 @@ object FeelDimens {
 
     // Idle toolbar (Direction A1 "静默线标") (dp)
     const val TOOLBAR_ICON_SIZE_DP = 19f
-    const val TOOLBAR_ICON_TOUCH_WIDTH_DP = 44f
+    const val TOOLBAR_ICON_TOUCH_WIDTH_DP = 38f
     const val TOOLBAR_ICON_TOUCH_HEIGHT_DP = 44f
-    const val TOOLBAR_ICON_GAP_DP = 4f
+    const val TOOLBAR_ICON_GAP_DP = 2f
     const val TOOLBAR_COLLAPSE_ICON_SIZE_DP = 15f
-    const val TOOLBAR_COLLAPSE_TOUCH_WIDTH_DP = 36f
+    const val TOOLBAR_COLLAPSE_TOUCH_WIDTH_DP = 32f
     const val TOOLBAR_DIVIDER_MARGIN_START_DP = 6f
-    const val TOOLBAR_DIVIDER_MARGIN_END_DP = 6f
+    const val TOOLBAR_DIVIDER_MARGIN_END_DP = 4f
 
     // Quick-paste chip & AI action pills (dp / sp)
     const val QUICK_PASTE_GAP_DP = 6f
@@ -366,4 +366,38 @@ object FeelDimens {
     const val EDIT_BACKSPACE_ICON_DP = 18f
     const val EDIT_AI_CHIP_SPARKLE_DP = 12f
     const val EDIT_AI_CHIP_SPARKLE_GAP_DP = 4f
+
+    // Emoji panel (dp / sp)
+    const val EMOJI_TAB_BAR_HEIGHT_DP = 34f
+    const val EMOJI_TAB_BAR_HEIGHT_COMPACT_DP = 28f
+    const val EMOJI_TAB_ICON_SIZE_DP = 17f
+    const val EMOJI_TAB_INDICATOR_WIDTH_DP = 16f
+    const val EMOJI_TAB_INDICATOR_HEIGHT_DP = 2f
+    const val EMOJI_TAB_INDICATOR_RADIUS_DP = 2f
+    const val EMOJI_GRID_PAD_X_DP = 6f
+    const val EMOJI_GRID_PAD_TOP_DP = 4f
+    const val EMOJI_GRID_PAD_BOTTOM_DP = 4f
+    const val EMOJI_CELL_MIN_WIDTH_DP = 42f
+    const val EMOJI_CELL_HEIGHT_PHONE_DP = 42f
+    const val EMOJI_CELL_HEIGHT_COMPACT_DP = 34f
+    const val EMOJI_CELL_HEIGHT_TABLET_DP = 46f
+    const val EMOJI_SPLIT_HALF_COLS = 5
+    const val EMOJI_GLYPH_TEXT_SIZE_SP = 24f
+    const val EMOJI_GLYPH_TEXT_SIZE_COMPACT_SP = 20f
+    const val EMOJI_GLYPH_TEXT_SIZE_TABLET_SP = 26f
+    const val EMOJI_FOOTER_HEIGHT_DP = 40f
+    const val EMOJI_FOOTER_HEIGHT_COMPACT_DP = 32f
+    const val EMOJI_FOOTER_HEIGHT_TABLET_DP = 44f
+    const val EMOJI_FOOTER_PAD_X_DP = 8f
+    const val EMOJI_FOOTER_PAD_Y_DP = 4f
+    const val EMOJI_FOOTER_LABEL_TEXT_SIZE_SP = 11.5f
+    const val EMOJI_BACKSPACE_WIDTH_DP = 54f
+    const val EMOJI_BACKSPACE_ICON_DP = 18f
+
+    // Quick phrases panel (dp / sp)
+    const val PHRASE_EMPTY_GAP_DP = 12f
+    const val PHRASE_EMPTY_BTN_HEIGHT_DP = 34f
+    const val PHRASE_EMPTY_BTN_PAD_X_DP = 18f
+    const val PHRASE_EMPTY_BTN_RADIUS_DP = 17f
+    const val PHRASE_EMPTY_BTN_TEXT_SIZE_SP = 13.5f
 }

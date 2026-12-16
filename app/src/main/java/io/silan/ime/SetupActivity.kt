@@ -14,8 +14,11 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
+import android.text.Editable
+import android.text.InputFilter
 import android.text.InputType
 import android.text.TextUtils
+import android.text.TextWatcher
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
@@ -61,6 +64,13 @@ import io.silan.ime.pairing.SilanPairingTarget
 import io.silan.ime.pairing.SilanPairingUiState
 import io.silan.ime.pairing.SilanPairingUiStatus
 import io.silan.ime.pairing.SilanQrScanActivity
+import io.silan.ime.phrases.EncryptedQuickPhraseStore
+import io.silan.ime.phrases.QuickPhraseAddResult
+import io.silan.ime.phrases.QuickPhraseEntry
+import io.silan.ime.phrases.QuickPhraseRuntime
+import io.silan.ime.phrases.QuickPhraseSettingsSectionView
+import io.silan.ime.phrases.QuickPhraseSettingsUiState
+import io.silan.ime.phrases.QuickPhraseUpdateResult
 import io.silan.ime.prediction.PredictionRuntime
 import io.silan.ime.rime.RimeEngine
 import java.nio.charset.StandardCharsets
@@ -94,6 +104,8 @@ class SetupActivity : Activity() {
     private var predictionSuppressedCount: Int = 0
     private var splitMarginSection: SplitMarginSettingsSectionView? = null
     private var clipboardSection: ClipboardSettingsSectionView? = null
+    private var quickPhraseSection: QuickPhraseSettingsSectionView? = null
+    private var rootScrollView: ScrollView? = null
 
     private var selectedPreset: AiProviderPreset = AiProviderPreset.DEFAULT
     private var aiStatusBadge: TextView? = null
@@ -347,6 +359,7 @@ class SetupActivity : Activity() {
             addView(buildPredictionSettingsRow(palette))
             addView(buildSplitMarginSection(palette, isDark))
             addView(buildClipboardSettingsSection(palette, isDark))
+            addView(buildQuickPhraseSettingsSection(palette))
             addView(
                 View(context).apply { setBackgroundColor(palette.candDivider) },
                 LinearLayout.LayoutParams(
@@ -413,28 +426,37 @@ class SetupActivity : Activity() {
                 ),
             )
         }
-        setContentView(
-            ScrollView(this).apply {
-                fitsSystemWindows = true
-                setBackgroundColor(palette.kb)
-                addView(centeredHost)
-            },
-        )
+        val scrollView = ScrollView(this).apply {
+            fitsSystemWindows = true
+            setBackgroundColor(palette.kb)
+            addView(centeredHost)
+        }
+        rootScrollView = scrollView
+        setContentView(scrollView)
 
         syncFuzzyPinyinUi(loadFailed = false)
         syncEnglishAutoAssistUi()
         refreshPredictionStatsAndUi()
         syncSplitMarginUi()
         syncClipboardSettingsUi()
+        syncQuickPhraseSettingsUi()
         syncPairingSettingsUi()
         refreshTypingBufferStatsAndUi()
         syncAiConfiguredUi()
         attachVoiceDownloader()
+        handleLaunchIntent(intent)
         RimeEngine.start(this) {
             val ready = RimeEngine.ready
             status.text = if (ready) "词库已就绪" else "词库准备失败，请重新打开应用"
             syncFuzzyPinyinUi(loadFailed = !ready)
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        syncQuickPhraseSettingsUi()
+        handleLaunchIntent(intent)
     }
 
     override fun onResume() {
@@ -446,6 +468,7 @@ class SetupActivity : Activity() {
         refreshPredictionStatsAndUi()
         syncSplitMarginUi()
         syncClipboardSettingsUi()
+        syncQuickPhraseSettingsUi()
         syncPairingSettingsUi()
         refreshTypingBufferStatsAndUi()
         syncAiConfiguredUi()
@@ -705,6 +728,190 @@ class SetupActivity : Activity() {
                 totalCount = count,
             ),
         )
+    }
+
+    private fun buildQuickPhraseSettingsSection(palette: Palette): QuickPhraseSettingsSectionView {
+        val section = QuickPhraseSettingsSectionView(
+            context = this,
+            palette = palette,
+            onAddClick = { showQuickPhraseEditorDialog(existing = null) },
+            onEditClick = { entry -> showQuickPhraseEditorDialog(existing = entry) },
+            onDeleteClick = { entry -> confirmDeleteQuickPhrase(entry) },
+            onMoveUpClick = { entry ->
+                QuickPhraseRuntime.moveUp(this, entry.id)
+                syncQuickPhraseSettingsUi()
+            },
+            onMoveDownClick = { entry ->
+                QuickPhraseRuntime.moveDown(this, entry.id)
+                syncQuickPhraseSettingsUi()
+            },
+            onClearAllClick = { confirmClearAllQuickPhrases() },
+        )
+        quickPhraseSection = section
+        return section
+    }
+
+    private fun syncQuickPhraseSettingsUi() {
+        quickPhraseSection?.render(
+            QuickPhraseSettingsUiState(
+                entries = QuickPhraseRuntime.store(this).allEntries(),
+                maxEntries = EncryptedQuickPhraseStore.MAX_PHRASES,
+            ),
+        )
+    }
+
+    private fun handleLaunchIntent(launchIntent: Intent?) {
+        val section = launchIntent?.getStringExtra(EXTRA_OPEN_SECTION) ?: return
+        if (section != SECTION_QUICK_PHRASES) return
+        val addPhrase = launchIntent.getBooleanExtra(EXTRA_ADD_PHRASE, false)
+        val editId = launchIntent.getStringExtra(EXTRA_EDIT_PHRASE_ID)
+        // Consume one-shot extras so configuration changes / re-resumes do not re-trigger dialogs.
+        launchIntent.removeExtra(EXTRA_OPEN_SECTION)
+        launchIntent.removeExtra(EXTRA_ADD_PHRASE)
+        launchIntent.removeExtra(EXTRA_EDIT_PHRASE_ID)
+
+        val target = quickPhraseSection
+        val scroller = rootScrollView
+        if (target != null && scroller != null) {
+            scroller.post {
+                if (isDestroyedFlag || isFinishing) return@post
+                scroller.smoothScrollTo(0, target.top)
+                when {
+                    editId != null -> {
+                        val entry = QuickPhraseRuntime.store(this).findById(editId)
+                        if (entry != null) showQuickPhraseEditorDialog(existing = entry)
+                    }
+                    addPhrase -> showQuickPhraseEditorDialog(existing = null)
+                }
+            }
+        }
+    }
+
+    private fun showQuickPhraseEditorDialog(existing: QuickPhraseEntry?) {
+        val palette = currentPalette ?: Palette.of(this)
+        val density = resources.displayMetrics.density
+        fun dp(v: Float) = (v * density).toInt()
+        fun dpf(v: Float) = v * density
+
+        val maxChars = EncryptedQuickPhraseStore.MAX_PHRASE_CHARS
+        val counter = TextView(this).apply {
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            typeface = ImeTypefaces.regular
+            setTextColor(palette.hintInk)
+            fontFeatureSettings = "tnum"
+            gravity = Gravity.END
+        }
+        val errorView = TextView(this).apply {
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            typeface = ImeTypefaces.regular
+            setTextColor(palette.errorInk)
+            visibility = View.GONE
+        }
+        val input = EditText(this).apply {
+            hint = "例如：收货地址、常用邮箱、固定回复"
+            setText(existing?.text.orEmpty())
+            setSelection(text.length)
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
+            minLines = 3
+            maxLines = 6
+            gravity = Gravity.TOP or Gravity.START
+            filters = arrayOf(InputFilter.LengthFilter(maxChars))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f)
+            typeface = ImeTypefaces.regular
+            setTextColor(palette.ink)
+            setHintTextColor(palette.hintInk)
+            setPadding(dp(12f), dp(10f), dp(12f), dp(10f))
+            background = roundedRect(
+                fillColor = palette.key,
+                borderColor = palette.keyBorder,
+                borderWidthPx = dp(1f).coerceAtLeast(1),
+                radiusPx = dpf(FeelDimens.KEY_CORNER_RADIUS_DP),
+            )
+            addTextChangedListener(object : TextWatcher {
+                override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+                override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
+                override fun afterTextChanged(s: Editable?) {
+                    counter.text = "${s?.length ?: 0}/$maxChars"
+                    errorView.visibility = View.GONE
+                }
+            })
+        }
+        counter.text = "${input.text.length}/$maxChars"
+
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20f), dp(12f), dp(20f), dp(4f))
+            addView(input, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+            val metaRow = LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(0, dp(6f), 0, 0)
+                addView(errorView, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+                addView(counter, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+            }
+            addView(metaRow, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+        }
+
+        val dialog = AlertDialog.Builder(this, dialogThemeRes())
+            .setTitle(if (existing == null) "添加常用语" else "编辑常用语")
+            .setView(container)
+            .setNegativeButton("取消", null)
+            .setPositiveButton("保存", null)
+            .create()
+        dialog.setOnShowListener {
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                val raw = input.text?.toString().orEmpty()
+                val errorMessage = if (existing == null) {
+                    when (QuickPhraseRuntime.add(this, raw)) {
+                        is QuickPhraseAddResult.Added -> null
+                        QuickPhraseAddResult.Empty -> "请输入内容"
+                        QuickPhraseAddResult.Full -> "常用语已满（上限 ${EncryptedQuickPhraseStore.MAX_PHRASES} 条）"
+                        is QuickPhraseAddResult.Duplicate -> "已存在相同常用语"
+                        QuickPhraseAddResult.StorageError -> "保存失败，请重试"
+                    }
+                } else {
+                    when (QuickPhraseRuntime.update(this, existing.id, raw)) {
+                        is QuickPhraseUpdateResult.Updated -> null
+                        QuickPhraseUpdateResult.Empty -> "请输入内容"
+                        QuickPhraseUpdateResult.Duplicate -> "已存在相同常用语"
+                        QuickPhraseUpdateResult.NotFound -> "该常用语已被删除"
+                        QuickPhraseUpdateResult.StorageError -> "保存失败，请重试"
+                    }
+                }
+                if (errorMessage != null) {
+                    errorView.text = errorMessage
+                    errorView.visibility = View.VISIBLE
+                } else {
+                    syncQuickPhraseSettingsUi()
+                    dialog.dismiss()
+                }
+            }
+        }
+        dialog.show()
+    }
+
+    private fun confirmDeleteQuickPhrase(entry: QuickPhraseEntry) {
+        AlertDialog.Builder(this, dialogThemeRes())
+            .setTitle("删除这条常用语？")
+            .setMessage("删除后不可恢复。")
+            .setNegativeButton("取消", null)
+            .setPositiveButton("删除") { _, _ ->
+                QuickPhraseRuntime.delete(this, entry.id)
+                syncQuickPhraseSettingsUi()
+            }
+            .show()
+    }
+
+    private fun confirmClearAllQuickPhrases() {
+        AlertDialog.Builder(this, dialogThemeRes())
+            .setTitle("清空全部常用语？")
+            .setMessage("将删除本机保存的所有常用语，操作不可撤销。")
+            .setNegativeButton("取消", null)
+            .setPositiveButton("清空全部") { _, _ ->
+                QuickPhraseRuntime.clearAll(this)
+                syncQuickPhraseSettingsUi()
+            }
+            .show()
     }
 
     private fun buildAiSettingsSection(palette: Palette, isDark: Boolean): LinearLayout {
@@ -1590,21 +1797,23 @@ class SetupActivity : Activity() {
     private fun confirmClearLocalTypingCache() {
         AlertDialog.Builder(this, dialogThemeRes())
             .setTitle("清空本机未上传缓存？")
-            .setMessage("将立即物理删除本机所有尚未上传的加密打字缓存，操作不可撤销。")
+            .setMessage("将立即物理删除本机所有尚未上传的加密打字缓存、联想记录与常用语，操作不可撤销。")
             .setNegativeButton("取消", null)
             .setPositiveButton("清空") { _, _ ->
                 TypingDataRuntime.ioExecutor.execute {
                     TypingDataRuntime.buffer(this).clear()
                     PredictionRuntime.clearAll(this)
+                    QuickPhraseRuntime.clearAll(this)
                     runOnUiThread {
                         if (isDestroyedFlag || isFinishing) return@runOnUiThread
                         typingBufferStats = TypingBufferStats()
                         predictionLearnedCount = 0
                         predictionSuppressedCount = 0
-                        typingFeedbackMessage = "已清空本机未上传缓存与联想记录"
+                        typingFeedbackMessage = "已清空本机未上传缓存、联想记录与常用语"
                         typingFeedbackIsError = false
                         syncTypingDataSettingsUi()
                         syncPredictionUi()
+                        syncQuickPhraseSettingsUi()
                     }
                 }
             }
@@ -2174,14 +2383,32 @@ class SetupActivity : Activity() {
         return Color.argb(a, Color.red(color), Color.green(color), Color.blue(color))
     }
 
-    private companion object {
-        const val REQ_MIC_PERMISSION = 4001
-        const val REQ_SILAN_PAIRING = 4002
-        const val REQ_EXPORT_TYPING_CACHE = 4003
-        const val MODEL_HINT = "点「获取模型列表」选择，或手动填写"
-        const val MAX_CONTENT_WIDTH_DP = 520f
-        const val FUZZY_PINYIN_DESC = "z/zh、c/ch、s/sh、n/l、前后鼻音"
-        const val COLOR_ERROR_LIGHT = 0xFFB42318.toInt()
-        const val COLOR_ERROR_DARK = 0xFFF97066.toInt()
+    companion object {
+        const val EXTRA_OPEN_SECTION = "io.silan.ime.extra.OPEN_SECTION"
+        const val EXTRA_ADD_PHRASE = "io.silan.ime.extra.ADD_PHRASE"
+        const val EXTRA_EDIT_PHRASE_ID = "io.silan.ime.extra.EDIT_PHRASE_ID"
+        const val SECTION_QUICK_PHRASES = "quick_phrases"
+
+        fun quickPhrasesIntent(
+            context: android.content.Context,
+            addNew: Boolean = false,
+            editPhraseId: String? = null,
+        ): Intent = Intent(context, SetupActivity::class.java).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            putExtra(EXTRA_OPEN_SECTION, SECTION_QUICK_PHRASES)
+            putExtra(EXTRA_ADD_PHRASE, addNew)
+            if (editPhraseId != null) {
+                putExtra(EXTRA_EDIT_PHRASE_ID, editPhraseId)
+            }
+        }
+
+        private const val REQ_MIC_PERMISSION = 4001
+        private const val REQ_SILAN_PAIRING = 4002
+        private const val REQ_EXPORT_TYPING_CACHE = 4003
+        private const val MODEL_HINT = "点「获取模型列表」选择，或手动填写"
+        private const val MAX_CONTENT_WIDTH_DP = 520f
+        private const val FUZZY_PINYIN_DESC = "z/zh、c/ch、s/sh、n/l、前后鼻音"
+        private const val COLOR_ERROR_LIGHT = 0xFFB42318.toInt()
+        private const val COLOR_ERROR_DARK = 0xFFF97066.toInt()
     }
 }

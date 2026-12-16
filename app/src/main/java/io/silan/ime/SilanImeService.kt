@@ -67,7 +67,19 @@ import io.silan.ime.edit.EditPanelUiState
 import io.silan.ime.edit.EditUndoStack
 import io.silan.ime.edit.EditorSessionKey
 import io.silan.ime.edit.UndoPlan
+import io.silan.ime.emoji.EmojiCategory
+import io.silan.ime.emoji.EmojiPanel
+import io.silan.ime.emoji.EmojiPanelUiState
+import io.silan.ime.emoji.EmojiRecentsStore
+import io.silan.ime.emoji.EmojiRuntime
 import io.silan.ime.pairing.SilanPairingPrefs
+import io.silan.ime.phrases.EncryptedQuickPhraseStore
+import io.silan.ime.phrases.QuickPhraseAddResult
+import io.silan.ime.phrases.QuickPhraseEntry
+import io.silan.ime.phrases.QuickPhrasePanel
+import io.silan.ime.phrases.QuickPhrasePanelUiState
+import io.silan.ime.phrases.QuickPhrasePrefs
+import io.silan.ime.phrases.QuickPhraseRuntime
 import io.silan.ime.prediction.CandidateDeleteController
 import io.silan.ime.prediction.CandidateDeleteSource
 import io.silan.ime.prediction.CandidateNoticeScheduler
@@ -103,6 +115,8 @@ class SilanImeService : InputMethodService() {
     private var askSilanPanel: AskSilanPanel? = null
     private var clipboardPanel: ClipboardPanel? = null
     private var editPanel: EditPanel? = null
+    private var emojiPanel: EmojiPanel? = null
+    private var quickPhrasePanel: QuickPhrasePanel? = null
     private var candidateGrid: CandidateGridView? = null
     private var popupOverlay: KeyPopupOverlay? = null
     private var deletePopupOverlay: CandidateDeletePopupOverlay? = null
@@ -123,6 +137,9 @@ class SilanImeService : InputMethodService() {
     private lateinit var clipboardPrefs: ClipboardPrefs
     private lateinit var clipboardStore: EncryptedClipboardStore
     private lateinit var quickPasteController: QuickPasteController
+    private lateinit var emojiRecentsStore: EmojiRecentsStore
+    private lateinit var quickPhrasePrefs: QuickPhrasePrefs
+    private lateinit var quickPhraseStore: EncryptedQuickPhraseStore
     private var clipboardManager: ClipboardManager? = null
     private var voicePermissionListener: ((VoicePermissionStatus) -> Unit)? = null
     private var voiceDownloadListener: ((VoiceDownloadState) -> Unit)? = null
@@ -179,6 +196,15 @@ class SilanImeService : InputMethodService() {
             }
         }
     }
+    private val quickPhrasePrefsListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+        if (key == null || key == QuickPhrasePrefs.KEY_DATA_REVISION) {
+            mainHandler.post {
+                if (quickPhrasePanelOpen) {
+                    renderQuickPhrasePanel(resetScroll = false)
+                }
+            }
+        }
+    }
     private val primaryClipListener = ClipboardManager.OnPrimaryClipChangedListener {
         capturePrimaryClip(isResync = false)
     }
@@ -194,6 +220,9 @@ class SilanImeService : InputMethodService() {
     private var gridExpanded = false
     private var clipboardPanelOpen = false
     private var editPanelOpen = false
+    private var emojiPanelOpen = false
+    private var quickPhrasePanelOpen = false
+    private var clipboardNoticeClearRunnable: Runnable? = null
     private var editSelectionMode = false
     private var editSelectionAnchor = -1
     private var lastSelStart = -1
@@ -218,6 +247,10 @@ class SilanImeService : InputMethodService() {
         pairingPrefs = SilanPairingPrefs.create(this)
         clipboardPrefs = ClipboardRuntime.prefs(this)
         clipboardStore = ClipboardRuntime.store(this)
+        emojiRecentsStore = EmojiRuntime.recents(this)
+        EmojiRuntime.warmUpAsync(this)
+        quickPhrasePrefs = QuickPhraseRuntime.prefs(this)
+        quickPhraseStore = QuickPhraseRuntime.store(this)
         quickPasteController = QuickPasteController(
             prefs = clipboardPrefs,
             onStateChanged = { state -> bar?.setQuickPasteBarState(state) },
@@ -293,6 +326,8 @@ class SilanImeService : InputMethodService() {
                     gridExpanded ||
                     clipboardPanelOpen ||
                     editPanelOpen ||
+                    emojiPanelOpen ||
+                    quickPhrasePanelOpen ||
                     askSilanController.isActive ||
                     rewriteController.isPanelVisible ||
                     rewriteController.state.bar != RewriteBarState.Hidden ||
@@ -359,6 +394,7 @@ class SilanImeService : InputMethodService() {
         voiceDownloader.addListener(dlListener)
         FeelPrefs.prefs(this).registerOnSharedPreferenceChangeListener(prefsListener)
         ClipboardPrefs.sharedPreferences(this).registerOnSharedPreferenceChangeListener(clipboardPrefsListener)
+        QuickPhrasePrefs.sharedPreferences(this).registerOnSharedPreferenceChangeListener(quickPhrasePrefsListener)
         clipboardManager = (getSystemService(CLIPBOARD_SERVICE) as? ClipboardManager)?.also { cm ->
             runCatching { cm.addPrimaryClipChangedListener(primaryClipListener) }
         }
@@ -371,6 +407,9 @@ class SilanImeService : InputMethodService() {
         }
         clipboardManager = null
         ClipboardPrefs.sharedPreferences(this).unregisterOnSharedPreferenceChangeListener(clipboardPrefsListener)
+        QuickPhrasePrefs.sharedPreferences(this).unregisterOnSharedPreferenceChangeListener(quickPhrasePrefsListener)
+        clipboardNoticeClearRunnable?.let(mainHandler::removeCallbacks)
+        clipboardNoticeClearRunnable = null
         if (::quickPasteController.isInitialized) {
             quickPasteController.onKeyboardClosed()
         }
@@ -553,6 +592,7 @@ class SilanImeService : InputMethodService() {
             onClose = ::closeClipboardPanel,
             onPaste = ::pasteFromClipboardPanel,
             onTogglePin = ::togglePinFromClipboardPanel,
+            onSaveAsPhrase = ::saveClipboardEntryAsPhrase,
             onDelete = ::deleteFromClipboardPanel,
             onClearUnpinned = ::clearUnpinnedFromClipboardPanel,
         ).apply {
@@ -577,6 +617,30 @@ class SilanImeService : InputMethodService() {
             layoutSpec = spec
             visibility = View.GONE
         }
+        val emojiPanel = EmojiPanel(
+            context = this,
+            palette = palette,
+            feedback = feedback,
+            onClose = ::closeEmojiPanel,
+            onPickEmoji = ::onEmojiPicked,
+            onBackspace = ::performEditBackspace,
+        ).apply {
+            layoutSpec = spec
+            visibility = View.GONE
+        }
+        val quickPhrasePanel = QuickPhrasePanel(
+            context = this,
+            palette = palette,
+            onClose = ::closeQuickPhrasePanel,
+            onManage = { openQuickPhrasesSettings(addNew = false) },
+            onAdd = { openQuickPhrasesSettings(addNew = true) },
+            onPick = ::onQuickPhrasePicked,
+            onEdit = { entry -> openQuickPhrasesSettings(editPhraseId = entry.id) },
+            onDelete = ::deleteFromQuickPhrasePanel,
+        ).apply {
+            layoutSpec = spec
+            visibility = View.GONE
+        }
         val grid = CandidateGridView(
             this,
             palette,
@@ -590,6 +654,8 @@ class SilanImeService : InputMethodService() {
         gridExpanded = false
         clipboardPanelOpen = false
         editPanelOpen = false
+        emojiPanelOpen = false
+        quickPhrasePanelOpen = false
         editSelectionMode = false
         editSelectionAnchor = -1
         candidatePager.clear()
@@ -599,6 +665,8 @@ class SilanImeService : InputMethodService() {
         this.askSilanPanel = askSilanPanel
         this.clipboardPanel = clipboardPanel
         this.editPanel = editPanel
+        this.emojiPanel = emojiPanel
+        this.quickPhrasePanel = quickPhrasePanel
         this.candidateGrid = grid
         this.popupOverlay = overlay
         this.deletePopupOverlay = deleteOverlay
@@ -676,6 +744,20 @@ class SilanImeService : InputMethodService() {
                 ),
             )
             addView(
+                emojiPanel,
+                LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                ),
+            )
+            addView(
+                quickPhrasePanel,
+                LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                ),
+            )
+            addView(
                 grid,
                 LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT,
@@ -738,6 +820,8 @@ class SilanImeService : InputMethodService() {
         kb.layoutSpec = spec
         clipboardPanel?.layoutSpec = spec
         editPanel?.layoutSpec = spec
+        emojiPanel?.layoutSpec = spec
+        quickPhrasePanel?.layoutSpec = spec
     }
 
     private fun applyLayoutSpec(config: Configuration) {
@@ -751,6 +835,8 @@ class SilanImeService : InputMethodService() {
         askSilanPanel?.layoutSpec = spec
         clipboardPanel?.layoutSpec = spec
         editPanel?.layoutSpec = spec
+        emojiPanel?.layoutSpec = spec
+        quickPhrasePanel?.layoutSpec = spec
         candidateGrid?.layoutSpec = spec
         bar?.let { b ->
             b.isSplitLayout = spec.split != null
@@ -850,9 +936,12 @@ class SilanImeService : InputMethodService() {
         popupOverlay?.clearAll()
         clipboardPanelOpen = false
         editPanelOpen = false
+        emojiPanelOpen = false
+        quickPhrasePanelOpen = false
         editSelectionMode = false
         editSelectionAnchor = -1
         editPanel?.cancelPendingRepeats()
+        emojiPanel?.cancelPendingRepeats()
         lastSelStart = info.initialSelStart
         lastSelEnd = info.initialSelEnd
         collapseCandidateGrid(rewindPage = false, refreshAfter = false)
@@ -1014,9 +1103,12 @@ class SilanImeService : InputMethodService() {
         popupOverlay?.clearAll()
         clipboardPanelOpen = false
         editPanelOpen = false
+        emojiPanelOpen = false
+        quickPhrasePanelOpen = false
         editSelectionMode = false
         editSelectionAnchor = -1
         editPanel?.cancelPendingRepeats()
+        emojiPanel?.cancelPendingRepeats()
         lastSpaceCommitMs = null
         lastSpaceCursorPos = -1
         shiftStateMachine.reset()
@@ -1086,6 +1178,14 @@ class SilanImeService : InputMethodService() {
                 closeEditPanel()
                 return true
             }
+            if (emojiPanelOpen) {
+                closeEmojiPanel()
+                return true
+            }
+            if (quickPhrasePanelOpen) {
+                closeQuickPhrasePanel()
+                return true
+            }
             if (completionController.state is CompletionBarState.QuickDisable) {
                 completionController.closeQuickDisable()
                 return true
@@ -1152,6 +1252,8 @@ class SilanImeService : InputMethodService() {
         if (panelState is AskSilanPanelState.Visible) {
             clipboardPanelOpen = false
             dismissEditPanelState()
+            dismissEmojiPanelState()
+            quickPhrasePanelOpen = false
             quickPasteController.dismiss()
             candidateDeleteController.dismissPopup()
             nextWordController.onSuppressed()
@@ -1196,6 +1298,8 @@ class SilanImeService : InputMethodService() {
             if (panelState is RewritePanelState.Visible) {
                 clipboardPanelOpen = false
                 dismissEditPanelState()
+                dismissEmojiPanelState()
+                quickPhrasePanelOpen = false
             }
             if (!voiceController.state.isCapturingOrFlushing) {
                 voiceController.onUserTypingAction()
@@ -1227,6 +1331,8 @@ class SilanImeService : InputMethodService() {
         nextWordController.onSuppressed()
         clipboardPanelOpen = false
         dismissEditPanelState()
+        dismissEmojiPanelState()
+        quickPhrasePanelOpen = false
         quickPasteController.dismiss()
         if (gridExpanded) {
             collapseCandidateGrid(rewindPage = false, refreshAfter = false)
@@ -1579,12 +1685,17 @@ class SilanImeService : InputMethodService() {
         val showRewritePanel = !gridExpanded && !showAskPanel && rewriteController.isPanelVisible
         val showClipboardPanel = !gridExpanded && !showAskPanel && !showRewritePanel && clipboardPanelOpen
         val showEditPanel = !gridExpanded && !showAskPanel && !showRewritePanel && !showClipboardPanel && editPanelOpen
-        bar?.visibility = if (gridExpanded || showAskPanel || showClipboardPanel || showEditPanel) View.GONE else View.VISIBLE
-        keyboard?.visibility = if (gridExpanded || showAskPanel || showRewritePanel || showClipboardPanel || showEditPanel) View.GONE else View.VISIBLE
+        val showEmojiPanel = !gridExpanded && !showAskPanel && !showRewritePanel && !showClipboardPanel && !showEditPanel && emojiPanelOpen
+        val showQuickPhrasePanel = !gridExpanded && !showAskPanel && !showRewritePanel && !showClipboardPanel && !showEditPanel && !showEmojiPanel && quickPhrasePanelOpen
+        val hideBase = gridExpanded || showAskPanel || showClipboardPanel || showEditPanel || showEmojiPanel || showQuickPhrasePanel
+        bar?.visibility = if (hideBase) View.GONE else View.VISIBLE
+        keyboard?.visibility = if (hideBase || showRewritePanel) View.GONE else View.VISIBLE
         askSilanPanel?.visibility = if (showAskPanel) View.VISIBLE else View.GONE
         rewritePanel?.visibility = if (showRewritePanel) View.VISIBLE else View.GONE
         clipboardPanel?.visibility = if (showClipboardPanel) View.VISIBLE else View.GONE
         editPanel?.visibility = if (showEditPanel) View.VISIBLE else View.GONE
+        emojiPanel?.visibility = if (showEmojiPanel) View.VISIBLE else View.GONE
+        quickPhrasePanel?.visibility = if (showQuickPhrasePanel) View.VISIBLE else View.GONE
         candidateGrid?.visibility = if (gridExpanded) View.VISIBLE else View.GONE
     }
 
@@ -1604,7 +1715,9 @@ class SilanImeService : InputMethodService() {
         bar?.setOnboardingHint(null)
         when (itemId) {
             IdleToolbarItemId.CLIPBOARD -> openClipboardPanel()
+            IdleToolbarItemId.EMOJI -> openEmojiPanel()
             IdleToolbarItemId.EDIT -> openEditPanel()
+            IdleToolbarItemId.PHRASES -> openQuickPhrasePanel()
             IdleToolbarItemId.SETTINGS -> openSettings()
         }
     }
@@ -1621,6 +1734,8 @@ class SilanImeService : InputMethodService() {
         candidateDeleteController.dismissPopup()
         nextWordController.onSuppressed()
         dismissEditPanelState()
+        dismissEmojiPanelState()
+        quickPhrasePanelOpen = false
         if (gridExpanded) {
             collapseCandidateGrid(rewindPage = false, refreshAfter = false)
         }
@@ -1647,12 +1762,131 @@ class SilanImeService : InputMethodService() {
         editPanel?.cancelPendingRepeats()
     }
 
+    private fun dismissEmojiPanelState() {
+        emojiPanelOpen = false
+        emojiPanel?.cancelPendingRepeats()
+    }
+
+    private fun openEmojiPanel() {
+        if (voiceController.state.isCapturingOrFlushing) return
+        popupOverlay?.clearAll()
+        candidateDeleteController.dismissPopup()
+        nextWordController.onSuppressed()
+        clipboardPanelOpen = false
+        dismissEditPanelState()
+        quickPhrasePanelOpen = false
+        if (gridExpanded) {
+            collapseCandidateGrid(rewindPage = false, refreshAfter = false)
+        }
+        if (composing) {
+            commitRaw()
+            refresh()
+        }
+        voiceController.onUserTypingAction()
+        completionController.onSuppressed()
+        rewriteController.onUserTypingAction()
+        quickPasteController.dismiss()
+        val recents = emojiRecentsStore.recents()
+        val initialCategory = if (recents.isNotEmpty()) EmojiCategory.RECENT else EmojiCategory.SMILEYS
+        emojiPanelOpen = true
+        emojiPanel?.render(
+            EmojiPanelUiState(
+                catalog = EmojiRuntime.catalog(this),
+                recents = recents,
+                selectedCategory = initialCategory,
+            ),
+            resetScroll = true,
+        )
+        updateSurfaceVisibility()
+    }
+
+    private fun closeEmojiPanel() {
+        if (!emojiPanelOpen) return
+        dismissEmojiPanelState()
+        updateSurfaceVisibility()
+    }
+
+    private fun onEmojiPicked(emoji: String) {
+        nextWordController.onDirectInputOrSpace()
+        val ic = currentInputConnection
+        if (ic != null) {
+            commitTextWithUndo(ic, emoji, batchEdit = true)
+        }
+        emojiRecentsStore.record(emoji)
+        emojiPanel?.updateRecents(emojiRecentsStore.recents(), keepCurrentTabStable = true)
+        emojiPanel?.let { feedback.play(it, KeyFeedbackKind.LETTER) }
+    }
+
+    private fun openQuickPhrasePanel() {
+        if (voiceController.state.isCapturingOrFlushing) return
+        popupOverlay?.clearAll()
+        candidateDeleteController.dismissPopup()
+        nextWordController.onSuppressed()
+        clipboardPanelOpen = false
+        dismissEditPanelState()
+        dismissEmojiPanelState()
+        if (gridExpanded) {
+            collapseCandidateGrid(rewindPage = false, refreshAfter = false)
+        }
+        if (composing) {
+            commitRaw()
+            refresh()
+        }
+        voiceController.onUserTypingAction()
+        completionController.onSuppressed()
+        rewriteController.onUserTypingAction()
+        quickPasteController.dismiss()
+        quickPhrasePanelOpen = true
+        renderQuickPhrasePanel(resetScroll = true)
+        updateSurfaceVisibility()
+    }
+
+    private fun closeQuickPhrasePanel() {
+        if (!quickPhrasePanelOpen) return
+        quickPhrasePanelOpen = false
+        updateSurfaceVisibility()
+    }
+
+    private fun renderQuickPhrasePanel(resetScroll: Boolean) {
+        quickPhrasePanel?.render(
+            QuickPhrasePanelUiState(
+                entries = quickPhraseStore.allEntries(),
+                maxEntries = EncryptedQuickPhraseStore.MAX_PHRASES,
+            ),
+            resetScroll = resetScroll,
+        )
+    }
+
+    private fun onQuickPhrasePicked(entry: QuickPhraseEntry) {
+        nextWordController.onDirectInputOrSpace()
+        val ic = currentInputConnection
+        if (ic != null) {
+            commitTextWithUndo(ic, entry.text, batchEdit = true)
+        }
+        quickPhrasePanel?.let { feedback.play(it, KeyFeedbackKind.SPACE) }
+        closeQuickPhrasePanel()
+    }
+
+    private fun deleteFromQuickPhrasePanel(entry: QuickPhraseEntry) {
+        QuickPhraseRuntime.delete(this, entry.id)
+        renderQuickPhrasePanel(resetScroll = false)
+    }
+
+    private fun openQuickPhrasesSettings(addNew: Boolean = false, editPhraseId: String? = null) {
+        FeelPrefs.dismissOnboardingHint(this)
+        showOnboardingHint = false
+        bar?.setOnboardingHint(null)
+        startActivity(SetupActivity.quickPhrasesIntent(this, addNew = addNew, editPhraseId = editPhraseId))
+    }
+
     private fun openEditPanel() {
         if (voiceController.state.isCapturingOrFlushing) return
         popupOverlay?.clearAll()
         candidateDeleteController.dismissPopup()
         nextWordController.onSuppressed()
         clipboardPanelOpen = false
+        dismissEmojiPanelState()
+        quickPhrasePanelOpen = false
         if (gridExpanded) {
             collapseCandidateGrid(rewindPage = false, refreshAfter = false)
         }
@@ -1995,16 +2229,37 @@ class SilanImeService : InputMethodService() {
         return runCatching { clip.getItemAt(0)?.coerceToText(this)?.toString() }.getOrNull()
     }
 
-    private fun renderClipboardPanel(resetScroll: Boolean) {
+    private fun renderClipboardPanel(resetScroll: Boolean, notice: String? = null) {
         clipboardPanel?.render(
             ClipboardPanelUiState(
                 pinned = clipboardStore.pinnedEntries(),
                 recent = clipboardStore.recentEntries(),
                 maxUnpinned = EncryptedClipboardStore.MAX_UNPINNED,
                 maxPinned = EncryptedClipboardStore.MAX_PINNED,
+                notice = notice,
             ),
             resetScroll = resetScroll,
         )
+    }
+
+    private fun saveClipboardEntryAsPhrase(entry: ClipboardEntry) {
+        val notice = when (QuickPhraseRuntime.saveFromClipboard(this, entry)) {
+            is QuickPhraseAddResult.Added -> "已存为常用语"
+            is QuickPhraseAddResult.Duplicate -> "常用语中已存在"
+            QuickPhraseAddResult.Full -> "常用语已满（上限 ${EncryptedQuickPhraseStore.MAX_PHRASES} 条）"
+            QuickPhraseAddResult.Empty, QuickPhraseAddResult.StorageError -> "保存常用语失败"
+        }
+        clipboardPanel?.let { feedback.play(it, KeyFeedbackKind.MODIFIER) }
+        renderClipboardPanel(resetScroll = false, notice = notice)
+        clipboardNoticeClearRunnable?.let(mainHandler::removeCallbacks)
+        val clearTask = Runnable {
+            clipboardNoticeClearRunnable = null
+            if (clipboardPanelOpen) {
+                renderClipboardPanel(resetScroll = false, notice = null)
+            }
+        }
+        clipboardNoticeClearRunnable = clearTask
+        mainHandler.postDelayed(clearTask, 2_000L)
     }
 
     private fun pasteFromClipboardPanel(entry: ClipboardEntry) {

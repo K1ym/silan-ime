@@ -2,12 +2,13 @@ package io.silan.ime
 
 /**
  * Ordered entry model for the CandidateBar idle toolbar (Direction A1 "静默线标").
- * Later M6 batches append entries (e.g. edit panel, emoji, quick phrases) to [IdleToolbarItem.DEFAULT_ITEMS]
- * without shipping placeholders or dead buttons ahead of their panels.
+ * Final order per design board A1: 剪贴板 → 表情 → 编辑 → 常用语 → 设置.
  */
 enum class IdleToolbarItemId {
     CLIPBOARD,
+    EMOJI,
     EDIT,
+    PHRASES,
     SETTINGS,
 }
 
@@ -18,7 +19,9 @@ data class IdleToolbarItem(
     companion object {
         val DEFAULT_ITEMS: List<IdleToolbarItem> = listOf(
             IdleToolbarItem(IdleToolbarItemId.CLIPBOARD, "剪贴板"),
+            IdleToolbarItem(IdleToolbarItemId.EMOJI, "表情"),
             IdleToolbarItem(IdleToolbarItemId.EDIT, "编辑"),
+            IdleToolbarItem(IdleToolbarItemId.PHRASES, "常用语"),
             IdleToolbarItem(IdleToolbarItemId.SETTINGS, "设置"),
         )
     }
