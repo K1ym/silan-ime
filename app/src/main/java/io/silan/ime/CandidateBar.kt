@@ -98,14 +98,8 @@ class CandidateBar(
         }
 
     private val instructionInner = CappedWidthFrameLayout(context)
-    private val instructionBackBtn = TextView(context).apply {
-        text = "←"
-        setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
-        typeface = ImeTypefaces.medium
-        setTextColor(palette.ink2)
-        gravity = Gravity.CENTER
+    private val instructionBackBtn = InstructionBackButton(context, palette).apply {
         contentDescription = "返回指令列表"
-        background = circleButtonBackground(palette.fn, palette.fnPressed, palette.fnBorder)
         setOnClickListener { onAskInstructionBack() }
     }
     private val instructionInputText = TextView(context).apply {
@@ -156,12 +150,12 @@ class CandidateBar(
     private val instructionRow = LinearLayout(context).apply {
         orientation = HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
-        setPadding(dp(10f), 0, dp(8f), 0)
-        val backSize = dp(FeelDimens.ASK_PANEL_ICON_BTN_SIZE_DP)
+        setPadding(dp(8f), 0, dp(8f), 0)
+        val btnTouch = dp(FeelDimens.COMPLETION_DISMISS_TOUCH_DP)
         addView(
             instructionBackBtn,
-            LayoutParams(backSize, backSize).apply {
-                marginEnd = dp(8f)
+            LayoutParams(btnTouch, btnTouch).apply {
+                marginEnd = dp(6f)
             },
         )
         addView(
@@ -172,7 +166,7 @@ class CandidateBar(
         )
         addView(
             instructionCloseBtn,
-            LayoutParams(dp(FeelDimens.COMPLETION_DISMISS_TOUCH_DP), dp(FeelDimens.COMPLETION_DISMISS_TOUCH_DP)),
+            LayoutParams(btnTouch, btnTouch),
         )
     }
     private val instructionContainer = FrameLayout(context).apply {
@@ -982,24 +976,6 @@ class CandidateBar(
         }
     }
 
-    private fun circleButtonBackground(normalFill: Int, pressedFill: Int, borderColor: Int): StateListDrawable {
-        val strokePx = dp(FeelDimens.REWRITE_CHIP_BORDER_DP).coerceAtLeast(1)
-        val normal = GradientDrawable().apply {
-            shape = GradientDrawable.OVAL
-            setColor(normalFill)
-            if (borderColor != 0) setStroke(strokePx, borderColor)
-        }
-        val pressed = GradientDrawable().apply {
-            shape = GradientDrawable.OVAL
-            setColor(pressedFill)
-            if (borderColor != 0) setStroke(strokePx, borderColor)
-        }
-        return StateListDrawable().apply {
-            addState(intArrayOf(android.R.attr.state_pressed), pressed)
-            addState(intArrayOf(), normal)
-        }
-    }
-
     fun show(candidates: Array<String>, preedit: String = "") {
         val composing = candidates.isNotEmpty()
         lastPreedit = preedit
@@ -1154,6 +1130,60 @@ class CandidateBar(
             canvas.translate((width - size) * 0.5f, (height - size) * 0.5f)
             canvas.scale(size / 24f, size / 24f)
             canvas.drawPath(path, paint)
+            canvas.restore()
+        }
+    }
+
+    /** Quiet circular back-chevron button symmetrically paired with [CompletionDismissButton]. */
+    private inner class InstructionBackButton(
+        context: Context,
+        private val pal: Palette,
+    ) : View(context) {
+        private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.FILL
+        }
+        private val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = dpf(FeelDimens.REWRITE_CHIP_BORDER_DP)
+            color = pal.fnBorder
+        }
+        private val iconPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeCap = Paint.Cap.ROUND
+            strokeJoin = Paint.Join.ROUND
+            color = pal.ink2
+            strokeWidth = FeelDimens.KEY_ICON_STROKE_WIDTH
+        }
+        private val iconPath = Path().apply {
+            moveTo(14.5f, 6.5f)
+            lineTo(9f, 12f)
+            lineTo(14.5f, 17.5f)
+        }
+
+        init {
+            isClickable = true
+            isFocusable = false
+        }
+
+        override fun drawableStateChanged() {
+            super.drawableStateChanged()
+            invalidate()
+        }
+
+        override fun onDraw(canvas: Canvas) {
+            val cx = width * 0.5f
+            val cy = height * 0.5f
+            val r = (dpf(FeelDimens.COMPLETION_DISMISS_CIRCLE_DP) * 0.5f)
+                .coerceAtMost(minOf(width, height) * 0.5f)
+            bgPaint.color = if (isPressed) pal.fnPressed else pal.fn
+            canvas.drawCircle(cx, cy, r, bgPaint)
+            canvas.drawCircle(cx, cy, r - borderPaint.strokeWidth * 0.5f, borderPaint)
+
+            val iconSize = dpf(FeelDimens.COMPLETION_DISMISS_ICON_DP)
+            canvas.save()
+            canvas.translate(cx - iconSize * 0.5f, cy - iconSize * 0.5f)
+            canvas.scale(iconSize / 24f, iconSize / 24f)
+            canvas.drawPath(iconPath, iconPaint)
             canvas.restore()
         }
     }

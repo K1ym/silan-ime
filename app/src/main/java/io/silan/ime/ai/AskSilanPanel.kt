@@ -298,20 +298,20 @@ class AskSilanPanel(
         addView(
             contextRow,
             LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
-                topMargin = dp(4f)
-                bottomMargin = dp(6f)
+                topMargin = dp(3f)
+                bottomMargin = dp(5f)
             },
         )
         addView(
             clipboardNoticeText,
             LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
-                bottomMargin = dp(6f)
+                bottomMargin = dp(5f)
             },
         )
         addView(
             instructionEntryRow,
             LayoutParams(LayoutParams.MATCH_PARENT, dp(FeelDimens.ASK_PANEL_INPUT_HEIGHT_DP)).apply {
-                bottomMargin = dp(7f)
+                bottomMargin = dp(6f)
             },
         )
         addView(
@@ -623,12 +623,14 @@ class AskSilanPanel(
 
     private fun rebuildQuickCommands(commands: List<String>) {
         quickCommandsList.removeAllViews()
-        val gapY = dp(FeelDimens.ASK_PANEL_QUICK_ITEM_GAP_DP)
+        val gapY = dp(
+            if (isWideLayout) FeelDimens.ASK_PANEL_QUICK_ITEM_GAP_WIDE_DP else FeelDimens.ASK_PANEL_QUICK_ITEM_GAP_DP,
+        )
         val itemH = dp(
-            if (isCompactLayout) {
-                FeelDimens.ASK_PANEL_QUICK_ITEM_HEIGHT_COMPACT_DP
-            } else {
-                FeelDimens.ASK_PANEL_QUICK_ITEM_HEIGHT_DP
+            when {
+                isCompactLayout -> FeelDimens.ASK_PANEL_QUICK_ITEM_HEIGHT_COMPACT_DP
+                isWideLayout -> FeelDimens.ASK_PANEL_QUICK_ITEM_HEIGHT_WIDE_DP
+                else -> FeelDimens.ASK_PANEL_QUICK_ITEM_HEIGHT_DP
             },
         )
 
@@ -909,7 +911,7 @@ class AskSilanPanel(
         isCompactLayout = compact
 
         val padX = dp(if (wide) FeelDimens.REWRITE_PANEL_PAD_X_WIDE_DP else FeelDimens.REWRITE_PANEL_PAD_X_DP)
-        val padY = dp(if (compact) FeelDimens.REWRITE_PANEL_PAD_Y_COMPACT_DP else FeelDimens.REWRITE_PANEL_PAD_Y_DP)
+        val padY = dp(if (compact) FeelDimens.REWRITE_PANEL_PAD_Y_COMPACT_DP else 7f)
         innerColumn.setPadding(padX, padY, padX, padY)
 
         val headerH = dp(if (compact) FeelDimens.ASK_PANEL_HEADER_HEIGHT_COMPACT_DP else FeelDimens.ASK_PANEL_HEADER_HEIGHT_DP)
