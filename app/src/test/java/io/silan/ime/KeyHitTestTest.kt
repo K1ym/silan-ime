@@ -239,4 +239,212 @@ class KeyHitTestTest {
         assertNotNull(moved)
         assertEquals("。", moved?.key?.code)
     }
+
+    // --- Tablet landscape split keyboard tests ---
+
+    private val splitSpec = resolveKeyboardLayoutSpec(smallestScreenWidthDp = 800, isLandscape = true)
+    private val splitWidth = 1280f * density
+    private val splitRowH = splitSpec.rowHeightDp * density
+    private val splitGapX = splitSpec.gapXDp * density
+    private val splitGapY = splitSpec.gapYDp * density
+    private val splitPadX = splitSpec.padXDp * density
+    private val splitPadY = splitSpec.padTopDp * density
+    private val splitParams = SplitLayoutParams(
+        maxHalfWidth = splitSpec.split!!.maxHalfWidthDp * density,
+        minCenterGap = splitSpec.split!!.minCenterGapDp * density,
+        baseUnits = splitSpec.split!!.baseUnits,
+    )
+    private val splitGeom = computeSplitGeometry(splitWidth, splitPadX, splitParams)!!
+    private val splitConfig = HitTestConfig(
+        keyboardLeft = splitPadX,
+        keyboardRight = splitWidth - splitPadX,
+        maxVerticalGapReach = splitGapY,
+        bottomRowTopAllowance = FeelDimens.HIT_BOTTOM_ROW_TOP_ALLOWANCE_DP * density,
+        topEdgeTolerance = FeelDimens.HIT_TOP_EDGE_TOLERANCE_DP * density,
+        bottomEdgeTolerance = FeelDimens.HIT_BOTTOM_EDGE_TOLERANCE_DP * density,
+        outerHorizontalTolerance = FeelDimens.HIT_OUTER_HORIZONTAL_TOLERANCE_DP * density,
+        splitCenterGapLeft = splitGeom.leftEnd,
+        splitCenterGapRight = splitGeom.rightStart,
+        splitInnerTolerance = splitSpec.split!!.innerEdgeToleranceDp * density,
+    )
+    private val splitLettersPlaced: List<PlacedKey> = layoutKeyRows(
+        rows = Layouts.letters(zh = true, returnLabel = "换行"),
+        width = splitWidth,
+        rowHeight = splitRowH,
+        gapX = splitGapX,
+        gapY = splitGapY,
+        padX = splitPadX,
+        padTop = splitPadY,
+        split = splitParams,
+    )
+    private val splitSymbolsPlaced: List<PlacedKey> = layoutKeyRows(
+        rows = Layouts.symbols(zh = true, returnLabel = "换行"),
+        width = splitWidth,
+        rowHeight = splitRowH,
+        gapX = splitGapX,
+        gapY = splitGapY,
+        padX = splitPadX,
+        padTop = splitPadY,
+        split = splitParams,
+    )
+
+    @Test
+    fun splitLayoutPlacesHalvesAtOuterEdgesWithUniformLettersAndTwoSpaces() {
+        val q = splitLettersPlaced.byCode("q")
+        val t = splitLettersPlaced.byCode("t")
+        val a = splitLettersPlaced.byCode("a")
+        val g = splitLettersPlaced.byCode("g")
+        val shift = splitLettersPlaced.byCode("shift")
+        val v = splitLettersPlaced.byCode("v")
+        val y = splitLettersPlaced.byCode("y")
+        val p = splitLettersPlaced.byCode("p")
+        val h = splitLettersPlaced.byCode("h")
+        val l = splitLettersPlaced.byCode("l")
+        val b = splitLettersPlaced.byCode("b")
+        val del = splitLettersPlaced.byCode("del")
+
+        // Outer edges flush with padX / width - padX.
+        assertEquals(splitPadX, q.rect.left, 0.01f)
+        assertEquals(splitPadX, shift.rect.left, 0.01f)
+        assertEquals(splitWidth - splitPadX, p.rect.right, 0.01f)
+        assertEquals(splitWidth - splitPadX, del.rect.right, 0.01f)
+
+        // All letter keys share the same width across both halves and all three rows.
+        for (letter in listOf(t, a, g, v, y, p, h, l, b)) {
+            assertEquals("uniform letter width for ${letter.key.code}", q.rect.width, letter.rect.width, 0.01f)
+        }
+
+        // Left half stays <= leftEnd, right half stays >= rightStart, with open center gap.
+        assertTrue(t.rect.right <= splitGeom.leftEnd + 0.01f)
+        assertEquals(splitGeom.leftEnd, g.rect.right, 0.01f)
+        assertEquals(splitGeom.leftEnd, v.rect.right, 0.01f)
+        assertTrue(y.rect.left >= splitGeom.rightStart - 0.01f)
+        assertTrue(h.rect.left >= splitGeom.rightStart - 0.01f)
+        assertTrue(b.rect.left >= splitGeom.rightStart - 0.01f)
+        assertTrue(y.rect.left - t.rect.right > splitGeom.centerGap)
+
+        // Row 2 right (h j k l) is centered under y u i o p.
+        assertEquals(h.rect.left - y.rect.left, p.rect.right - l.rect.right, 0.01f)
+
+        // Two distinct space keys: one on the left half, one on the right half.
+        val spaces = splitLettersPlaced.filter { it.key.code == "space" }
+        assertEquals(2, spaces.size)
+        val leftSpace = spaces[0]
+        val rightSpace = spaces[1]
+        assertTrue(leftSpace.key !== rightSpace.key)
+        assertEquals(splitGeom.leftEnd, leftSpace.rect.right, 0.01f)
+        assertEquals(splitGeom.rightStart, rightSpace.rect.left, 0.01f)
+
+        // Symbols page also splits cleanly with two space keys and left/right halves.
+        val symSpaces = splitSymbolsPlaced.filter { it.key.code == "space" }
+        assertEquals(2, symSpaces.size)
+        assertEquals(splitPadX, splitSymbolsPlaced.byCode("1").rect.left, 0.01f)
+        assertEquals(splitWidth - splitPadX, splitSymbolsPlaced.byCode("0").rect.right, 0.01f)
+        assertTrue(splitSymbolsPlaced.byCode("6").rect.left > splitSymbolsPlaced.byCode("5").rect.right + splitGeom.centerGap)
+    }
+
+    @Test
+    fun splitLayoutHitsEveryKeyOnBothHalvesIncludingBothSpaces() {
+        for (p in splitLettersPlaced) {
+            val hit = hitTestKey(splitLettersPlaced, p.rect.centerX, p.rect.centerY, splitConfig)
+            assertEquals("split letter ${p.key.code}", p.key.code, hit?.key?.code)
+            assertTrue("exact PlacedKey instance for ${p.key.code}", hit === p)
+        }
+
+        val spaces = splitLettersPlaced.filter { it.key.code == "space" }
+        assertTrue(hitTestKey(splitLettersPlaced, spaces[0].rect.centerX, spaces[0].rect.centerY, splitConfig) === spaces[0])
+        assertTrue(hitTestKey(splitLettersPlaced, spaces[1].rect.centerX, spaces[1].rect.centerY, splitConfig) === spaces[1])
+
+        for (p in splitSymbolsPlaced) {
+            val hit = hitTestKey(splitSymbolsPlaced, p.rect.centerX, p.rect.centerY, splitConfig)
+            if (p.key.code == "none") {
+                assertNotEquals("none", hit?.key?.code)
+            } else {
+                assertEquals("split symbol ${p.key.code}", p.key.code, hit?.key?.code)
+            }
+        }
+    }
+
+    @Test
+    fun splitCenterGapRejectsMistouchAndAllowsNarrowInnerTolerance() {
+        val g = splitLettersPlaced.byCode("g")
+        val v = splitLettersPlaced.byCode("v")
+        val t = splitLettersPlaced.byCode("t")
+        val y = splitLettersPlaced.byCode("y")
+        val h = splitLettersPlaced.byCode("h")
+        val b = splitLettersPlaced.byCode("b")
+        val spaces = splitLettersPlaced.filter { it.key.code == "space" }
+        val leftSpace = spaces[0]
+        val rightSpace = spaces[1]
+        val innerTol = splitConfig.splitInnerTolerance
+
+        // Dead center of the split gap never triggers any key on any row.
+        val midX = splitWidth * 0.5f
+        for (rowKey in listOf(t, g, v, leftSpace)) {
+            assertNull("center gap dead zone on row ${rowKey.rowIndex}", hitTestKey(splitLettersPlaced, midX, rowKey.rect.centerY, splitConfig))
+        }
+
+        // Just inside inner tolerance next to inner-column keys snaps to those keys.
+        assertEquals("t", hitTestKey(splitLettersPlaced, t.rect.right + innerTol - 1f, t.rect.centerY, splitConfig)?.key?.code)
+        assertEquals("g", hitTestKey(splitLettersPlaced, g.rect.right + innerTol - 1f, g.rect.centerY, splitConfig)?.key?.code)
+        assertEquals("v", hitTestKey(splitLettersPlaced, v.rect.right + innerTol - 1f, v.rect.centerY, splitConfig)?.key?.code)
+        assertTrue(hitTestKey(splitLettersPlaced, leftSpace.rect.right + innerTol - 1f, leftSpace.rect.centerY, splitConfig) === leftSpace)
+
+        assertEquals("y", hitTestKey(splitLettersPlaced, y.rect.left - innerTol + 1f, y.rect.centerY, splitConfig)?.key?.code)
+        assertEquals("h", hitTestKey(splitLettersPlaced, h.rect.left - innerTol + 1f, h.rect.centerY, splitConfig)?.key?.code)
+        assertEquals("b", hitTestKey(splitLettersPlaced, b.rect.left - innerTol + 1f, b.rect.centerY, splitConfig)?.key?.code)
+        assertTrue(hitTestKey(splitLettersPlaced, rightSpace.rect.left - innerTol + 1f, rightSpace.rect.centerY, splitConfig) === rightSpace)
+
+        // Beyond inner tolerance returns null (including empty pockets left of h/y and right of t).
+        assertNull(hitTestKey(splitLettersPlaced, t.rect.right + innerTol + 1f, t.rect.centerY, splitConfig))
+        assertNull(hitTestKey(splitLettersPlaced, g.rect.right + innerTol + 1f, g.rect.centerY, splitConfig))
+        assertNull(hitTestKey(splitLettersPlaced, v.rect.right + innerTol + 1f, v.rect.centerY, splitConfig))
+        assertNull(hitTestKey(splitLettersPlaced, leftSpace.rect.right + innerTol + 1f, leftSpace.rect.centerY, splitConfig))
+        assertNull(hitTestKey(splitLettersPlaced, y.rect.left - innerTol - 1f, y.rect.centerY, splitConfig))
+        assertNull(hitTestKey(splitLettersPlaced, h.rect.left - innerTol - 1f, h.rect.centerY, splitConfig))
+        assertNull(hitTestKey(splitLettersPlaced, b.rect.left - innerTol - 1f, b.rect.centerY, splitConfig))
+        assertNull(hitTestKey(splitLettersPlaced, rightSpace.rect.left - innerTol - 1f, rightSpace.rect.centerY, splitConfig))
+    }
+
+    @Test
+    fun splitOuterEdgeTolerancesInterKeyGapsAndBottomRowAntiMistouch() {
+        val q = splitLettersPlaced.byCode("q")
+        val w = splitLettersPlaced.byCode("w")
+        val a = splitLettersPlaced.byCode("a")
+        val v = splitLettersPlaced.byCode("v")
+        val y = splitLettersPlaced.byCode("y")
+        val u = splitLettersPlaced.byCode("u")
+        val p = splitLettersPlaced.byCode("p")
+        val l = splitLettersPlaced.byCode("l")
+        val b = splitLettersPlaced.byCode("b")
+        val del = splitLettersPlaced.byCode("del")
+        val spaces = splitLettersPlaced.filter { it.key.code == "space" }
+        val leftSpace = spaces[0]
+        val rightSpace = spaces[1]
+
+        // Outer margins reach screen edge (padX == outerHorizontalTolerance == 16dp) and reject outside.
+        assertEquals("q", hitTestKey(splitLettersPlaced, 0.5f, q.rect.centerY, splitConfig)?.key?.code)
+        assertEquals("a", hitTestKey(splitLettersPlaced, 0.5f, a.rect.centerY, splitConfig)?.key?.code)
+        assertNull(hitTestKey(splitLettersPlaced, -1f, q.rect.centerY, splitConfig))
+
+        assertEquals("p", hitTestKey(splitLettersPlaced, splitWidth - 0.5f, p.rect.centerY, splitConfig)?.key?.code)
+        assertEquals("l", hitTestKey(splitLettersPlaced, splitWidth - 0.5f, l.rect.centerY, splitConfig)?.key?.code)
+        assertEquals("del", hitTestKey(splitLettersPlaced, splitWidth - 0.5f, del.rect.centerY, splitConfig)?.key?.code)
+        assertNull(hitTestKey(splitLettersPlaced, splitWidth + 1f, p.rect.centerY, splitConfig))
+
+        // Inter-key horizontal gaps snap cleanly on both halves.
+        assertEquals("q", hitTestKey(splitLettersPlaced, q.rect.right + 1f, q.rect.centerY, splitConfig)?.key?.code)
+        assertEquals("w", hitTestKey(splitLettersPlaced, w.rect.left - 1f, w.rect.centerY, splitConfig)?.key?.code)
+        assertEquals("y", hitTestKey(splitLettersPlaced, y.rect.right + 1f, y.rect.centerY, splitConfig)?.key?.code)
+        assertEquals("u", hitTestKey(splitLettersPlaced, u.rect.left - 1f, u.rect.centerY, splitConfig)?.key?.code)
+
+        // Bottom-row anti-mistouch biases row-2/row-3 gap toward row 2 on both halves.
+        val aboveLeftAllowanceY = leftSpace.rect.top - splitConfig.bottomRowTopAllowance - 1f
+        assertEquals("v", hitTestKey(splitLettersPlaced, v.rect.centerX, aboveLeftAllowanceY, splitConfig)?.key?.code)
+        assertTrue(hitTestKey(splitLettersPlaced, v.rect.centerX, leftSpace.rect.top - splitConfig.bottomRowTopAllowance * 0.5f, splitConfig) === leftSpace)
+
+        val aboveRightAllowanceY = rightSpace.rect.top - splitConfig.bottomRowTopAllowance - 1f
+        assertEquals("b", hitTestKey(splitLettersPlaced, b.rect.centerX, aboveRightAllowanceY, splitConfig)?.key?.code)
+        assertTrue(hitTestKey(splitLettersPlaced, b.rect.centerX, rightSpace.rect.top - splitConfig.bottomRowTopAllowance * 0.5f, splitConfig) === rightSpace)
+    }
 }

@@ -152,4 +152,53 @@ class LongPressMapTest {
             assertEquals(idx, selectLongPressIndex(layout, cell.centerX))
         }
     }
+
+    @Test
+    fun splitTabletLongPressStripsExpandInwardWithoutClippingOnBothHalves() {
+        val density = 2f
+        val overlayW = 1280f * density
+        val spec = resolveKeyboardLayoutSpec(smallestScreenWidthDp = 800, isLandscape = true)
+        val split = spec.split!!
+        val placed = layoutKeyRows(
+            rows = Layouts.letters(zh = true, returnLabel = "换行"),
+            width = overlayW,
+            rowHeight = spec.rowHeightDp * density,
+            gapX = spec.gapXDp * density,
+            gapY = spec.gapYDp * density,
+            padX = spec.padXDp * density,
+            padTop = (FeelDimens.PREVIEW_TOP_OVERFLOW_DP + spec.candidateBarHeightDp + spec.padTopDp) * density,
+            split = SplitLayoutParams(
+                maxHalfWidth = split.maxHalfWidthDp * density,
+                minCenterGap = split.minCenterGapDp * density,
+                baseUnits = split.baseUnits,
+            ),
+        )
+        val cellW = FeelDimens.LONG_PRESS_ITEM_WIDTH_DP * density
+        val cellH = FeelDimens.LONG_PRESS_ITEM_HEIGHT_DP * density
+        val stripPad = FeelDimens.LONG_PRESS_STRIP_PAD_DP * density
+        val offsetY = FeelDimens.LONG_PRESS_STRIP_OFFSET_Y_DP * density
+        val edgeMargin = FeelDimens.PREVIEW_EDGE_MARGIN_DP * density
+
+        // Left half keys expand rightward into the board/center gap and stay in bounds.
+        for (code in listOf("q", "g", "z")) {
+            val anchor = placed.first { it.key.code == code }.rect
+            val opts = LongPressMap.optionsFor(code, zh = true)
+            val strip = computeLongPressStrip(opts, anchor, overlayW, cellW, cellH, stripPad, offsetY, edgeMargin)!!
+            assertEquals(0, strip.defaultIndex)
+            assertTrue("$code left edge", strip.stripRect.left >= edgeMargin)
+            assertTrue("$code right edge", strip.stripRect.right <= overlayW - edgeMargin)
+            assertTrue("$code top edge", strip.stripRect.top >= edgeMargin)
+        }
+
+        // Right half keys expand leftward into the center gap and stay in bounds.
+        for (code in listOf("y", "k", "p")) {
+            val anchor = placed.first { it.key.code == code }.rect
+            val opts = LongPressMap.optionsFor(code, zh = true)
+            val strip = computeLongPressStrip(opts, anchor, overlayW, cellW, cellH, stripPad, offsetY, edgeMargin)!!
+            assertEquals(opts.lastIndex, strip.defaultIndex)
+            assertTrue("$code left edge", strip.stripRect.left >= edgeMargin)
+            assertTrue("$code right edge", strip.stripRect.right <= overlayW - edgeMargin)
+            assertTrue("$code top edge", strip.stripRect.top >= edgeMargin)
+        }
+    }
 }

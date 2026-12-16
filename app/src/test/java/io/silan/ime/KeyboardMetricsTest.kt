@@ -49,21 +49,65 @@ class KeyboardMetricsTest {
     }
 
     @Test
-    fun tabletPortraitAndLandscapeCapWidthAt580dp() {
+    fun tabletPortraitStaysUnifiedAndTabletLandscapeSplitsFullWidth() {
         val phonePortrait = resolveKeyboardLayoutSpec(smallestScreenWidthDp = 412, isLandscape = false)
+        val phoneLandscape = resolveKeyboardLayoutSpec(smallestScreenWidthDp = 412, isLandscape = true)
         val tabletPortrait = resolveKeyboardLayoutSpec(smallestScreenWidthDp = 800, isLandscape = false)
         val tabletLandscape = resolveKeyboardLayoutSpec(smallestScreenWidthDp = 800, isLandscape = true)
 
+        assertNull(phonePortrait.split)
+        assertNull(phoneLandscape.split)
+        assertNull(tabletPortrait.split)
         assertNull(tabletPortrait.maxWidthDp)
         assertEquals(FeelDimens.TABLET_PORTRAIT_ROW_HEIGHT_DP, tabletPortrait.rowHeightDp, 0f)
         assertEquals(FeelDimens.TABLET_PORTRAIT_CANDIDATE_BAR_HEIGHT_DP, tabletPortrait.candidateBarHeightDp, 0f)
         assertTrue(tabletPortrait.rowHeightDp > phonePortrait.rowHeightDp)
 
-        assertEquals(580f, tabletLandscape.maxWidthDp)
+        assertNull(tabletLandscape.maxWidthDp)
         assertEquals(52f, tabletLandscape.rowHeightDp, 0f)
+        assertEquals(FeelDimens.TABLET_LANDSCAPE_PAD_X_DP, tabletLandscape.padXDp, 0f)
         assertEquals(FeelDimens.TABLET_LANDSCAPE_CANDIDATE_BAR_HEIGHT_DP, tabletLandscape.candidateBarHeightDp, 0f)
         assertTrue(tabletLandscape.rowHeightDp > phonePortrait.rowHeightDp)
         assertTrue(tabletLandscape.rowHeightDp < tabletPortrait.rowHeightDp)
+
+        val split = tabletLandscape.split!!
+        assertEquals(FeelDimens.TABLET_LANDSCAPE_SPLIT_HALF_MAX_WIDTH_DP, split.maxHalfWidthDp, 0f)
+        assertEquals(FeelDimens.TABLET_LANDSCAPE_SPLIT_MIN_CENTER_GAP_DP, split.minCenterGapDp, 0f)
+        assertEquals(FeelDimens.HIT_SPLIT_INNER_TOLERANCE_DP, split.innerEdgeToleranceDp, 0f)
+
+        val splitParams = SplitLayoutParams(
+            maxHalfWidth = split.maxHalfWidthDp,
+            minCenterGap = split.minCenterGapDp,
+            baseUnits = split.baseUnits,
+        )
+        val geom1280 = computeSplitGeometry(1280f, tabletLandscape.padXDp, splitParams)!!
+        val geom960 = computeSplitGeometry(960f, tabletLandscape.padXDp, splitParams)!!
+        val geom600 = computeSplitGeometry(600f, tabletLandscape.padXDp, splitParams)!!
+
+        // Half width stays capped on wide tablets while center gap adapts to screen width.
+        assertEquals(FeelDimens.TABLET_LANDSCAPE_SPLIT_HALF_MAX_WIDTH_DP, geom1280.halfWidth, 0.01f)
+        assertEquals(FeelDimens.TABLET_LANDSCAPE_SPLIT_HALF_MAX_WIDTH_DP, geom960.halfWidth, 0.01f)
+        assertTrue(geom1280.centerGap > geom960.centerGap)
+        // Narrow tablet landscape shrinks each half cleanly while preserving minCenterGap.
+        assertTrue(geom600.halfWidth < geom960.halfWidth)
+        assertEquals(split.minCenterGapDp, geom600.centerGap, 0.01f)
+
+        // Thumb-friendly letter key width falls within the 40–46dp ergonomic range on 1280dp.
+        val placed = layoutKeyRows(
+            rows = Layouts.letters(zh = true, returnLabel = "换行"),
+            width = 1280f,
+            rowHeight = tabletLandscape.rowHeightDp,
+            gapX = tabletLandscape.gapXDp,
+            gapY = tabletLandscape.gapYDp,
+            padX = tabletLandscape.padXDp,
+            padTop = tabletLandscape.padTopDp,
+            split = splitParams,
+        )
+        val q = placed.first { it.key.code == "q" }
+        val p = placed.first { it.key.code == "p" }
+        assertTrue("letter key width ${q.rect.width} should be in 40..46dp", q.rect.width in 40f..46f)
+        assertEquals(q.rect.width, p.rect.width, 0.01f)
+        assertEquals(52f, q.rect.height, 0.01f)
     }
 
     @Test
@@ -71,15 +115,19 @@ class KeyboardMetricsTest {
         val sw599Port = resolveKeyboardLayoutSpec(smallestScreenWidthDp = 599, isLandscape = false)
         val sw600Port = resolveKeyboardLayoutSpec(smallestScreenWidthDp = 600, isLandscape = false)
         assertNull(sw599Port.maxWidthDp)
+        assertNull(sw599Port.split)
         assertEquals(FeelDimens.PHONE_PORTRAIT_ROW_HEIGHT_DP, sw599Port.rowHeightDp, 0f)
         assertNull(sw600Port.maxWidthDp)
+        assertNull(sw600Port.split)
         assertEquals(FeelDimens.TABLET_PORTRAIT_ROW_HEIGHT_DP, sw600Port.rowHeightDp, 0f)
 
         val sw599Land = resolveKeyboardLayoutSpec(smallestScreenWidthDp = 599, isLandscape = true)
         val sw600Land = resolveKeyboardLayoutSpec(smallestScreenWidthDp = 600, isLandscape = true)
         assertEquals(FeelDimens.PHONE_LANDSCAPE_MAX_WIDTH_DP, sw599Land.maxWidthDp)
+        assertNull(sw599Land.split)
         assertEquals(FeelDimens.PHONE_LANDSCAPE_ROW_HEIGHT_DP, sw599Land.rowHeightDp, 0f)
-        assertEquals(FeelDimens.TABLET_MAX_WIDTH_DP, sw600Land.maxWidthDp)
+        assertNull(sw600Land.maxWidthDp)
+        assertTrue(sw600Land.split != null)
         assertEquals(FeelDimens.TABLET_LANDSCAPE_ROW_HEIGHT_DP, sw600Land.rowHeightDp, 0f)
 
         // Uninitialized smallestScreenWidthDp (0) falls back to phone spec.
