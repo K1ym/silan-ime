@@ -28,6 +28,7 @@ enum class AskSilanSnapshotCase(val id: String) {
     MENU_VOICE_GUIDANCE("menu_voice_guidance"),
     INSTRUCTION_TYPING("instruction_typing"),
     DRAFT_READY("draft_ready"),
+    DRAFT_WITH_CITATIONS("draft_with_citations"),
     MENU_CLIPBOARD_QUOTED("menu_clipboard_quoted"),
     SETUP_PROMPT("setup_prompt"),
     ;
@@ -64,6 +65,7 @@ class AskSilanScreenshotTest(
                 AskSilanSnapshotCase.HEARING,
                 AskSilanSnapshotCase.INSTRUCTION_TYPING,
                 AskSilanSnapshotCase.DRAFT_READY,
+                AskSilanSnapshotCase.DRAFT_WITH_CITATIONS,
             )
             for (formFactor in listOf(BoardFormFactor.PHONE_PORTRAIT, BoardFormFactor.TABLET_LANDSCAPE)) {
                 for (theme in BoardTheme.entries) {
@@ -269,6 +271,32 @@ private fun buildAskSilanRig(
                     ),
                     currentDraftIndex = 1,
                     citations = emptyList(),
+                    backfillMode = AskBackfillMode.INSERT,
+                ),
+            )
+        }
+        AskSilanSnapshotCase.DRAFT_WITH_CITATIONS -> {
+            bar.visibility = View.GONE
+            keyboard.visibility = View.GONE
+            panel.visibility = View.VISIBLE
+            panel.render(
+                AskSilanPanelState.Visible(
+                    stage = AskSilanPanelState.Visible.Stage.READY,
+                    scene = AppScene.CHAT,
+                    fieldMode = AskFieldMode.EMPTY,
+                    contextPreview = "当前：聊天 · 空白输入框",
+                    clipboardAvailable = true,
+                    quotedClipboard = "周四下午有空吗？想跟你过一下新版方案",
+                    quotedClipboardExcerpt = "周四下午有空吗？想跟你过一下新版…",
+                    activeInstruction = "回他周四可以，但要晚一点",
+                    drafts = listOf(
+                        "周四可以呀，我下午两点到三点半有个产品周会，四点半以后过方案方便吗？",
+                    ),
+                    currentDraftIndex = 0,
+                    citations = listOf(
+                        "日程：周四 14:00–15:30 产品周会",
+                        "偏好：敲定时间时直接给出可用时段",
+                    ),
                     backfillMode = AskBackfillMode.INSERT,
                 ),
             )

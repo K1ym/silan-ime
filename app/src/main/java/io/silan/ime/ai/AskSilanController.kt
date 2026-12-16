@@ -346,6 +346,7 @@ class AskSilanController(
     private var requestSeq: Long = 0L
     private var lastRequestPreviousDraft: String? = null
     private var lastRequestMakeShorter: Boolean = false
+    private var draftCitationsHistory: List<List<String>> = emptyList()
 
     private var undoRecord: UndoRecord? = null
     private var undoTimerToken: Runnable? = null
@@ -366,6 +367,7 @@ class AskSilanController(
         suspendedMenuPanel = null
         lastRequestPreviousDraft = null
         lastRequestMakeShorter = false
+        draftCitationsHistory = emptyList()
         undoRecord = null
         restoredExpectedCursor = null
 
@@ -916,6 +918,7 @@ class AskSilanController(
                     stage = AskSilanPanelState.Visible.Stage.READY,
                     currentDraftIndex = targetIndex,
                     streamingText = panel.drafts[targetIndex],
+                    citations = draftCitationsHistory.getOrNull(targetIndex).orEmpty(),
                     error = null,
                     isMakingShorter = false,
                 ),
@@ -1075,6 +1078,7 @@ class AskSilanController(
         suspendedMenuPanel = null
         lastRequestPreviousDraft = null
         lastRequestMakeShorter = false
+        draftCitationsHistory = emptyList()
         undoRecord = null
         restoredExpectedCursor = null
         emitState(AskSilanUiState())
@@ -1117,6 +1121,9 @@ class AskSilanController(
         restoredExpectedCursor = null
         lastRequestPreviousDraft = previousDraft
         lastRequestMakeShorter = makeShorter
+        if (existingDrafts.isEmpty()) {
+            draftCitationsHistory = emptyList()
+        }
 
         val seq = ++requestSeq
         val loadingPanel = basePanel.copy(
@@ -1206,6 +1213,7 @@ class AskSilanController(
                             return@postMain
                         }
                         val nextDrafts = (cur.drafts + cleaned).takeLast(MAX_DRAFTS)
+                        draftCitationsHistory = (draftCitationsHistory + listOf(result.citations)).takeLast(MAX_DRAFTS)
                         emitState(
                             state.copy(
                                 panel = cur.copy(
@@ -1302,6 +1310,7 @@ class AskSilanController(
         suspendedMenuPanel = null
         lastRequestPreviousDraft = null
         lastRequestMakeShorter = false
+        draftCitationsHistory = emptyList()
     }
 
     private fun activateUndo(record: UndoRecord) {

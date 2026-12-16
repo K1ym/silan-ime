@@ -385,12 +385,23 @@ class AskSilanControllerTest {
         assertTrue(ready1.canBackfill)
         assertTrue(ready1.canRefine)
 
-        // "换个说法" -> makeShorter = false, previousDraft = draft1
+        // "换个说法" -> makeShorter = false, previousDraft = draft1 (with citations)
         controller.regenerateAlternative()
         val reqAlt = backend.calls[1].request as AiTaskRequest.AskSilan
         assertEquals("周四下午有空一起过一下方案吗？", reqAlt.previousDraft)
         assertFalse(reqAlt.makeShorter)
-        backend.calls[1].listener.onComplete(AiCompletedResult("周四下午方便聊聊方案吗？", ttftMs = 90, totalMs = 220))
+        backend.calls[1].listener.onComplete(
+            AiCompletedResult(
+                fullText = "周四下午方便聊聊方案吗？",
+                citations = listOf("日程：周四 14:00–15:30 产品周会"),
+                ttftMs = 90,
+                totalMs = 220,
+            ),
+        )
+        assertEquals(
+            listOf("日程：周四 14:00–15:30 产品周会"),
+            (controller.state.panel as AskSilanPanelState.Visible).citations,
+        )
 
         // "短一点" -> makeShorter = true, previousDraft = draft2
         controller.makeShorter()
@@ -403,10 +414,13 @@ class AskSilanControllerTest {
         assertEquals(3, ready3.drafts.size)
         assertEquals(2, ready3.currentDraftIndex)
         assertTrue(ready3.canSwitchVersion)
+        assertTrue(ready3.citations.isEmpty())
 
-        // Navigate back to previous variant
+        // Navigate back to previous variant -> restores that draft's citations
         controller.switchDraft(-1)
-        assertEquals("周四下午方便聊聊方案吗？", (controller.state.panel as AskSilanPanelState.Visible).currentDraft)
+        val switched = controller.state.panel as AskSilanPanelState.Visible
+        assertEquals("周四下午方便聊聊方案吗？", switched.currentDraft)
+        assertEquals(listOf("日程：周四 14:00–15:30 产品周会"), switched.citations)
 
         // Trigger another request and close panel mid-flight -> must cancel immediately
         controller.regenerateAlternative()

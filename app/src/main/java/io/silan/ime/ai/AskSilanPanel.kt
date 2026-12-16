@@ -521,7 +521,7 @@ class AskSilanPanel(
         visibility = View.GONE
     }
 
-    /** Reserved slot for M5 personal memory/calendar citations; stays hidden when empty in M3. */
+    /** Quiet personal-memory citations slot rendered below the ready draft when non-empty. */
     private val citationsContainer = LinearLayout(context).apply {
         orientation = VERTICAL
         visibility = View.GONE
@@ -1165,7 +1165,8 @@ class AskSilanPanel(
 
     private fun renderCitations(citations: List<String>) {
         citationsContainer.removeAllViews()
-        if (citations.isEmpty()) {
+        val cleaned = citations.map { it.trim() }.filter { it.isNotEmpty() }
+        if (cleaned.isEmpty()) {
             citationsContainer.visibility = View.GONE
             return
         }
@@ -1173,21 +1174,74 @@ class AskSilanPanel(
         citationsContainer.addView(
             View(context).apply { setBackgroundColor(palette.candDivider) },
             LayoutParams(LayoutParams.MATCH_PARENT, dp(1f).coerceAtLeast(1)).apply {
-                bottomMargin = dp(6f)
+                bottomMargin = dp(7f)
             },
         )
-        citations.forEachIndexed { idx, item ->
+
+        val dotSize = dp(FeelDimens.ASK_PANEL_CITATION_DOT_SIZE_DP).coerceAtLeast(3)
+        val dot = View(context).apply {
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(palette.accent)
+            }
+        }
+        val headerLabel = TextView(context).apply {
+            text = "记忆依据"
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, FeelDimens.ASK_PANEL_CITATION_LABEL_TEXT_SIZE_SP)
+            typeface = ImeTypefaces.medium
+            setTextColor(palette.hintInk)
+            isSingleLine = true
+        }
+        val header = LinearLayout(context).apply {
+            orientation = HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            addView(
+                dot,
+                LayoutParams(dotSize, dotSize).apply {
+                    marginEnd = dp(5f)
+                },
+            )
+            addView(headerLabel, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
+        }
+        citationsContainer.addView(
+            header,
+            LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+                bottomMargin = dp(4f)
+            },
+        )
+
+        cleaned.forEachIndexed { idx, item ->
+            val bullet = TextView(context).apply {
+                text = "·"
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, FeelDimens.ASK_PANEL_CITATION_TEXT_SIZE_SP)
+                typeface = ImeTypefaces.medium
+                setTextColor(palette.hintInk)
+                setLineSpacing(0f, 1.25f)
+            }
             val line = TextView(context).apply {
-                text = "· $item"
+                text = item
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, FeelDimens.ASK_PANEL_CITATION_TEXT_SIZE_SP)
                 typeface = ImeTypefaces.regular
                 setTextColor(palette.ink2)
                 setLineSpacing(0f, 1.25f)
+                maxLines = 2
+                ellipsize = TextUtils.TruncateAt.END
+            }
+            val row = LinearLayout(context).apply {
+                orientation = HORIZONTAL
+                gravity = Gravity.TOP
+                addView(
+                    bullet,
+                    LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
+                        marginEnd = dp(5f)
+                    },
+                )
+                addView(line, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
             }
             citationsContainer.addView(
-                line,
+                row,
                 LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
-                    if (idx > 0) topMargin = dp(2f)
+                    if (idx > 0) topMargin = dp(3f)
                 },
             )
         }

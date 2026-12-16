@@ -241,6 +241,8 @@ object FeelDimens {
     const val ASK_PANEL_QUICK_ITEM_PAD_X_DP = 12f
     const val ASK_PANEL_QUICK_ITEM_TEXT_SIZE_SP = 13.5f
     const val ASK_PANEL_QUOTE_TEXT_SIZE_SP = 12.5f
+    const val ASK_PANEL_CITATION_LABEL_TEXT_SIZE_SP = 11f
+    const val ASK_PANEL_CITATION_DOT_SIZE_DP = 5f
     const val ASK_PANEL_CITATION_TEXT_SIZE_SP = 12f
     const val ASK_PANEL_ICON_BTN_SIZE_DP = 28f
     const val ASK_PANEL_ICON_BTN_SIZE_COMPACT_DP = 24f
