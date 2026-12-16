@@ -72,6 +72,9 @@ internal fun buildKeyboardRig(
     context: Context,
     formFactor: BoardFormFactor,
     state: BoardState,
+    zh: Boolean = true,
+    bottomRowVariant: BottomRowVariant = BottomRowVariant.DEFAULT,
+    returnLabelOverride: String? = null,
 ): ScreenshotKeyboardRig {
     val palette = Palette.of(context)
     val density = context.resources.displayMetrics.density
@@ -109,7 +112,7 @@ internal fun buildKeyboardRig(
     ).apply {
         popupOverlay = overlay
         layoutSpec = spec
-        zhMode = true
+        zhMode = zh
         upperCaseLabels = false
         capsOn = false
         returnActive = false
@@ -117,17 +120,21 @@ internal fun buildKeyboardRig(
 
     when (state) {
         BoardState.LETTERS -> {
-            keyboard.rows = Layouts.letters(zh = true, returnLabel = "换行")
+            keyboard.rows = Layouts.letters(
+                zh = zh,
+                returnLabel = returnLabelOverride ?: "换行",
+                bottomRowVariant = bottomRowVariant,
+            )
             bar.show(emptyArray())
             bar.setStatus("")
         }
         BoardState.SYMBOLS -> {
-            keyboard.rows = Layouts.symbols(zh = true, returnLabel = "换行")
+            keyboard.rows = Layouts.symbols(zh = zh, returnLabel = returnLabelOverride ?: "换行")
             bar.show(emptyArray())
             bar.setStatus("")
         }
         BoardState.ZH_COMPOSING -> {
-            keyboard.rows = Layouts.letters(zh = true, returnLabel = "确定")
+            keyboard.rows = Layouts.letters(zh = true, returnLabel = returnLabelOverride ?: "确定")
             bar.show(
                 candidates = arrayOf("你好", "拟好", "尼好", "泥好", "你", "拟", "尼", "泥", "逆"),
                 preedit = "ni hao",
@@ -215,4 +222,57 @@ internal fun ScreenshotKeyboardRig.anchorInOverlay(code: String): KeyRect {
         right = target.rect.right + dx,
         bottom = target.rect.bottom + dy,
     )
+}
+
+internal fun buildCandidateGridRig(
+    context: Context,
+    formFactor: BoardFormFactor,
+    candidates: List<String>,
+    preedit: String,
+): FrameLayout {
+    val palette = Palette.of(context)
+    val density = context.resources.displayMetrics.density
+    val spec = resolveKeyboardLayoutSpec(
+        smallestScreenWidthDp = formFactor.smallestWidthDp,
+        isLandscape = formFactor.isLandscape,
+    )
+    val screenWidthPx = (formFactor.widthDp * density).toInt()
+    val topOverflowPx = (FeelDimens.PREVIEW_TOP_OVERFLOW_DP * density).toInt()
+    val topBorderPx = (FeelDimens.KEYBOARD_TOP_BORDER_DP * density).toInt().coerceAtLeast(1)
+    val bottomPadPx = (spec.bottomPadDp * density).toInt()
+
+    val grid = CandidateGridView(
+        context = context,
+        palette = palette,
+        onPick = {},
+        onCollapse = {},
+        onNeedMore = {},
+    ).apply {
+        layoutSpec = spec
+        show(candidates = candidates, preedit = preedit, resetScroll = true)
+    }
+
+    val topBorder = View(context).apply {
+        setBackgroundColor(palette.topBorder)
+    }
+
+    val column = LinearLayout(context).apply {
+        orientation = LinearLayout.VERTICAL
+        gravity = Gravity.CENTER_HORIZONTAL
+        setBackgroundColor(palette.kb)
+        setPadding(0, 0, 0, bottomPadPx)
+        addView(topBorder, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, topBorderPx))
+        addView(grid, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+    }
+
+    return FrameLayout(context).apply {
+        layoutParams = FrameLayout.LayoutParams(screenWidthPx, FrameLayout.LayoutParams.WRAP_CONTENT)
+        minimumWidth = screenWidthPx
+        addView(
+            column,
+            FrameLayout.LayoutParams(screenWidthPx, FrameLayout.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = topOverflowPx
+            },
+        )
+    }
 }
