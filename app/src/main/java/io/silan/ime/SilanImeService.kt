@@ -45,6 +45,18 @@ import io.silan.ime.ai.RewriteUiState
 import io.silan.ime.rime.Keysym
 import io.silan.ime.rime.Rime
 import io.silan.ime.rime.RimeEngine
+import io.silan.ime.voice.AndroidAudioCapture
+import io.silan.ime.voice.VoiceController
+import io.silan.ime.voice.VoiceDownloadState
+import io.silan.ime.voice.VoiceEditorBridge
+import io.silan.ime.voice.VoiceMetricsLogger
+import io.silan.ime.voice.VoicePermissionActivity
+import io.silan.ime.voice.VoicePermissionBridge
+import io.silan.ime.voice.VoicePermissionState
+import io.silan.ime.voice.VoicePermissionStatus
+import io.silan.ime.voice.VoicePrefs
+import io.silan.ime.voice.VoiceRuntime
+import io.silan.ime.voice.VoiceScheduler
 
 class SilanImeService : InputMethodService() {
     private var keyboard: KeyboardView? = null
@@ -57,9 +69,13 @@ class SilanImeService : InputMethodService() {
     private lateinit var feedback: FeedbackController
     private lateinit var perf: PerfTracker
     private lateinit var aiMetrics: AiMetricsLogger
+    private lateinit var voiceMetrics: VoiceMetricsLogger
     private lateinit var rewriteController: RewriteController
     private lateinit var completionController: CompletionController
     private lateinit var askSilanController: AskSilanController
+    private lateinit var voiceController: VoiceController
+    private var voicePermissionListener: ((VoicePermissionStatus) -> Unit)? = null
+    private var voiceDownloadListener: ((VoiceDownloadState) -> Unit)? = null
     private val mainHandler = Handler(Looper.getMainLooper())
     private val candidatePager = CandidateGridPager(PAGE_SIZE)
     private val rimePageSource = object : CandidatePageSource {
@@ -98,6 +114,7 @@ class SilanImeService : InputMethodService() {
         feedback = FeedbackController(this)
         perf = PerfTracker.forContext(this)
         aiMetrics = AiMetricsLogger.forContext(this)
+        voiceMetrics = VoiceMetricsLogger.forContext(this)
         val mainScheduler = MainHandlerScheduler(mainHandler)
         askSilanController = AskSilanController(
             backendProvider = { AiBackendProvider.createOrNull(this, aiMetrics) },
@@ -132,17 +149,60 @@ class SilanImeService : InputMethodService() {
             metricsLogger = aiMetrics,
             onStateChanged = { state -> bar?.setCompletionBarState(state) },
         )
+        val voiceDownloader = VoiceRuntime.downloader(this)
+        voiceController = VoiceController(
+            asrEngine = VoiceRuntime.engine(this),
+            audioCapture = AndroidAudioCapture(),
+            backendProvider = { AiBackendProvider.createOrNull(this, aiMetrics) },
+            editorBridge = createVoiceEditorBridge(),
+            scheduler = mainScheduler,
+            permissionStatusProvider = { VoicePermissionState.currentForService(this) },
+            modelDownloadStateProvider = { voiceDownloader.state },
+            isInputViewShownProvider = { isInputViewShown },
+            aiConfiguredProvider = { AiPrefs.isConfigured(this) },
+            autoPolishEnabledProvider = { VoicePrefs.isAutoPolishEnabled(this) },
+            onRequestMicPermission = { startActivity(VoicePermissionActivity.launchIntent(this)) },
+            onOpenAppPermissionSettings = {
+                startActivity(VoicePermissionState.appPermissionSettingsIntent(packageName))
+            },
+            onStartModelDownload = { voiceDownloader.startDownload() },
+            onCancelModelDownload = { voiceDownloader.cancel() },
+            voiceMetricsLogger = voiceMetrics,
+            aiMetricsLogger = aiMetrics,
+            // Task 3 will render CandidateBar mic/download/toggle UI from VoiceUiState.
+            onStateChanged = {},
+        )
+        val permListener: (VoicePermissionStatus) -> Unit = { status ->
+            mainScheduler.postMain { voiceController.onPermissionResult(status) }
+        }
+        voicePermissionListener = permListener
+        VoicePermissionBridge.setListener(permListener)
+        val dlListener: (VoiceDownloadState) -> Unit = { dlState ->
+            mainScheduler.postMain { voiceController.onDownloadStateChanged(dlState) }
+        }
+        voiceDownloadListener = dlListener
+        voiceDownloader.addListener(dlListener)
         FeelPrefs.prefs(this).registerOnSharedPreferenceChangeListener(prefsListener)
         RimeEngine.start(this) { refresh() }
     }
 
     override fun onDestroy() {
+        voicePermissionListener?.let(VoicePermissionBridge::clearListener)
+        voicePermissionListener = null
+        voiceDownloadListener?.let { VoiceRuntime.downloader(this).removeListener(it) }
+        voiceDownloadListener = null
+        voiceController.onInputViewFinished()
         askSilanController.onInputViewFinished()
         rewriteController.onInputViewFinished()
         completionController.onInputViewFinished()
         RimeEngine.syncUserData(force = true)
         FeelPrefs.prefs(this).unregisterOnSharedPreferenceChangeListener(prefsListener)
         super.onDestroy()
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        VoiceRuntime.engineIfInitialized()?.onTrimMemory(level)
     }
 
     override fun onCreateInputView(): View {
@@ -465,6 +525,11 @@ class SilanImeService : InputMethodService() {
             configured = aiConfigured,
             enabled = AiPrefs.isCompletionEnabled(this),
         )
+        voiceController.onEditorChanged(
+            signal = signal,
+            aiConfigured = aiConfigured,
+            autoPolishEnabled = VoicePrefs.isAutoPolishEnabled(this),
+        )
         refresh()
         if (aiConfigured &&
             info.initialSelStart >= 0 &&
@@ -498,12 +563,14 @@ class SilanImeService : InputMethodService() {
         }
         completionController.onSelectionChanged(oldSelStart, oldSelEnd, newSelStart, newSelEnd)
         rewriteController.onSelectionChanged(newSelStart, newSelEnd, selectedText)
+        voiceController.onSelectionChanged(oldSelStart, oldSelEnd, newSelStart, newSelEnd)
     }
 
     override fun onFinishInputView(finishingInput: Boolean) {
         super.onFinishInputView(finishingInput)
         perf.clearPending()
         popupOverlay?.clearAll()
+        voiceController.onInputViewFinished()
         askSilanController.onInputViewFinished()
         rewriteController.onInputViewFinished()
         completionController.onInputViewFinished()
@@ -511,6 +578,11 @@ class SilanImeService : InputMethodService() {
         if (RimeEngine.ready) Rime.clearComposition()
         composing = false
         RimeEngine.syncUserData()
+    }
+
+    override fun onWindowHidden() {
+        super.onWindowHidden()
+        voiceController.onInputViewFinished()
     }
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
@@ -759,9 +831,62 @@ class SilanImeService : InputMethodService() {
         }
     }
 
+    private fun createVoiceEditorBridge(): VoiceEditorBridge = object : VoiceEditorBridge {
+        override fun setComposingText(text: String): Boolean {
+            val ic = currentInputConnection ?: return false
+            return ic.setComposingText(text, 1)
+        }
+
+        override fun clearComposingText(): Boolean {
+            val ic = currentInputConnection ?: return false
+            ic.beginBatchEdit()
+            return try {
+                ic.setComposingText("", 1)
+                ic.finishComposingText()
+            } finally {
+                ic.endBatchEdit()
+            }
+        }
+
+        override fun finishComposingText(): Boolean {
+            val ic = currentInputConnection ?: return false
+            return ic.finishComposingText()
+        }
+
+        override fun commitText(text: String): Boolean {
+            val ic = currentInputConnection ?: return false
+            ic.beginBatchEdit()
+            return try {
+                ic.commitText(text, 1)
+            } finally {
+                ic.endBatchEdit()
+            }
+        }
+
+        override fun getTextBeforeCursor(maxChars: Int): String =
+            currentInputConnection?.getTextBeforeCursor(maxChars, 0)?.toString().orEmpty()
+
+        override fun getTextAfterCursor(maxChars: Int): String =
+            currentInputConnection?.getTextAfterCursor(maxChars, 0)?.toString().orEmpty()
+
+        override fun replaceCommittedPrefix(expectedBeforeCursor: String, replacement: String): Boolean {
+            val ic = currentInputConnection ?: return false
+            val before = ic.getTextBeforeCursor(expectedBeforeCursor.length, 0)?.toString()
+            if (before != expectedBeforeCursor) return false
+            ic.beginBatchEdit()
+            return try {
+                val deleted = ic.deleteSurroundingText(expectedBeforeCursor.length, 0)
+                if (!deleted) return false
+                if (replacement.isNotEmpty()) ic.commitText(replacement, 1) else true
+            } finally {
+                ic.endBatchEdit()
+            }
+        }
+    }
+
     private class MainHandlerScheduler(
         private val handler: Handler,
-    ) : RewriteScheduler, CompletionScheduler, AskSilanScheduler {
+    ) : RewriteScheduler, CompletionScheduler, AskSilanScheduler, VoiceScheduler {
         override fun postMain(action: () -> Unit) {
             if (Looper.myLooper() == Looper.getMainLooper()) {
                 action()

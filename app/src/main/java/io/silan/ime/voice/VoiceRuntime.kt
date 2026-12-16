@@ -36,4 +36,7 @@ object VoiceRuntime {
                 spec = VoiceModelManifest.DEFAULT,
             ).also { engineInstance = it }
         }
+
+    /** Returns the already-instantiated engine without triggering lazy construction. */
+    fun engineIfInitialized(): SherpaAsrEngine? = engineInstance
 }
