@@ -109,6 +109,13 @@ class KeyPopupOverlay(
         }
     }
 
+    // Contributes no height of its own: inside the wrap-content IME root it would otherwise take the
+    // whole screen and push the keyboard to the top. FrameLayout re-measures it to the keyboard's height.
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        val exact = MeasureSpec.getMode(heightMeasureSpec) == MeasureSpec.EXACTLY
+        setMeasuredDimension(MeasureSpec.getSize(widthMeasureSpec), if (exact) MeasureSpec.getSize(heightMeasureSpec) else 0)
+    }
+
     override fun onDraw(canvas: Canvas) {
         if (width <= 0 || height <= 0) return
         val strip = stripLayout
