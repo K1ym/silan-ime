@@ -87,12 +87,13 @@ sealed interface AiTaskRequest {
         override val context: AiEditorContext,
         override val clientRequestId: String,
         val instruction: String,
+        val selectedText: String? = null,
         val quotedClipboard: String? = null,
         val previousDraft: String? = null,
         val makeShorter: Boolean = false,
     ) : AiTaskRequest {
         override fun toString(): String =
-            "AskSilan(id=$clientRequestId, instructionChars=${instruction.length}, hasClipboard=${!quotedClipboard.isNullOrEmpty()}, makeShorter=$makeShorter)"
+            "AskSilan(id=$clientRequestId, instructionChars=${instruction.length}, selectedChars=${selectedText?.length ?: 0}, hasClipboard=${!quotedClipboard.isNullOrEmpty()}, makeShorter=$makeShorter)"
     }
 }
 

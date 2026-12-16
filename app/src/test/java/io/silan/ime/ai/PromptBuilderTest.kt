@@ -118,11 +118,13 @@ class PromptBuilderTest {
             ),
             clientRequestId = "ask-2",
             instruction = "回他晚点",
+            selectedText = "原选中文本",
             quotedClipboard = "周四下午有空吗？",
             previousDraft = "周四下午四点半以后我可以过一下方案。",
             makeShorter = true,
         )
         val user = PromptBuilder.build(withClipboardAndShorter).messages[1].content
+        assertTrue(user.contains("<selected_text>原选中文本</selected_text>"))
         assertTrue(user.contains("<draft>周四可以</draft>"))
         assertTrue(user.contains("<quoted_clipboard>周四下午有空吗？</quoted_clipboard>"))
         assertTrue(user.contains("<previous_draft>周四下午四点半以后我可以过一下方案。</previous_draft>"))

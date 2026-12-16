@@ -483,7 +483,9 @@ class OpenAiCompatBackend(
             taskType = "ask",
             action = if (request.makeShorter) "shorter" else null,
             scene = request.context.scene.metricTag,
-            inputChars = request.instruction.length + (request.quotedClipboard?.length ?: 0),
+            inputChars = request.instruction.length +
+                (request.selectedText?.length ?: 0) +
+                (request.quotedClipboard?.length ?: 0),
         )
     }
 
