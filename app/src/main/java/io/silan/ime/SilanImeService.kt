@@ -11,11 +11,15 @@ import android.net.ConnectivityManager
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.view.Gravity
+import android.view.KeyCharacterMap
 import android.view.KeyEvent
 import android.view.View
 import android.view.WindowInsets
 import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.ExtractedTextRequest
+import android.view.inputmethod.InputConnection
 import android.view.inputmethod.InputMethodManager
 import android.widget.FrameLayout
 import android.widget.LinearLayout
@@ -56,6 +60,13 @@ import io.silan.ime.clipboard.QuickPasteController
 import io.silan.ime.data.TypingDataRuntime
 import io.silan.ime.data.TypingEventKind
 import io.silan.ime.data.TypingSessionAccumulator
+import io.silan.ime.edit.EditDirection
+import io.silan.ime.edit.EditPadKeyMapper
+import io.silan.ime.edit.EditPanel
+import io.silan.ime.edit.EditPanelUiState
+import io.silan.ime.edit.EditUndoStack
+import io.silan.ime.edit.EditorSessionKey
+import io.silan.ime.edit.UndoPlan
 import io.silan.ime.pairing.SilanPairingPrefs
 import io.silan.ime.rime.Keysym
 import io.silan.ime.rime.Rime
@@ -84,6 +95,7 @@ class SilanImeService : InputMethodService() {
     private var rewritePanel: RewritePreviewPanel? = null
     private var askSilanPanel: AskSilanPanel? = null
     private var clipboardPanel: ClipboardPanel? = null
+    private var editPanel: EditPanel? = null
     private var candidateGrid: CandidateGridView? = null
     private var popupOverlay: KeyPopupOverlay? = null
     private var contentColumn: LinearLayout? = null
@@ -159,6 +171,12 @@ class SilanImeService : InputMethodService() {
     private var composing = false
     private var gridExpanded = false
     private var clipboardPanelOpen = false
+    private var editPanelOpen = false
+    private var editSelectionMode = false
+    private var editSelectionAnchor = -1
+    private var lastSelStart = -1
+    private var lastSelEnd = -1
+    private val editUndoStack = EditUndoStack()
     private var isPasswordField = false
     private var bottomRowVariant = BottomRowVariant.DEFAULT
     private var showOnboardingHint = false
@@ -230,6 +248,7 @@ class SilanImeService : InputMethodService() {
                 composing ||
                     gridExpanded ||
                     clipboardPanelOpen ||
+                    editPanelOpen ||
                     askSilanController.isActive ||
                     rewriteController.isPanelVisible ||
                     rewriteController.state.bar != RewriteBarState.Hidden ||
@@ -471,6 +490,24 @@ class SilanImeService : InputMethodService() {
             layoutSpec = spec
             visibility = View.GONE
         }
+        val editPanel = EditPanel(
+            context = this,
+            palette = palette,
+            feedback = feedback,
+            onClose = ::closeEditPanel,
+            onAiRewrite = ::onEditAiRewriteTapped,
+            onDirectionStep = ::onEditDirectionStep,
+            onToggleSelectionMode = ::toggleEditSelectionMode,
+            onSelectAll = ::performEditSelectAll,
+            onCopy = ::performEditCopy,
+            onCut = ::performEditCut,
+            onPaste = ::performEditPaste,
+            onUndo = ::performEditUndo,
+            onBackspace = ::performEditBackspace,
+        ).apply {
+            layoutSpec = spec
+            visibility = View.GONE
+        }
         val grid = CandidateGridView(
             this,
             palette,
@@ -483,12 +520,16 @@ class SilanImeService : InputMethodService() {
         }
         gridExpanded = false
         clipboardPanelOpen = false
+        editPanelOpen = false
+        editSelectionMode = false
+        editSelectionAnchor = -1
         candidatePager.clear()
         this.bar = bar
         this.keyboard = keyboard
         this.rewritePanel = rewritePanel
         this.askSilanPanel = askSilanPanel
         this.clipboardPanel = clipboardPanel
+        this.editPanel = editPanel
         this.candidateGrid = grid
         this.popupOverlay = overlay
         refresh()
@@ -556,6 +597,13 @@ class SilanImeService : InputMethodService() {
                 ),
             )
             addView(
+                editPanel,
+                LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                ),
+            )
+            addView(
                 grid,
                 LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT,
@@ -609,6 +657,7 @@ class SilanImeService : InputMethodService() {
         popupOverlay?.clearAll()
         kb.layoutSpec = spec
         clipboardPanel?.layoutSpec = spec
+        editPanel?.layoutSpec = spec
     }
 
     private fun applyLayoutSpec(config: Configuration) {
@@ -620,6 +669,7 @@ class SilanImeService : InputMethodService() {
         rewritePanel?.layoutSpec = spec
         askSilanPanel?.layoutSpec = spec
         clipboardPanel?.layoutSpec = spec
+        editPanel?.layoutSpec = spec
         candidateGrid?.layoutSpec = spec
         bar?.let { b ->
             b.isSplitLayout = spec.split != null
@@ -689,6 +739,21 @@ class SilanImeService : InputMethodService() {
         }
     }
 
+    override fun onStartInput(attribute: EditorInfo, restarting: Boolean) {
+        super.onStartInput(attribute, restarting)
+        editUndoStack.onEditorStarted(
+            editor = EditorSessionKey(
+                packageName = attribute.packageName,
+                fieldId = attribute.fieldId,
+                inputType = attribute.inputType,
+                imeOptions = attribute.imeOptions,
+            ),
+            restarting = restarting,
+        )
+        lastSelStart = attribute.initialSelStart
+        lastSelEnd = attribute.initialSelEnd
+    }
+
     override fun onStartInputView(info: EditorInfo, restarting: Boolean) {
         super.onStartInputView(info, restarting)
         feedback.reload()
@@ -703,6 +768,12 @@ class SilanImeService : InputMethodService() {
         watchImeNavBar()
         popupOverlay?.clearAll()
         clipboardPanelOpen = false
+        editPanelOpen = false
+        editSelectionMode = false
+        editSelectionAnchor = -1
+        editPanel?.cancelPendingRepeats()
+        lastSelStart = info.initialSelStart
+        lastSelEnd = info.initialSelEnd
         collapseCandidateGrid(rewindPage = false, refreshAfter = false)
         if (RimeEngine.ready) Rime.clearComposition()
         composing = false
@@ -789,6 +860,15 @@ class SilanImeService : InputMethodService() {
         candidatesEnd: Int,
     ) {
         super.onUpdateSelection(oldSelStart, oldSelEnd, newSelStart, newSelEnd, candidatesStart, candidatesEnd)
+        lastSelStart = newSelStart
+        lastSelEnd = newSelEnd
+        if (editPanelOpen) {
+            if (editSelectionMode && newSelStart == newSelEnd && newSelStart >= 0 && editSelectionAnchor < 0) {
+                editSelectionAnchor = newSelStart
+            }
+            refreshEditPanelSelectionState()
+            return
+        }
         if (composing || gridExpanded) return
         when (
             VoiceBarPresentation.resolveSelectionReaction(
@@ -830,6 +910,10 @@ class SilanImeService : InputMethodService() {
         perf.clearPending()
         popupOverlay?.clearAll()
         clipboardPanelOpen = false
+        editPanelOpen = false
+        editSelectionMode = false
+        editSelectionAnchor = -1
+        editPanel?.cancelPendingRepeats()
         currentEditorSignal = null
         quickPasteController.onKeyboardClosed()
         voiceController.onInputViewFinished()
@@ -848,6 +932,9 @@ class SilanImeService : InputMethodService() {
 
     override fun onFinishInput() {
         super.onFinishInput()
+        editUndoStack.onInputFinished()
+        lastSelStart = -1
+        lastSelEnd = -1
         currentEditorSignal = null
         mainHandler.removeCallbacks(typingIdleFlushRunnable)
         if (::typingAccumulator.isInitialized) {
@@ -884,6 +971,10 @@ class SilanImeService : InputMethodService() {
             }
             if (clipboardPanelOpen) {
                 closeClipboardPanel()
+                return true
+            }
+            if (editPanelOpen) {
+                closeEditPanel()
                 return true
             }
             if (completionController.state is CompletionBarState.QuickDisable) {
@@ -942,6 +1033,7 @@ class SilanImeService : InputMethodService() {
         val panelState = state.panel
         if (panelState is AskSilanPanelState.Visible) {
             clipboardPanelOpen = false
+            dismissEditPanelState()
             quickPasteController.dismiss()
             val phase = voiceController.state.phase
             if (phase is VoicePhase.Polishing ||
@@ -979,6 +1071,7 @@ class SilanImeService : InputMethodService() {
             quickPasteController.dismiss()
             if (panelState is RewritePanelState.Visible) {
                 clipboardPanelOpen = false
+                dismissEditPanelState()
             }
             if (!voiceController.state.isCapturingOrFlushing) {
                 voiceController.onUserTypingAction()
@@ -1007,6 +1100,7 @@ class SilanImeService : InputMethodService() {
     private fun onVoiceStarting() {
         popupOverlay?.clearAll()
         clipboardPanelOpen = false
+        dismissEditPanelState()
         quickPasteController.dismiss()
         if (gridExpanded) {
             collapseCandidateGrid(rewindPage = false, refreshAfter = false)
@@ -1083,22 +1177,12 @@ class SilanImeService : InputMethodService() {
 
         override fun replaceSelection(newText: String): Boolean {
             val ic = currentInputConnection ?: return false
-            ic.beginBatchEdit()
-            return try {
-                ic.commitText(newText, 1)
-            } finally {
-                ic.endBatchEdit()
-            }
+            return commitTextWithUndo(ic, newText, batchEdit = true)
         }
 
         override fun insertAtCursor(text: String): Boolean {
             val ic = currentInputConnection ?: return false
-            ic.beginBatchEdit()
-            return try {
-                ic.commitText(text, 1)
-            } finally {
-                ic.endBatchEdit()
-            }
+            return commitTextWithUndo(ic, text, batchEdit = true)
         }
 
         override fun undoBackfill(insertedText: String, originalText: String): Boolean {
@@ -1106,13 +1190,22 @@ class SilanImeService : InputMethodService() {
             val before = ic.getTextBeforeCursor(insertedText.length, 0)?.toString()
             if (before != insertedText) return false
             ic.beginBatchEdit()
-            return try {
+            val restored = try {
                 val deleted = ic.deleteSurroundingText(insertedText.length, 0)
                 if (!deleted) return false
                 if (originalText.isNotEmpty()) ic.commitText(originalText, 1) else true
             } finally {
                 ic.endBatchEdit()
             }
+            if (restored) {
+                editUndoStack.popIfTopMatchesCommitted(insertedText)
+                if (lastSelStart >= 0) {
+                    val nextPos = (lastSelStart - insertedText.length + originalText.length).coerceAtLeast(0)
+                    lastSelStart = nextPos
+                    lastSelEnd = nextPos
+                }
+            }
+            return restored
         }
     }
 
@@ -1165,22 +1258,12 @@ class SilanImeService : InputMethodService() {
 
         override fun replaceSelection(newText: String): Boolean {
             val ic = currentInputConnection ?: return false
-            ic.beginBatchEdit()
-            return try {
-                ic.commitText(newText, 1)
-            } finally {
-                ic.endBatchEdit()
-            }
+            return commitTextWithUndo(ic, newText, batchEdit = true)
         }
 
         override fun insertAtCursor(text: String): Boolean {
             val ic = currentInputConnection ?: return false
-            ic.beginBatchEdit()
-            return try {
-                ic.commitText(text, 1)
-            } finally {
-                ic.endBatchEdit()
-            }
+            return commitTextWithUndo(ic, text, batchEdit = true)
         }
 
         override fun undoReplacement(insertedText: String, originalText: String): Boolean {
@@ -1188,13 +1271,22 @@ class SilanImeService : InputMethodService() {
             val before = ic.getTextBeforeCursor(insertedText.length, 0)?.toString()
             if (before != insertedText) return false
             ic.beginBatchEdit()
-            return try {
+            val restored = try {
                 val deleted = ic.deleteSurroundingText(insertedText.length, 0)
                 if (!deleted) return false
                 if (originalText.isNotEmpty()) ic.commitText(originalText, 1) else true
             } finally {
                 ic.endBatchEdit()
             }
+            if (restored) {
+                editUndoStack.popIfTopMatchesCommitted(insertedText)
+                if (lastSelStart >= 0) {
+                    val nextPos = (lastSelStart - insertedText.length + originalText.length).coerceAtLeast(0)
+                    lastSelStart = nextPos
+                    lastSelEnd = nextPos
+                }
+            }
+            return restored
         }
 
         override fun copyToClipboard(text: String): Boolean {
@@ -1213,12 +1305,7 @@ class SilanImeService : InputMethodService() {
 
         override fun commitText(text: String): Boolean {
             val ic = currentInputConnection ?: return false
-            ic.beginBatchEdit()
-            return try {
-                ic.commitText(text, 1)
-            } finally {
-                ic.endBatchEdit()
-            }
+            return commitTextWithUndo(ic, text, batchEdit = true)
         }
     }
 
@@ -1246,12 +1333,7 @@ class SilanImeService : InputMethodService() {
 
         override fun commitText(text: String): Boolean {
             val ic = currentInputConnection ?: return false
-            ic.beginBatchEdit()
-            return try {
-                ic.commitText(text, 1)
-            } finally {
-                ic.endBatchEdit()
-            }
+            return commitTextWithUndo(ic, text, batchEdit = true)
         }
 
         override fun getTextBeforeCursor(maxChars: Int): String =
@@ -1264,14 +1346,33 @@ class SilanImeService : InputMethodService() {
             val ic = currentInputConnection ?: return false
             val before = ic.getTextBeforeCursor(expectedBeforeCursor.length, 0)?.toString()
             if (before != expectedBeforeCursor) return false
+            val baseStart = if (lastSelStart >= expectedBeforeCursor.length) {
+                lastSelStart - expectedBeforeCursor.length
+            } else {
+                -1
+            }
             ic.beginBatchEdit()
-            return try {
+            val replaced = try {
                 val deleted = ic.deleteSurroundingText(expectedBeforeCursor.length, 0)
                 if (!deleted) return false
                 if (replacement.isNotEmpty()) ic.commitText(replacement, 1) else true
             } finally {
                 ic.endBatchEdit()
             }
+            if (replaced) {
+                editUndoStack.popIfTopMatchesCommitted(expectedBeforeCursor)
+                if (replacement.isNotEmpty()) {
+                    recordUndoCommit(
+                        committedText = replacement,
+                        replacedText = expectedBeforeCursor,
+                        baseStart = baseStart,
+                    )
+                } else if (baseStart >= 0) {
+                    lastSelStart = baseStart
+                    lastSelEnd = baseStart
+                }
+            }
+            return replaced
         }
     }
 
@@ -1350,11 +1451,13 @@ class SilanImeService : InputMethodService() {
         val showAskPanel = !gridExpanded && askSilanController.isPanelVisible
         val showRewritePanel = !gridExpanded && !showAskPanel && rewriteController.isPanelVisible
         val showClipboardPanel = !gridExpanded && !showAskPanel && !showRewritePanel && clipboardPanelOpen
-        bar?.visibility = if (gridExpanded || showAskPanel || showClipboardPanel) View.GONE else View.VISIBLE
-        keyboard?.visibility = if (gridExpanded || showAskPanel || showRewritePanel || showClipboardPanel) View.GONE else View.VISIBLE
+        val showEditPanel = !gridExpanded && !showAskPanel && !showRewritePanel && !showClipboardPanel && editPanelOpen
+        bar?.visibility = if (gridExpanded || showAskPanel || showClipboardPanel || showEditPanel) View.GONE else View.VISIBLE
+        keyboard?.visibility = if (gridExpanded || showAskPanel || showRewritePanel || showClipboardPanel || showEditPanel) View.GONE else View.VISIBLE
         askSilanPanel?.visibility = if (showAskPanel) View.VISIBLE else View.GONE
         rewritePanel?.visibility = if (showRewritePanel) View.VISIBLE else View.GONE
         clipboardPanel?.visibility = if (showClipboardPanel) View.VISIBLE else View.GONE
+        editPanel?.visibility = if (showEditPanel) View.VISIBLE else View.GONE
         candidateGrid?.visibility = if (gridExpanded) View.VISIBLE else View.GONE
     }
 
@@ -1374,6 +1477,7 @@ class SilanImeService : InputMethodService() {
         bar?.setOnboardingHint(null)
         when (itemId) {
             IdleToolbarItemId.CLIPBOARD -> openClipboardPanel()
+            IdleToolbarItemId.EDIT -> openEditPanel()
             IdleToolbarItemId.SETTINGS -> openSettings()
         }
     }
@@ -1387,6 +1491,7 @@ class SilanImeService : InputMethodService() {
     private fun openClipboardPanel() {
         if (voiceController.state.isCapturingOrFlushing) return
         popupOverlay?.clearAll()
+        dismissEditPanelState()
         if (gridExpanded) {
             collapseCandidateGrid(rewindPage = false, refreshAfter = false)
         }
@@ -1406,6 +1511,346 @@ class SilanImeService : InputMethodService() {
         updateSurfaceVisibility()
     }
 
+    private fun dismissEditPanelState() {
+        editPanelOpen = false
+        editSelectionMode = false
+        editSelectionAnchor = -1
+        editPanel?.cancelPendingRepeats()
+    }
+
+    private fun openEditPanel() {
+        if (voiceController.state.isCapturingOrFlushing) return
+        popupOverlay?.clearAll()
+        clipboardPanelOpen = false
+        if (gridExpanded) {
+            collapseCandidateGrid(rewindPage = false, refreshAfter = false)
+        }
+        if (composing) {
+            commitRaw()
+            refresh()
+        }
+        voiceController.onUserTypingAction()
+        completionController.onSuppressed()
+        rewriteController.onUserTypingAction()
+        quickPasteController.dismiss()
+        aiConfigured = AiBackendProvider.isConfigured(this)
+        editPanelOpen = true
+        editSelectionMode = false
+        editSelectionAnchor = -1
+        refreshEditPanelSelectionState()
+        updateSurfaceVisibility()
+    }
+
+    private fun closeEditPanel() {
+        if (!editPanelOpen) return
+        dismissEditPanelState()
+        updateSurfaceVisibility()
+    }
+
+    private fun refreshEditPanelSelectionState(selectedTextOverride: String? = null) {
+        val ic = currentInputConnection
+        val selectedText = selectedTextOverride ?: ic?.getSelectedText(0)?.toString()
+        val hasTrackedSpan = lastSelStart >= 0 && lastSelEnd >= 0 && lastSelStart != lastSelEnd
+        val charCount = when {
+            !selectedText.isNullOrEmpty() -> selectedText.length
+            hasTrackedSpan -> kotlin.math.abs(lastSelEnd - lastSelStart)
+            else -> 0
+        }
+        val hasSelection = charCount > 0
+        val showAiChip = hasSelection &&
+            !selectedText.isNullOrBlank() &&
+            selectedText.trim().length >= RewriteController.MIN_SELECTED_CHARS &&
+            aiConfigured &&
+            RewriteController.isRewriteAllowed(currentEditorSignal)
+        editPanel?.render(
+            EditPanelUiState(
+                hasSelection = hasSelection,
+                selectedCharCount = charCount,
+                selectionMode = editSelectionMode,
+                showAiRewriteChip = showAiChip,
+            ),
+        )
+    }
+
+    private fun onEditAiRewriteTapped() {
+        val ic = currentInputConnection
+        val extracted = if (lastSelStart < 0 || lastSelEnd < 0 || lastSelStart == lastSelEnd) {
+            ic?.getExtractedText(ExtractedTextRequest(), 0)
+        } else {
+            null
+        }
+        val selStart = if (lastSelStart >= 0 && lastSelEnd >= 0 && lastSelStart != lastSelEnd) {
+            lastSelStart
+        } else {
+            extracted?.selectionStart ?: -1
+        }
+        val selEnd = if (lastSelStart >= 0 && lastSelEnd >= 0 && lastSelStart != lastSelEnd) {
+            lastSelEnd
+        } else {
+            extracted?.selectionEnd ?: -1
+        }
+        val selectedText = ic?.getSelectedText(0)?.toString()
+        aiConfigured = AiBackendProvider.isConfigured(this)
+        closeEditPanel()
+        if (aiConfigured &&
+            RewriteController.isRewriteAllowed(currentEditorSignal) &&
+            selStart >= 0 &&
+            selEnd >= 0 &&
+            selStart != selEnd &&
+            !selectedText.isNullOrEmpty()
+        ) {
+            rewriteController.onSelectionChanged(selStart, selEnd, selectedText)
+        }
+    }
+
+    private fun toggleEditSelectionMode() {
+        editSelectionMode = !editSelectionMode
+        editSelectionAnchor = if (editSelectionMode && lastSelStart >= 0) {
+            lastSelStart
+        } else {
+            -1
+        }
+        refreshEditPanelSelectionState()
+    }
+
+    private fun onEditDirectionStep(direction: EditDirection) {
+        val ic = currentInputConnection ?: return
+        val spec = EditPadKeyMapper.mapDirection(direction, selecting = editSelectionMode)
+        val sent = if (spec.metaState == EditPadKeyMapper.META_NONE) {
+            sendDownUpKeyEvents(spec.keyCode)
+            true
+        } else {
+            sendKeyEventWithMeta(ic, spec.keyCode, spec.metaState)
+        }
+        if (!sent) {
+            applyExtractedTextSelectionFallback(ic, direction, selecting = editSelectionMode)
+        }
+    }
+
+    private fun applyExtractedTextSelectionFallback(
+        ic: InputConnection,
+        direction: EditDirection,
+        selecting: Boolean,
+    ) {
+        val extracted = ic.getExtractedText(ExtractedTextRequest(), 0) ?: return
+        val text = extracted.text?.toString() ?: return
+        val selStart = if (extracted.selectionStart >= 0) extracted.selectionStart else lastSelStart
+        val selEnd = if (extracted.selectionEnd >= 0) extracted.selectionEnd else lastSelEnd
+        if (selStart < 0 || selEnd < 0) return
+        val anchor = if (selecting && editSelectionAnchor >= 0) editSelectionAnchor else null
+        val next = EditPadKeyMapper.computeFallbackSelection(
+            text = text,
+            selStart = selStart,
+            selEnd = selEnd,
+            direction = direction,
+            selecting = selecting,
+            anchor = anchor,
+        )
+        if (ic.setSelection(next.start, next.end)) {
+            lastSelStart = next.start
+            lastSelEnd = next.end
+            if (selecting && editSelectionAnchor < 0) {
+                editSelectionAnchor = next.start
+            }
+            refreshEditPanelSelectionState()
+        }
+    }
+
+    private fun performEditSelectAll() {
+        val ic = currentInputConnection ?: return
+        ic.performContextMenuAction(android.R.id.selectAll)
+        refreshEditPanelSelectionState()
+    }
+
+    private fun performEditCopy() {
+        val ic = currentInputConnection ?: return
+        val hasSel = lastSelStart >= 0 && lastSelEnd >= 0 && lastSelStart != lastSelEnd
+        if (!hasSel && ic.getSelectedText(0).isNullOrEmpty()) return
+        ic.performContextMenuAction(android.R.id.copy)
+    }
+
+    private fun performEditCut() {
+        val ic = currentInputConnection ?: return
+        val selected = ic.getSelectedText(0)?.toString().orEmpty()
+        val hasTrackedSel = lastSelStart >= 0 && lastSelEnd >= 0 && lastSelStart != lastSelEnd
+        if (selected.isEmpty() && !hasTrackedSel) return
+        val cutPos = if (lastSelStart >= 0 && lastSelEnd >= 0) minOf(lastSelStart, lastSelEnd) else -1
+        val ok = ic.performContextMenuAction(android.R.id.cut)
+        if (ok && selected.isNotEmpty()) {
+            if (cutPos >= 0) {
+                lastSelStart = cutPos
+                lastSelEnd = cutPos
+            }
+            editUndoStack.record(
+                committedText = "",
+                replacedText = selected,
+                expectedCursorPos = cutPos,
+            )
+        }
+        editSelectionMode = false
+        editSelectionAnchor = -1
+        refreshEditPanelSelectionState(selectedTextOverride = "")
+    }
+
+    private fun performEditPaste() {
+        val ic = currentInputConnection ?: return
+        val (replaced, baseStart) = captureSelectionForUndo(ic)
+        val clipText = readSystemClipboardTextForUndo()
+        val ok = ic.performContextMenuAction(android.R.id.paste)
+        if (ok && !clipText.isNullOrEmpty()) {
+            recordUndoCommit(
+                committedText = clipText,
+                replacedText = replaced,
+                baseStart = baseStart,
+            )
+        }
+        editSelectionMode = false
+        editSelectionAnchor = -1
+        refreshEditPanelSelectionState(selectedTextOverride = "")
+    }
+
+    private fun performEditUndo() {
+        val ic = currentInputConnection ?: return
+        val hasSel = lastSelStart >= 0 && lastSelEnd >= 0 && lastSelStart != lastSelEnd
+        val cursorPos = if (!hasSel && lastSelStart >= 0) lastSelStart else -1
+        val plan = editUndoStack.popApplicableUndo(
+            hasSelection = hasSel,
+            currentCursorPos = cursorPos,
+            textBeforeCursorProvider = { chars ->
+                ic.getTextBeforeCursor(chars, 0)?.toString()
+            },
+        )
+        when (plan) {
+            is UndoPlan.Apply -> {
+                val applied = applyUndoPlan(ic, plan)
+                if (applied) {
+                    if (plan.expectedCursorAfter >= 0) {
+                        lastSelStart = plan.expectedCursorAfter
+                        lastSelEnd = plan.expectedCursorAfter
+                    }
+                    editSelectionMode = false
+                    editSelectionAnchor = -1
+                    refreshEditPanelSelectionState(selectedTextOverride = "")
+                    return
+                }
+                sendCtrlZFallback(ic)
+            }
+            UndoPlan.FallbackCtrlZ -> sendCtrlZFallback(ic)
+        }
+    }
+
+    private fun applyUndoPlan(ic: InputConnection, plan: UndoPlan.Apply): Boolean {
+        ic.beginBatchEdit()
+        return try {
+            if (plan.deleteBeforeCursorChars > 0) {
+                if (!ic.deleteSurroundingText(plan.deleteBeforeCursorChars, 0)) {
+                    return false
+                }
+            }
+            if (plan.restoreText.isNotEmpty()) {
+                ic.commitText(plan.restoreText, 1)
+            } else {
+                true
+            }
+        } finally {
+            ic.endBatchEdit()
+        }
+    }
+
+    private fun sendCtrlZFallback(ic: InputConnection) {
+        val spec = EditPadKeyMapper.ctrlZUndoSpec()
+        sendKeyEventWithMeta(ic, spec.keyCode, spec.metaState)
+    }
+
+    private fun performEditBackspace() {
+        typingAccumulator.onBackspace(1)
+        sendDownUpKeyEvents(KeyEvent.KEYCODE_DEL)
+    }
+
+    private fun sendKeyEventWithMeta(ic: InputConnection, keyCode: Int, metaState: Int): Boolean {
+        val downTime = SystemClock.uptimeMillis()
+        val flags = KeyEvent.FLAG_SOFT_KEYBOARD or KeyEvent.FLAG_KEEP_TOUCH_MODE
+        val downOk = ic.sendKeyEvent(
+            KeyEvent(
+                downTime,
+                downTime,
+                KeyEvent.ACTION_DOWN,
+                keyCode,
+                0,
+                metaState,
+                KeyCharacterMap.VIRTUAL_KEYBOARD,
+                0,
+                flags,
+            ),
+        )
+        val upOk = ic.sendKeyEvent(
+            KeyEvent(
+                downTime,
+                SystemClock.uptimeMillis(),
+                KeyEvent.ACTION_UP,
+                keyCode,
+                0,
+                metaState,
+                KeyCharacterMap.VIRTUAL_KEYBOARD,
+                0,
+                flags,
+            ),
+        )
+        return downOk && upOk
+    }
+
+    private fun captureSelectionForUndo(ic: InputConnection): Pair<String, Int> {
+        val hasSel = lastSelStart >= 0 && lastSelEnd >= 0 && lastSelStart != lastSelEnd
+        val replaced = if (hasSel) ic.getSelectedText(0)?.toString().orEmpty() else ""
+        val baseStart = if (lastSelStart >= 0 && lastSelEnd >= 0) {
+            minOf(lastSelStart, lastSelEnd)
+        } else {
+            -1
+        }
+        return replaced to baseStart
+    }
+
+    private fun recordUndoCommit(committedText: String, replacedText: String, baseStart: Int) {
+        val expectedCursor = if (baseStart >= 0) baseStart + committedText.length else -1
+        if (expectedCursor >= 0) {
+            lastSelStart = expectedCursor
+            lastSelEnd = expectedCursor
+        }
+        editUndoStack.record(
+            committedText = committedText,
+            replacedText = replacedText,
+            expectedCursorPos = expectedCursor,
+        )
+    }
+
+    private fun commitTextWithUndo(ic: InputConnection, text: String, batchEdit: Boolean = false): Boolean {
+        val (replaced, baseStart) = captureSelectionForUndo(ic)
+        val ok = if (batchEdit) {
+            ic.beginBatchEdit()
+            try {
+                ic.commitText(text, 1)
+            } finally {
+                ic.endBatchEdit()
+            }
+        } else {
+            ic.commitText(text, 1)
+        }
+        if (ok) {
+            recordUndoCommit(committedText = text, replacedText = replaced, baseStart = baseStart)
+        }
+        return ok
+    }
+
+    /** Reads non-sensitive clipboard text without trimming or logging so edit-panel paste can record undo. */
+    private fun readSystemClipboardTextForUndo(): String? {
+        val cm = clipboardManager ?: (getSystemService(CLIPBOARD_SERVICE) as? ClipboardManager) ?: return null
+        if (!cm.hasPrimaryClip()) return null
+        if (ClipboardCapture.isSensitiveDescription(cm.primaryClipDescription)) return null
+        val clip = runCatching { cm.primaryClip }.getOrNull() ?: return null
+        if (clip.itemCount <= 0) return null
+        return runCatching { clip.getItemAt(0)?.coerceToText(this)?.toString() }.getOrNull()
+    }
+
     private fun renderClipboardPanel(resetScroll: Boolean) {
         clipboardPanel?.render(
             ClipboardPanelUiState(
@@ -1421,12 +1866,7 @@ class SilanImeService : InputMethodService() {
     private fun pasteFromClipboardPanel(entry: ClipboardEntry) {
         val ic = currentInputConnection
         if (ic != null) {
-            ic.beginBatchEdit()
-            try {
-                ic.commitText(entry.text, 1)
-            } finally {
-                ic.endBatchEdit()
-            }
+            commitTextWithUndo(ic, entry.text, batchEdit = true)
             onHostTextCommitted(entry.text)
         }
         quickPasteController.markClipConsumed(entry.id)
@@ -1455,12 +1895,7 @@ class SilanImeService : InputMethodService() {
         val text = quickPasteController.consumeForPaste() ?: return
         val ic = currentInputConnection
         if (ic != null) {
-            ic.beginBatchEdit()
-            try {
-                ic.commitText(text, 1)
-            } finally {
-                ic.endBatchEdit()
-            }
+            commitTextWithUndo(ic, text, batchEdit = true)
             onHostTextCommitted(text)
         }
         bar?.let { feedback.play(it, KeyFeedbackKind.SPACE) }
@@ -1534,7 +1969,7 @@ class SilanImeService : InputMethodService() {
             "space" -> if (composing) {
                 rimeKey(Keysym.SPACE)
             } else {
-                ic.commitText(" ", 1)
+                commitTextWithUndo(ic, " ")
                 onHostTextCommitted(" ")
                 committedDirect = true
             }
@@ -1543,7 +1978,7 @@ class SilanImeService : InputMethodService() {
                 rimeKey(','.code)
             } else {
                 val comma = if (zh) "，" else ","
-                ic.commitText(comma, 1)
+                commitTextWithUndo(ic, comma)
                 onHostTextCommitted(comma)
                 committedDirect = true
             }
@@ -1553,7 +1988,7 @@ class SilanImeService : InputMethodService() {
                         rimeKey(code[0].code)
                     } else {
                         val direct = if (caps) code.uppercase() else code
-                        ic.commitText(direct, 1)
+                        commitTextWithUndo(ic, direct)
                         onHostTextCommitted(direct)
                         committedDirect = true
                     }
@@ -1561,7 +1996,7 @@ class SilanImeService : InputMethodService() {
                 }
                 else -> {
                     commitRaw()
-                    ic.commitText(code, 1)
+                    commitTextWithUndo(ic, code)
                     onHostTextCommitted(code)
                     committedDirect = true
                 }
@@ -1702,7 +2137,7 @@ class SilanImeService : InputMethodService() {
         val ic = currentInputConnection ?: return
         var committed = false
         Rime.takeCommit()?.let {
-            ic.commitText(it, 1)
+            commitTextWithUndo(ic, it)
             onHostTextCommitted(it)
             committed = true
         }
@@ -1723,7 +2158,7 @@ class SilanImeService : InputMethodService() {
         if (askSilanController.isInstructionTyping) {
             askSilanController.commitInstructionText(raw)
         } else {
-            currentInputConnection?.commitText(raw, 1)
+            currentInputConnection?.let { commitTextWithUndo(it, raw) }
             onHostTextCommitted(raw)
         }
     }

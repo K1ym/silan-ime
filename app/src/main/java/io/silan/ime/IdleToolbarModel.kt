@@ -7,6 +7,7 @@ package io.silan.ime
  */
 enum class IdleToolbarItemId {
     CLIPBOARD,
+    EDIT,
     SETTINGS,
 }
 
@@ -17,6 +18,7 @@ data class IdleToolbarItem(
     companion object {
         val DEFAULT_ITEMS: List<IdleToolbarItem> = listOf(
             IdleToolbarItem(IdleToolbarItemId.CLIPBOARD, "剪贴板"),
+            IdleToolbarItem(IdleToolbarItemId.EDIT, "编辑"),
             IdleToolbarItem(IdleToolbarItemId.SETTINGS, "设置"),
         )
     }

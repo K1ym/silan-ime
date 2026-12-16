@@ -334,4 +334,24 @@ object FeelDimens {
     const val CLIPBOARD_ACTION_POP_TEXT_SIZE_SP = 12.5f
     const val CLIPBOARD_ACTION_POP_ICON_DP = 14f
     const val CLIPBOARD_EMPTY_TEXT_SIZE_SP = 13f
+
+    // Edit panel (board A1 frame 4) (dp / sp)
+    const val EDIT_BODY_PAD_X_DP = 8f
+    const val EDIT_BODY_PAD_TOP_DP = 8f
+    const val EDIT_BODY_PAD_BOTTOM_DP = 6f
+    const val EDIT_SECTION_GAP_DP = 8f
+    const val EDIT_KEY_GAP_DP = 6f
+    const val EDIT_PAD_WEIGHT = 1.55f
+    const val EDIT_ACTIONS_WEIGHT = 1f
+    const val EDIT_DPAD_SIDE_COL_WEIGHT = 1f
+    const val EDIT_DPAD_CENTER_COL_WEIGHT = 1.15f
+    const val EDIT_DPAD_BOTTOM_ROW_WEIGHT = 0.84f
+    const val EDIT_KEY_TEXT_SIZE_SP = 13.5f
+    const val EDIT_ARROW_SIDE_ICON_DP = 20f
+    const val EDIT_ARROW_VERT_ICON_DP = 18f
+    const val EDIT_UNDO_ICON_DP = 16f
+    const val EDIT_UNDO_ICON_GAP_DP = 4f
+    const val EDIT_BACKSPACE_ICON_DP = 18f
+    const val EDIT_AI_CHIP_SPARKLE_DP = 12f
+    const val EDIT_AI_CHIP_SPARKLE_GAP_DP = 4f
 }
