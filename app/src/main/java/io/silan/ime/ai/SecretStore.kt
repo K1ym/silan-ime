@@ -131,9 +131,11 @@ class SecretStore internal constructor(
             val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             return SecretStore(
                 storage = SharedPrefsSecretStorage(prefs),
-                cipher = AndroidKeyStoreCipher(KEY_ALIAS),
+                cipher = androidKeyStoreCipher(),
             )
         }
+
+        internal fun androidKeyStoreCipher(): SecretCipher = AndroidKeyStoreCipher(KEY_ALIAS)
 
         internal fun encodeBase64(bytes: ByteArray): String =
             try {
