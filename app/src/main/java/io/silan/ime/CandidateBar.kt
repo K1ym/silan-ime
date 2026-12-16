@@ -3,10 +3,15 @@ package io.silan.ime
 import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.Path
+import android.graphics.RectF
+import android.graphics.Shader
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.StateListDrawable
+import android.os.Build
 import android.text.SpannableStringBuilder
 import android.text.Spanned
 import android.text.TextUtils
@@ -14,6 +19,7 @@ import android.text.style.ForegroundColorSpan
 import android.text.style.UnderlineSpan
 import android.util.TypedValue
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
@@ -26,6 +32,15 @@ import io.silan.ime.ai.CompletionBarState
 import io.silan.ime.ai.RewriteAction
 import io.silan.ime.ai.RewriteBarState
 import io.silan.ime.ai.TonePreset
+import io.silan.ime.voice.VoiceBarAction
+import io.silan.ime.voice.VoiceBarPresentation
+import io.silan.ime.voice.VoiceBarStripModel
+import io.silan.ime.voice.VoiceChipTone
+import io.silan.ime.voice.VoiceMicVisualState
+import io.silan.ime.voice.VoicePhase
+import io.silan.ime.voice.VoiceTextTone
+import io.silan.ime.voice.VoiceUiState
+import kotlin.math.abs
 
 /**
  * The strip above the keys: optional pinyin preedit row + candidate row.
@@ -55,6 +70,17 @@ class CandidateBar(
     private val onAskInstructionBack: () -> Unit = {},
     private val onAskInstructionClose: () -> Unit = {},
     private val onAskUndo: () -> Unit = {},
+    private val onVoiceMicPressDown: () -> Boolean = { false },
+    private val onVoiceMicDrag: (Float) -> Unit = {},
+    private val onVoiceMicRelease: () -> Unit = {},
+    private val onVoiceMicCancel: () -> Unit = {},
+    private val onVoiceRequestPermission: () -> Unit = {},
+    private val onVoiceConfirmModelDownload: () -> Unit = {},
+    private val onVoiceCancelModelDownload: () -> Unit = {},
+    private val onVoiceDismissPrompt: () -> Unit = {},
+    private val onVoiceUseRawDuringPolish: () -> Unit = {},
+    private val onVoiceTogglePolishedAndRaw: () -> Unit = {},
+    private val onVoiceUndoRawCommit: () -> Unit = {},
 ) : LinearLayout(context) {
     private val density = resources.displayMetrics.density
     private fun dp(v: Float) = (v * density).toInt()
@@ -66,6 +92,17 @@ class CandidateBar(
     private var askSilanBarState: AskSilanBarState = AskSilanBarState.Hidden
     private var rewriteBarState: RewriteBarState = RewriteBarState.Hidden
     private var completionBarState: CompletionBarState = CompletionBarState.Hidden
+    private var voiceUiState: VoiceUiState = VoiceUiState(micVisible = false)
+    private var activeVoiceAction: VoiceBarAction? = null
+    private var imeSwitcherVisible: Boolean = false
+
+    var isSplitLayout: Boolean = false
+        set(value) {
+            if (field == value) return
+            field = value
+            updateIdlePadding()
+            requestLayout()
+        }
 
     var maxWidthDp: Float? = null
         set(value) {
@@ -90,7 +127,8 @@ class CandidateBar(
             updateInstructionBarHeight()
             if (askSilanBarState != AskSilanBarState.Hidden ||
                 rewriteBarState != RewriteBarState.Hidden ||
-                completionBarState != CompletionBarState.Hidden
+                completionBarState != CompletionBarState.Hidden ||
+                voiceUiState.isActive
             ) {
                 renderIdleMiddle()
             }
@@ -235,6 +273,11 @@ class CandidateBar(
 
     private val markPadPx = ((FeelDimens.CANDIDATE_MARK_TOUCH_DP - FeelDimens.CANDIDATE_MARK_SIZE_DP) * 0.5f)
         .let(::dp)
+    private val micPadPx = ((FeelDimens.VOICE_MIC_TOUCH_DP - FeelDimens.VOICE_MIC_ICON_SIZE_DP) * 0.5f)
+        .let(::dp)
+    private val voiceHaloView = VoiceHaloView(context).apply {
+        visibility = View.GONE
+    }
     private val idle = LinearLayout(context).apply {
         orientation = HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
@@ -445,6 +488,63 @@ class CandidateBar(
         )
     }
 
+    private val voiceLevelView = VoiceLevelView(context, palette).apply {
+        visibility = View.GONE
+    }
+    private val voicePrimaryText = TextView(context).apply {
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, FeelDimens.VOICE_STATUS_TEXT_SIZE_SP)
+        typeface = ImeTypefaces.regular
+        setTextColor(palette.ink2)
+        isSingleLine = true
+        ellipsize = TextUtils.TruncateAt.END
+    }
+    private val voiceSecondaryHint = TextView(context).apply {
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, FeelDimens.VOICE_HINT_TEXT_SIZE_SP)
+        typeface = ImeTypefaces.regular
+        setTextColor(palette.hintInk)
+        isSingleLine = true
+        visibility = View.GONE
+    }
+    private val voiceDownloadProgress = VoiceInlineProgressBar(context, palette).apply {
+        visibility = View.GONE
+    }
+    private val voiceActionChip = TextView(context).apply {
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, FeelDimens.REWRITE_CHIP_TEXT_SIZE_SP)
+        typeface = ImeTypefaces.medium
+        gravity = Gravity.CENTER
+        isSingleLine = true
+        val padX = dp(FeelDimens.VOICE_INLINE_CHIP_PAD_X_DP)
+        setPadding(padX, 0, padX, 0)
+        visibility = View.GONE
+        setOnClickListener {
+            when (activeVoiceAction) {
+                VoiceBarAction.REQUEST_PERMISSION -> onVoiceRequestPermission()
+                VoiceBarAction.CONFIRM_DOWNLOAD -> onVoiceConfirmModelDownload()
+                VoiceBarAction.CANCEL_DOWNLOAD -> onVoiceCancelModelDownload()
+                VoiceBarAction.USE_RAW_DURING_POLISH -> onVoiceUseRawDuringPolish()
+                VoiceBarAction.TOGGLE_POLISHED_RAW -> onVoiceTogglePolishedAndRaw()
+                VoiceBarAction.UNDO_RAW_COMMIT -> onVoiceUndoRawCommit()
+                null -> Unit
+            }
+        }
+    }
+    private val voiceDismissButton = CompletionDismissButton(context, palette).apply {
+        contentDescription = "关闭语音提示"
+        visibility = View.GONE
+        setOnClickListener { onVoiceDismissPrompt() }
+    }
+    private val voiceRow = VoiceRowLayout(context).apply {
+        visibility = View.GONE
+        val gapStart = (dp(FeelDimens.CANDIDATE_HINT_GAP_DP) - markPadPx).coerceAtLeast(0)
+        setPadding(gapStart, 0, dp(4f), 0)
+        addView(voiceLevelView)
+        addView(voicePrimaryText)
+        addView(voiceDownloadProgress)
+        addView(voiceSecondaryHint)
+        addView(voiceActionChip)
+        addView(voiceDismissButton)
+    }
+
     private val idleMiddle = FrameLayout(context).apply {
         addView(
             status,
@@ -489,10 +589,19 @@ class CandidateBar(
                 FrameLayout.LayoutParams.MATCH_PARENT,
             ),
         )
+        addView(
+            voiceRow,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT,
+            ),
+        )
     }
 
-    // Right-side slot: our own IME switcher when the system's IME navigation bar is hidden; later also voice.
-    private val rightActionSlot = FrameLayout(context).apply {
+    // Right-side slot: optional Android 16 IME switcher + right-anchored voice mic button.
+    private val rightActionSlot = LinearLayout(context).apply {
+        orientation = HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
         visibility = View.GONE
     }
     private val switcher = ImageView(context).apply {
@@ -502,13 +611,31 @@ class CandidateBar(
         scaleType = ImageView.ScaleType.FIT_CENTER
         val pad = dp((FeelDimens.CANDIDATE_MARK_TOUCH_DP - FeelDimens.CANDIDATE_MARK_SIZE_DP) * 0.5f)
         setPadding(pad, pad, pad, pad)
+        visibility = View.GONE
+    }
+    private val voiceMicButton = VoiceMicButton(context, palette).apply {
+        contentDescription = "按住说话"
+        visibility = View.GONE
     }
 
     /** Shows our IME switcher button; [onTap] switches to the next IME, [onLongPress] opens the picker. */
     fun setImeSwitcher(visible: Boolean, onTap: () -> Unit = {}, onLongPress: () -> Unit = {}) {
+        imeSwitcherVisible = visible
         switcher.setOnClickListener { onTap() }
         switcher.setOnLongClickListener { onLongPress(); true }
-        rightActionSlot.visibility = if (visible) View.VISIBLE else View.GONE
+        updateRightActionSlot()
+    }
+
+    fun setVoiceUiState(state: VoiceUiState) {
+        if (voiceUiState == state) return
+        voiceUiState = state
+        if (!state.isCapturing) {
+            voiceMicButton.resetTouchTracking()
+        }
+        markView.isEnabled = !state.blocksKeyboardTouch
+        updateRightActionSlot()
+        updateVoiceHalo()
+        renderIdleMiddle()
     }
 
     private val list = LinearLayout(context).apply {
@@ -560,11 +687,17 @@ class CandidateBar(
         gravity = Gravity.CENTER_HORIZONTAL
 
         val markBox = dp(FeelDimens.CANDIDATE_MARK_TOUCH_DP)
+        val micBox = dp(FeelDimens.VOICE_MIC_TOUCH_DP)
         idle.addView(markView, LayoutParams(markBox, markBox))
         idle.addView(idleMiddle, LayoutParams(0, LayoutParams.MATCH_PARENT, 1f))
         idle.addView(rightActionSlot, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
-        rightActionSlot.addView(switcher, FrameLayout.LayoutParams(markBox, markBox))
+        rightActionSlot.addView(switcher, LayoutParams(markBox, markBox))
+        rightActionSlot.addView(voiceMicButton, LayoutParams(micBox, micBox))
 
+        candInner.addView(
+            voiceHaloView,
+            FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT),
+        )
         candInner.addView(idle, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
         candInner.addView(composingRow, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
 
@@ -607,6 +740,8 @@ class CandidateBar(
         if (askSilanBarState == state) return
         askSilanBarState = state
         renderAskSilanInstructionBar()
+        updateRightActionSlot()
+        updateVoiceHalo()
         renderIdleMiddle()
     }
 
@@ -687,20 +822,182 @@ class CandidateBar(
             },
         )
 
-    private fun renderIdleMiddle() {
-        when (val ask = askSilanBarState) {
-            is AskSilanBarState.InstructionTyping -> {
-                rewriteChipsScroller.visibility = View.GONE
-                undoRow.visibility = View.GONE
-                setupPromptRow.visibility = View.GONE
-                completionRow.visibility = View.GONE
-                completionQuickDisableScroller.visibility = View.GONE
-                status.visibility = View.VISIBLE
-                status.setTextColor(palette.hintInk)
-                status.text = "输入指令，点右下角「生成」"
-                return
+    private fun updateRightActionSlot() {
+        val inInstructionTyping = askSilanBarState is AskSilanBarState.InstructionTyping
+        val showMic = voiceUiState.micVisible && !inInstructionTyping
+        val showSwitcher = imeSwitcherVisible && !voiceUiState.blocksKeyboardTouch && !inInstructionTyping
+        switcher.visibility = if (showSwitcher) View.VISIBLE else View.GONE
+        voiceMicButton.visibility = if (showMic) View.VISIBLE else View.GONE
+        (switcher.layoutParams as? LayoutParams)?.let { lp ->
+            val targetEnd = if (showSwitcher && showMic) dp(FeelDimens.VOICE_RIGHT_ACTION_GAP_DP) else 0
+            if (lp.marginEnd != targetEnd) {
+                lp.marginEnd = targetEnd
+                switcher.layoutParams = lp
             }
+        }
+        rightActionSlot.visibility = if (showSwitcher || showMic) View.VISIBLE else View.GONE
+        voiceMicButton.visualState = VoiceBarPresentation.resolveMicVisualState(voiceUiState.phase)
+        updateIdlePadding()
+    }
+
+    private fun updateIdlePadding() {
+        val defaultStartPad = (dp(FeelDimens.CANDIDATE_BAR_PAD_X_DP) - markPadPx).coerceAtLeast(0)
+        val startPad = if (isSplitLayout) dp(FeelDimens.TABLET_LANDSCAPE_PAD_X_DP) else defaultStartPad
+        val endPad = when {
+            rightActionSlot.visibility == View.GONE -> dp(FeelDimens.CANDIDATE_BAR_PAD_X_DP)
+            isSplitLayout -> dp(FeelDimens.TABLET_LANDSCAPE_PAD_X_DP)
+            else -> (dp(FeelDimens.CANDIDATE_BAR_PAD_X_DP) - micPadPx).coerceAtLeast(0)
+        }
+        if (idle.paddingLeft != startPad || idle.paddingRight != endPad) {
+            idle.setPadding(startPad, 0, endPad, 0)
+        }
+    }
+
+    private fun updateVoiceHalo() {
+        val inInstructionTyping = askSilanBarState is AskSilanBarState.InstructionTyping
+        val isComposing = composingRow.visibility == View.VISIBLE
+        val haloColor = if (inInstructionTyping || isComposing) {
+            0
+        } else {
+            when (voiceUiState.phase) {
+                is VoicePhase.Listening -> palette.accentSoft
+                is VoicePhase.CancelPending -> palette.errorSoft
+                else -> 0
+            }
+        }
+        voiceHaloView.setHaloColor(haloColor)
+    }
+
+    private fun bindVoiceStrip(strip: VoiceBarStripModel) {
+        activeVoiceAction = strip.action
+        voiceRow.visibility = View.VISIBLE
+
+        if (strip.showLevelMeter) {
+            voiceLevelView.visibility = View.VISIBLE
+            voiceLevelView.setLevel(strip.rmsLevel)
+        } else {
+            voiceLevelView.setLevel(0f)
+            voiceLevelView.visibility = View.GONE
+        }
+
+        voicePrimaryText.text = strip.primaryText
+        voicePrimaryText.ellipsize = if (strip.ellipsizeStart) {
+            TextUtils.TruncateAt.START
+        } else {
+            TextUtils.TruncateAt.END
+        }
+        when (strip.textTone) {
+            VoiceTextTone.MUTED -> {
+                voicePrimaryText.typeface = ImeTypefaces.regular
+                voicePrimaryText.setTextColor(palette.ink2)
+            }
+            VoiceTextTone.LIVE_PARTIAL -> {
+                voicePrimaryText.typeface = ImeTypefaces.regular
+                voicePrimaryText.setTextColor(palette.ink)
+            }
+            VoiceTextTone.WARNING -> {
+                voicePrimaryText.typeface = ImeTypefaces.medium
+                voicePrimaryText.setTextColor(palette.warnInk)
+            }
+            VoiceTextTone.ERROR -> {
+                voicePrimaryText.typeface = ImeTypefaces.regular
+                voicePrimaryText.setTextColor(palette.errorInk)
+            }
+            VoiceTextTone.ERROR_BOLD -> {
+                voicePrimaryText.typeface = ImeTypefaces.medium
+                voicePrimaryText.setTextColor(palette.errorInk)
+            }
+        }
+
+        if (strip.secondaryHint != null) {
+            voiceSecondaryHint.text = strip.secondaryHint
+            voiceSecondaryHint.visibility = View.VISIBLE
+        } else {
+            voiceSecondaryHint.visibility = View.GONE
+        }
+
+        val progress = strip.downloadProgressFraction
+        if (progress != null) {
+            voiceDownloadProgress.visibility = View.VISIBLE
+            voiceDownloadProgress.progress = progress
+        } else {
+            voiceDownloadProgress.visibility = View.GONE
+        }
+
+        if (strip.actionLabel != null && strip.action != null) {
+            voiceActionChip.visibility = View.VISIBLE
+            voiceActionChip.text = strip.actionLabel
+            when (strip.actionTone) {
+                VoiceChipTone.ACCENT -> {
+                    voiceActionChip.setTextColor(palette.accent)
+                    voiceActionChip.background = chipBackground(
+                        normalFill = palette.accentSoft,
+                        pressedFill = palette.keyPressed,
+                        borderColor = palette.accentBorder,
+                    )
+                }
+                VoiceChipTone.NEUTRAL -> {
+                    voiceActionChip.setTextColor(palette.ink)
+                    voiceActionChip.background = chipBackground(
+                        normalFill = palette.key,
+                        pressedFill = palette.keyPressed,
+                        borderColor = palette.keyBorder,
+                    )
+                }
+                VoiceChipTone.SUBTLE -> {
+                    voiceActionChip.setTextColor(palette.ink2)
+                    voiceActionChip.background = chipBackground(
+                        normalFill = palette.fn,
+                        pressedFill = palette.fnPressed,
+                        borderColor = palette.fnBorder,
+                    )
+                }
+            }
+        } else {
+            voiceActionChip.visibility = View.GONE
+        }
+
+        voiceDismissButton.visibility = if (strip.showDismiss) View.VISIBLE else View.GONE
+        voiceRow.requestLayout()
+    }
+
+    private fun hideVoiceStrip() {
+        activeVoiceAction = null
+        voiceLevelView.setLevel(0f)
+        voiceLevelView.visibility = View.GONE
+        voiceRow.visibility = View.GONE
+    }
+
+    private fun renderIdleMiddle() {
+        val voiceStrip = VoiceBarPresentation.resolveStrip(voiceUiState.phase)
+        if (askSilanBarState is AskSilanBarState.InstructionTyping) {
+            hideVoiceStrip()
+            rewriteChipsScroller.visibility = View.GONE
+            undoRow.visibility = View.GONE
+            setupPromptRow.visibility = View.GONE
+            completionRow.visibility = View.GONE
+            completionQuickDisableScroller.visibility = View.GONE
+            status.visibility = View.VISIBLE
+            status.setTextColor(palette.hintInk)
+            status.text = "输入指令，点右下角「生成」"
+            return
+        }
+
+        if (voiceStrip != null && !voiceStrip.isBackgroundDownload) {
+            status.visibility = View.GONE
+            rewriteChipsScroller.visibility = View.GONE
+            undoRow.visibility = View.GONE
+            setupPromptRow.visibility = View.GONE
+            completionRow.visibility = View.GONE
+            completionQuickDisableScroller.visibility = View.GONE
+            bindVoiceStrip(voiceStrip)
+            return
+        }
+
+        when (val ask = askSilanBarState) {
+            is AskSilanBarState.InstructionTyping -> return
             AskSilanBarState.SetupPrompt -> {
+                hideVoiceStrip()
                 status.visibility = View.GONE
                 rewriteChipsScroller.visibility = View.GONE
                 undoRow.visibility = View.GONE
@@ -717,6 +1014,7 @@ class CandidateBar(
                 return
             }
             is AskSilanBarState.UndoAvailable -> {
+                hideVoiceStrip()
                 status.visibility = View.GONE
                 rewriteChipsScroller.visibility = View.GONE
                 setupPromptRow.visibility = View.GONE
@@ -733,6 +1031,7 @@ class CandidateBar(
                 return
             }
             is AskSilanBarState.Notice -> {
+                hideVoiceStrip()
                 status.visibility = View.VISIBLE
                 rewriteChipsScroller.visibility = View.GONE
                 undoRow.visibility = View.GONE
@@ -756,11 +1055,18 @@ class CandidateBar(
                     CompletionBarState.Hidden -> {
                         completionRow.visibility = View.GONE
                         completionQuickDisableScroller.visibility = View.GONE
-                        status.visibility = View.VISIBLE
-                        status.setTextColor(palette.hintInk)
-                        status.text = statusMessage.ifEmpty { onboardingHint.orEmpty() }
+                        if (voiceStrip != null) {
+                            status.visibility = View.GONE
+                            bindVoiceStrip(voiceStrip)
+                        } else {
+                            hideVoiceStrip()
+                            status.visibility = View.VISIBLE
+                            status.setTextColor(palette.hintInk)
+                            status.text = statusMessage.ifEmpty { onboardingHint.orEmpty() }
+                        }
                     }
                     is CompletionBarState.Suggestion -> {
+                        hideVoiceStrip()
                         status.visibility = View.GONE
                         completionQuickDisableScroller.visibility = View.GONE
                         completionRow.visibility = View.VISIBLE
@@ -768,6 +1074,7 @@ class CandidateBar(
                         completionRow.requestLayout()
                     }
                     is CompletionBarState.QuickDisable -> {
+                        hideVoiceStrip()
                         status.visibility = View.GONE
                         completionRow.visibility = View.GONE
                         completionQuickDisableScroller.visibility = View.VISIBLE
@@ -776,6 +1083,7 @@ class CandidateBar(
                 }
             }
             is RewriteBarState.SelectionTooLong -> {
+                hideVoiceStrip()
                 status.visibility = View.VISIBLE
                 rewriteChipsScroller.visibility = View.GONE
                 undoRow.visibility = View.GONE
@@ -785,6 +1093,7 @@ class CandidateBar(
                 status.text = "选中内容过长（上限 ${s.maxChars} 字）"
             }
             is RewriteBarState.Notice -> {
+                hideVoiceStrip()
                 status.visibility = View.VISIBLE
                 rewriteChipsScroller.visibility = View.GONE
                 undoRow.visibility = View.GONE
@@ -794,6 +1103,7 @@ class CandidateBar(
                 status.text = s.message
             }
             is RewriteBarState.UndoAvailable -> {
+                hideVoiceStrip()
                 status.visibility = View.GONE
                 rewriteChipsScroller.visibility = View.GONE
                 completionRow.visibility = View.GONE
@@ -808,6 +1118,7 @@ class CandidateBar(
                 }
             }
             is RewriteBarState.Actions -> {
+                hideVoiceStrip()
                 status.visibility = View.GONE
                 undoRow.visibility = View.GONE
                 completionRow.visibility = View.GONE
@@ -984,6 +1295,7 @@ class CandidateBar(
         preeditContainer.visibility = if (preedit.isNotEmpty() && !inInstructionTyping) View.VISIBLE else View.GONE
         idle.visibility = if (composing) View.GONE else View.VISIBLE
         composingRow.visibility = if (composing) View.VISIBLE else View.GONE
+        updateVoiceHalo()
         list.removeAllViews()
         candidates.forEachIndexed { i, word ->
             if (i > 0) list.addView(separator())
@@ -1239,6 +1551,386 @@ class CandidateBar(
             canvas.scale(iconSize / 24f, iconSize / 24f)
             canvas.drawPath(iconPath, iconPaint)
             canvas.restore()
+        }
+    }
+
+    /**
+     * Measures inline voice status rows so action chips and `[×]` always stay visible without
+     * clipping while short labels hug their buttons cleanly on wide tablets.
+     */
+    private inner class VoiceRowLayout(context: Context) : ViewGroup(context) {
+        override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+            val totalW = MeasureSpec.getSize(widthMeasureSpec)
+            val totalH = MeasureSpec.getSize(heightMeasureSpec)
+            val innerW = (totalW - paddingLeft - paddingRight).coerceAtLeast(0)
+            val chipH = chipHeightPx()
+            val gap = dp(FeelDimens.VOICE_INLINE_GAP_DP)
+            val chipGap = dp(FeelDimens.VOICE_INLINE_CHIP_GAP_DP)
+            val dismissGap = dp(FeelDimens.VOICE_INLINE_DISMISS_GAP_DP)
+
+            var reservedW = 0
+            if (voiceLevelView.visibility != View.GONE) {
+                val lw = dp(FeelDimens.VOICE_LEVEL_VIEW_WIDTH_DP)
+                val lh = dp(FeelDimens.VOICE_LEVEL_VIEW_HEIGHT_DP)
+                voiceLevelView.measure(
+                    MeasureSpec.makeMeasureSpec(lw, MeasureSpec.EXACTLY),
+                    MeasureSpec.makeMeasureSpec(lh, MeasureSpec.EXACTLY),
+                )
+                reservedW += lw + gap
+            }
+
+            if (voiceDismissButton.visibility != View.GONE) {
+                val disSize = dp(FeelDimens.COMPLETION_DISMISS_TOUCH_DP)
+                voiceDismissButton.measure(
+                    MeasureSpec.makeMeasureSpec(disSize, MeasureSpec.EXACTLY),
+                    MeasureSpec.makeMeasureSpec(chipH.coerceAtLeast(disSize), MeasureSpec.EXACTLY),
+                )
+                reservedW += disSize + dismissGap
+            }
+
+            if (voiceActionChip.visibility != View.GONE) {
+                val maxChipW = (innerW - reservedW).coerceAtLeast(0)
+                voiceActionChip.measure(
+                    MeasureSpec.makeMeasureSpec(maxChipW, MeasureSpec.AT_MOST),
+                    MeasureSpec.makeMeasureSpec(chipH, MeasureSpec.EXACTLY),
+                )
+                reservedW += voiceActionChip.measuredWidth + chipGap
+            }
+
+            if (voiceSecondaryHint.visibility != View.GONE) {
+                val maxHintW = (innerW - reservedW).coerceAtLeast(0)
+                voiceSecondaryHint.measure(
+                    MeasureSpec.makeMeasureSpec(maxHintW, MeasureSpec.AT_MOST),
+                    MeasureSpec.makeMeasureSpec(totalH.coerceAtLeast(chipH), MeasureSpec.AT_MOST),
+                )
+                reservedW += voiceSecondaryHint.measuredWidth + gap
+            }
+
+            val availTextW = (innerW - reservedW).coerceAtLeast(0)
+            voicePrimaryText.measure(
+                MeasureSpec.makeMeasureSpec(availTextW, MeasureSpec.AT_MOST),
+                MeasureSpec.makeMeasureSpec(totalH.coerceAtLeast(chipH), MeasureSpec.AT_MOST),
+            )
+
+            if (voiceDownloadProgress.visibility != View.GONE) {
+                val barW = maxOf(
+                    voicePrimaryText.measuredWidth,
+                    dp(FeelDimens.VOICE_PROGRESS_BAR_MIN_WIDTH_DP),
+                ).coerceAtMost(availTextW)
+                val barH = dp(FeelDimens.VOICE_PROGRESS_BAR_HEIGHT_DP).coerceAtLeast(2)
+                voiceDownloadProgress.measure(
+                    MeasureSpec.makeMeasureSpec(barW, MeasureSpec.EXACTLY),
+                    MeasureSpec.makeMeasureSpec(barH, MeasureSpec.EXACTLY),
+                )
+            }
+
+            setMeasuredDimension(totalW, resolveSize(chipH, heightMeasureSpec))
+        }
+
+        override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
+            val h = b - t
+            val w = r - l
+            val gap = dp(FeelDimens.VOICE_INLINE_GAP_DP)
+            val chipGap = dp(FeelDimens.VOICE_INLINE_CHIP_GAP_DP)
+            val dismissGap = dp(FeelDimens.VOICE_INLINE_DISMISS_GAP_DP)
+            var x = paddingLeft
+
+            if (voiceLevelView.visibility != View.GONE) {
+                val lw = voiceLevelView.measuredWidth
+                val lh = voiceLevelView.measuredHeight
+                val top = (h - lh) / 2
+                voiceLevelView.layout(x, top, x + lw, top + lh)
+                x += lw + gap
+            }
+
+            val textW = voicePrimaryText.measuredWidth
+            val textH = voicePrimaryText.measuredHeight
+            val textBlockW = if (voiceDownloadProgress.visibility != View.GONE) {
+                val barW = voiceDownloadProgress.measuredWidth
+                val barH = voiceDownloadProgress.measuredHeight
+                val topGap = dp(FeelDimens.VOICE_PROGRESS_BAR_TOP_GAP_DP)
+                val blockH = textH + topGap + barH
+                val blockTop = (h - blockH) / 2
+                voicePrimaryText.layout(x, blockTop, x + textW, blockTop + textH)
+                val barTop = blockTop + textH + topGap
+                voiceDownloadProgress.layout(x, barTop, x + barW, barTop + barH)
+                maxOf(textW, barW)
+            } else {
+                val textTop = (h - textH) / 2
+                voicePrimaryText.layout(x, textTop, x + textW, textTop + textH)
+                textW
+            }
+            x += textBlockW
+
+            if (voiceSecondaryHint.visibility != View.GONE) {
+                val hw = voiceSecondaryHint.measuredWidth
+                val hh = voiceSecondaryHint.measuredHeight
+                val top = (h - hh) / 2
+                val hintLeft = maxOf(x + gap, w - paddingRight - hw)
+                voiceSecondaryHint.layout(hintLeft, top, hintLeft + hw, top + hh)
+                x = hintLeft + hw
+            }
+
+            if (voiceActionChip.visibility != View.GONE) {
+                x += chipGap
+                val cw = voiceActionChip.measuredWidth
+                val ch = voiceActionChip.measuredHeight
+                val top = (h - ch) / 2
+                voiceActionChip.layout(x, top, x + cw, top + ch)
+                x += cw
+            }
+
+            if (voiceDismissButton.visibility != View.GONE) {
+                x += dismissGap
+                val dw = voiceDismissButton.measuredWidth
+                val dh = voiceDismissButton.measuredHeight
+                val top = (h - dh) / 2
+                voiceDismissButton.layout(x, top, x + dw, top + dh)
+            }
+        }
+    }
+
+    /**
+     * Right-anchored hold-to-talk microphone button with slide-up cancel tracking.
+     * Uses `rawY` screen coordinates so layout updates never skew the 48dp / 42dp hysteresis.
+     */
+    private inner class VoiceMicButton(
+        context: Context,
+        private val pal: Palette,
+    ) : View(context) {
+        private val iconDrawable = context.getDrawable(R.drawable.ic_voice_mic)?.mutate()
+        private val circleFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.FILL
+        }
+        private val circleStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = dpf(FeelDimens.REWRITE_CHIP_BORDER_DP)
+            color = pal.errorBorder
+        }
+
+        private var activePointerId = MotionEvent.INVALID_POINTER_ID
+        private var downRawY = 0f
+        private var trackingHold = false
+
+        var visualState: VoiceMicVisualState = VoiceMicVisualState.IDLE
+            set(value) {
+                if (field == value) return
+                field = value
+                invalidate()
+            }
+
+        init {
+            isClickable = true
+            isFocusable = false
+        }
+
+        fun resetTouchTracking() {
+            trackingHold = false
+            activePointerId = MotionEvent.INVALID_POINTER_ID
+        }
+
+        @SuppressLint("ClickableViewAccessibility")
+        override fun onTouchEvent(event: MotionEvent): Boolean {
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    activePointerId = event.getPointerId(0)
+                    downRawY = event.rawY
+                    parent?.requestDisallowInterceptTouchEvent(true)
+                    trackingHold = onVoiceMicPressDown()
+                    return true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    if (!trackingHold) return true
+                    val idx = event.findPointerIndex(activePointerId)
+                    if (idx >= 0) {
+                        val currentRawY = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                            event.getRawY(idx)
+                        } else {
+                            event.rawY + (event.getY(idx) - event.getY(0))
+                        }
+                        val dragUpDp = VoiceBarPresentation.computeMicDragUpDp(downRawY, currentRawY, density)
+                        onVoiceMicDrag(dragUpDp)
+                    }
+                    return true
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> {
+                    val liftedId = event.getPointerId(event.actionIndex)
+                    if (event.actionMasked == MotionEvent.ACTION_UP || liftedId == activePointerId) {
+                        parent?.requestDisallowInterceptTouchEvent(false)
+                        val wasHolding = trackingHold
+                        resetTouchTracking()
+                        if (wasHolding) onVoiceMicRelease()
+                    }
+                    return true
+                }
+                MotionEvent.ACTION_CANCEL -> {
+                    parent?.requestDisallowInterceptTouchEvent(false)
+                    val wasHolding = trackingHold
+                    resetTouchTracking()
+                    if (wasHolding) onVoiceMicCancel()
+                    return true
+                }
+            }
+            return super.onTouchEvent(event)
+        }
+
+        override fun onDetachedFromWindow() {
+            super.onDetachedFromWindow()
+            resetTouchTracking()
+        }
+
+        override fun onDraw(canvas: Canvas) {
+            val cx = width * 0.5f
+            val cy = height * 0.5f
+            val radius = (dpf(FeelDimens.VOICE_MIC_ACTIVE_CIRCLE_DP) * 0.5f)
+                .coerceAtMost(minOf(width, height) * 0.5f)
+
+            val iconTint = when (visualState) {
+                VoiceMicVisualState.IDLE -> pal.ink2
+                VoiceMicVisualState.LISTENING -> {
+                    circleFillPaint.color = pal.btn
+                    canvas.drawCircle(cx, cy, radius, circleFillPaint)
+                    pal.btnInk
+                }
+                VoiceMicVisualState.CANCEL_PENDING -> {
+                    circleFillPaint.color = pal.errorSoft
+                    canvas.drawCircle(cx, cy, radius, circleFillPaint)
+                    canvas.drawCircle(cx, cy, radius - circleStrokePaint.strokeWidth * 0.5f, circleStrokePaint)
+                    pal.errorInk
+                }
+                VoiceMicVisualState.DISABLED -> pal.hintInk
+            }
+
+            val icon = iconDrawable ?: return
+            val iconPx = dp(FeelDimens.VOICE_MIC_ICON_SIZE_DP)
+            val left = ((width - iconPx) * 0.5f).toInt()
+            val top = ((height - iconPx) * 0.5f).toInt()
+            icon.setTint(iconTint)
+            icon.setBounds(left, top, left + iconPx, top + iconPx)
+            icon.draw(canvas)
+        }
+    }
+
+    /**
+     * Three-bar audio level meter driven strictly by incoming RMS updates (zero idle loops).
+     */
+    private inner class VoiceLevelView(
+        context: Context,
+        pal: Palette,
+    ) : View(context) {
+        private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.FILL
+            color = pal.accent
+        }
+        private val rect = RectF()
+        private var barFractions = floatArrayOf(0f, 0f, 0f)
+
+        fun setLevel(rmsLevel: Float) {
+            val next = VoiceBarPresentation.computeLevelBarFractions(rmsLevel)
+            var changed = false
+            for (i in barFractions.indices) {
+                if (abs(barFractions[i] - next[i]) >= 0.02f) {
+                    changed = true
+                    break
+                }
+            }
+            if (!changed) return
+            barFractions = next
+            invalidate()
+        }
+
+        override fun onDraw(canvas: Canvas) {
+            val barW = dpf(FeelDimens.VOICE_LEVEL_BAR_WIDTH_DP)
+            val gap = dpf(FeelDimens.VOICE_LEVEL_BAR_GAP_DP)
+            val minH = dpf(FeelDimens.VOICE_LEVEL_BAR_MIN_HEIGHT_DP)
+            val maxH = dpf(FeelDimens.VOICE_LEVEL_BAR_MAX_HEIGHT_DP).coerceAtMost(height.toFloat())
+            val totalW = barW * barFractions.size + gap * (barFractions.size - 1)
+            val startX = (width - totalW) * 0.5f
+            val centerY = height * 0.5f
+            val r = barW * 0.5f
+
+            for (i in barFractions.indices) {
+                val barH = (minH + (maxH - minH) * barFractions[i]).coerceIn(minH, maxH)
+                val left = startX + i * (barW + gap)
+                val top = centerY - barH * 0.5f
+                rect.set(left, top, left + barW, top + barH)
+                canvas.drawRoundRect(rect, r, r, paint)
+            }
+        }
+    }
+
+    /** Subtle 3dp cobalt progress track rendered under inline model-download text. */
+    private inner class VoiceInlineProgressBar(
+        context: Context,
+        pal: Palette,
+    ) : View(context) {
+        private val trackPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.FILL
+            color = pal.fn
+        }
+        private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.FILL
+            color = pal.accent
+        }
+        private val rect = RectF()
+        private val radius = dpf(FeelDimens.VOICE_PROGRESS_BAR_RADIUS_DP)
+
+        var progress: Float = 0f
+            set(value) {
+                val clamped = value.coerceIn(0f, 1f)
+                if (abs(field - clamped) < 0.005f) return
+                field = clamped
+                invalidate()
+            }
+
+        override fun onDraw(canvas: Canvas) {
+            val w = width.toFloat()
+            val h = height.toFloat()
+            if (w <= 0f || h <= 0f) return
+            rect.set(0f, 0f, w, h)
+            canvas.drawRoundRect(rect, radius, radius, trackPaint)
+            if (progress > 0f) {
+                val fillW = (w * progress).coerceIn(radius * 2f, w)
+                rect.set(0f, 0f, fillW, h)
+                canvas.drawRoundRect(rect, radius, radius, fillPaint)
+            }
+        }
+    }
+
+    /** Right-to-left soft gradient wash behind the candidate bar while capturing voice. */
+    private inner class VoiceHaloView(context: Context) : View(context) {
+        private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+        private var haloColor: Int = 0
+        private var shaderWidth: Int = -1
+        private var shaderColor: Int = 0
+
+        fun setHaloColor(color: Int) {
+            if (haloColor == color) return
+            haloColor = color
+            visibility = if (color == 0) View.GONE else View.VISIBLE
+            shaderColor = 0
+            invalidate()
+        }
+
+        override fun onDraw(canvas: Canvas) {
+            val color = haloColor
+            if (color == 0 || width <= 0 || height <= 0) return
+            if (shaderWidth != width || shaderColor != color) {
+                val haloW = minOf(width * 0.5f, dpf(FeelDimens.VOICE_HALO_MAX_WIDTH_DP))
+                val startX = (width - haloW).coerceAtLeast(0f)
+                paint.shader = LinearGradient(
+                    startX,
+                    0f,
+                    width.toFloat(),
+                    0f,
+                    Color.TRANSPARENT,
+                    color,
+                    Shader.TileMode.CLAMP,
+                )
+                shaderWidth = width
+                shaderColor = color
+            }
+            canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), paint)
         }
     }
 }

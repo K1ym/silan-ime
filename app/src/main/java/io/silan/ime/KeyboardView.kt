@@ -33,6 +33,15 @@ class KeyboardView(
     var zhMode = true
     var capsOn = false
     var returnActive = false
+    var inputBlocked: Boolean = false
+        set(value) {
+            if (field == value) return
+            field = value
+            if (value) {
+                cancelActive()
+                invalidate()
+            }
+        }
     var popupOverlay: KeyPopupOverlay? = null
     var layoutSpec: KeyboardLayoutSpec = resolveKeyboardLayoutSpec(0, isLandscape = false)
         set(value) {
@@ -502,6 +511,13 @@ class KeyboardView(
 
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(e: MotionEvent): Boolean {
+        if (inputBlocked) {
+            if (activePlaced != null || activePointerId != MotionEvent.INVALID_POINTER_ID) {
+                cancelActive()
+                invalidate()
+            }
+            return true
+        }
         val touchStartNs = perf.nowIfEnabled()
         val cfg = hitTestConfig()
         when (e.actionMasked) {
