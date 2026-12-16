@@ -32,7 +32,9 @@ class TypingDataSettingsScreenshotTest(
 ) {
     @get:Rule
     val paparazzi = Paparazzi(
-        deviceConfig = formFactor.deviceConfig(theme),
+        deviceConfig = formFactor.deviceConfig(theme).let {
+            it.copy(screenHeight = maxOf(it.screenHeight, 2800))
+        },
         theme = theme.themeRes,
         renderingMode = SessionParams.RenderingMode.SHRINK,
         showSystemUi = false,
