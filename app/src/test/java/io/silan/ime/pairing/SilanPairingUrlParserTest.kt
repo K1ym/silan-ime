@@ -1,5 +1,7 @@
 package io.silan.ime.pairing
 
+import com.google.zxing.BarcodeFormat
+import com.google.zxing.qrcode.QRCodeWriter
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -195,5 +197,25 @@ class SilanPairingUrlParserTest {
             SilanPairingParseResult.Failure(SilanPairingParseError.CleartextPublicHostNotAllowed),
             SilanPairingUrlParser.parseManual("http://public.example.com", "ABC"),
         )
+    }
+
+    @Test
+    fun zxingDecoderRoundTripsPairingUrlFromLumaBuffer() {
+        val pairingUrl = "https://my-mac.tail1234.ts.net/pair#token=ZXING_ROUNDTRIP_12"
+        val size = 240
+        val matrix = QRCodeWriter().encode(pairingUrl, BarcodeFormat.QR_CODE, size, size)
+        val luma = ByteArray(size * size) { idx ->
+            val x = idx % size
+            val y = idx / size
+            if (matrix.get(x, y)) 0x10.toByte() else 0xF0.toByte()
+        }
+        val decoded = SilanQrDecoder().decodeLuma(luma, size, size)
+        assertEquals(pairingUrl, decoded)
+
+        val parsed = SilanPairingUrlParser.parse(decoded!!)
+        assertTrue(parsed is SilanPairingParseResult.Success)
+        val target = (parsed as SilanPairingParseResult.Success).target
+        assertEquals("https://my-mac.tail1234.ts.net", target.serverBaseUrl)
+        assertEquals("ZXING_ROUNDTRIP_12", target.oneTimeToken)
     }
 }
