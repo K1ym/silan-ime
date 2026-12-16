@@ -249,4 +249,30 @@ object FeelDimens {
     const val ASK_INSTRUCTION_FIELD_HEIGHT_DP = 32f
     const val ASK_INSTRUCTION_FIELD_HEIGHT_COMPACT_DP = 28f
     const val ASK_INSTRUCTION_TEXT_SIZE_SP = 14f
+
+    // Voice candidate-bar mic, slide-up cancel, level meter & inline strips (dp / sp)
+    const val VOICE_MIC_TOUCH_DP = 34f
+    const val VOICE_MIC_ICON_SIZE_DP = 22f
+    const val VOICE_MIC_ACTIVE_CIRCLE_DP = 32f
+    const val VOICE_RIGHT_ACTION_GAP_DP = 2f
+    const val VOICE_CANCEL_SLIDE_UP_DP = 48f
+    const val VOICE_CANCEL_SLIDE_BACK_DP = 42f
+    const val VOICE_LEVEL_BAR_COUNT = 3
+    const val VOICE_LEVEL_BAR_WIDTH_DP = 2.5f
+    const val VOICE_LEVEL_BAR_GAP_DP = 2.5f
+    const val VOICE_LEVEL_BAR_MIN_HEIGHT_DP = 4f
+    const val VOICE_LEVEL_BAR_MAX_HEIGHT_DP = 14f
+    const val VOICE_LEVEL_VIEW_WIDTH_DP = 14f
+    const val VOICE_LEVEL_VIEW_HEIGHT_DP = 16f
+    const val VOICE_HALO_MAX_WIDTH_DP = 168f
+    const val VOICE_STATUS_TEXT_SIZE_SP = 13f
+    const val VOICE_HINT_TEXT_SIZE_SP = 12f
+    const val VOICE_INLINE_GAP_DP = 8f
+    const val VOICE_INLINE_CHIP_GAP_DP = 6f
+    const val VOICE_INLINE_CHIP_PAD_X_DP = 11f
+    const val VOICE_INLINE_DISMISS_GAP_DP = 4f
+    const val VOICE_PROGRESS_BAR_HEIGHT_DP = 3f
+    const val VOICE_PROGRESS_BAR_RADIUS_DP = 1.5f
+    const val VOICE_PROGRESS_BAR_TOP_GAP_DP = 3f
+    const val VOICE_PROGRESS_BAR_MIN_WIDTH_DP = 96f
 }

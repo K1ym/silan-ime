@@ -61,6 +61,7 @@ data class Palette(
     val accentBorder: Int,
     val errorInk: Int,
     val errorSoft: Int,
+    val errorBorder: Int,
     val warnInk: Int,
     val warnSoft: Int,
     val skeleton: Int,
@@ -127,6 +128,7 @@ data class KeyboardSkin(
                 accentBorder = 0x402F5FA8, // rgba(47, 95, 168, 0.25)
                 errorInk = 0xFFB9382C.toInt(),
                 errorSoft = 0x14B9382C, // rgba(185, 56, 44, 0.08)
+                errorBorder = 0x40B9382C, // rgba(185, 56, 44, 0.25)
                 warnInk = 0xFF9A6518.toInt(),
                 warnSoft = 0x16C88A2E, // rgba(200, 138, 46, 0.09)
                 skeleton = 0xFFE4E4E8.toInt(),
@@ -162,6 +164,7 @@ data class KeyboardSkin(
                 accentBorder = 0x4D7AA7EB, // rgba(122, 167, 235, 0.30)
                 errorInk = 0xFFE57368.toInt(),
                 errorSoft = 0x24E57368, // rgba(229, 115, 104, 0.14)
+                errorBorder = 0x4DE57368, // rgba(229, 115, 104, 0.30)
                 warnInk = 0xFFE0B262.toInt(),
                 warnSoft = 0x24E0B262, // rgba(224, 178, 98, 0.14)
                 skeleton = 0xFF313138.toInt(),
