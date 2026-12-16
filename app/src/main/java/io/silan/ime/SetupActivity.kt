@@ -1,6 +1,7 @@
 package io.silan.ime
 
 import android.app.Activity
+import android.app.AlertDialog
 import android.content.Intent
 import android.content.res.ColorStateList
 import android.content.res.Configuration
@@ -10,10 +11,13 @@ import android.graphics.drawable.StateListDrawable
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
+import android.text.InputType
+import android.text.TextUtils
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
 import android.view.WindowInsetsController
+import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.widget.Button
 import android.widget.EditText
@@ -23,19 +27,45 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.Switch
 import android.widget.TextView
+import io.silan.ime.ai.AiCallHandle
+import io.silan.ime.ai.AiEndpointConfig
+import io.silan.ime.ai.AiError
+import io.silan.ime.ai.AiMetricsLogger
+import io.silan.ime.ai.AiPrefs
+import io.silan.ime.ai.AiProviderPreset
+import io.silan.ime.ai.OpenAiCompatBackend
+import io.silan.ime.ai.SecretStore
 import io.silan.ime.rime.RimeEngine
 
-/** Launcher screen: enable the keyboard, switch to it, try it, adjust feel/engine settings, and warm up the dictionary. */
+/** Launcher screen: enable the keyboard, switch to it, try it, adjust feel/engine/AI settings, and warm up the dictionary. */
 class SetupActivity : Activity() {
     private var fuzzyRow: LinearLayout? = null
     private var fuzzySubtitle: TextView? = null
     private var fuzzySwitch: Switch? = null
     private var updatingFuzzySwitch = false
 
+    private var selectedPreset: AiProviderPreset = AiProviderPreset.DEFAULT
+    private var aiStatusBadge: TextView? = null
+    private var aiPresetValue: TextView? = null
+    private var aiApiKeySavedLabel: TextView? = null
+    private var aiApiKeyInput: EditText? = null
+    private var aiBaseUrlInput: EditText? = null
+    private var aiModelInput: EditText? = null
+    private var aiTestButton: Button? = null
+    private var aiClearKeyButton: Button? = null
+    private var aiTestStatus: TextView? = null
+    private var activeHealthCheck: AiCallHandle? = null
+    private var isDarkTheme: Boolean = false
+    private var currentPalette: Palette? = null
+    private var isDestroyedFlag: Boolean = false
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val palette = Palette.of(this)
         val isDark = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
+        currentPalette = palette
+        isDarkTheme = isDark
+        isDestroyedFlag = false
         val density = resources.displayMetrics.density
         fun dp(v: Float) = (v * density).toInt()
         fun dpf(v: Float) = v * density
@@ -243,6 +273,17 @@ class SetupActivity : Activity() {
                 ),
             )
             addView(fuzzyContainer)
+            addView(
+                View(context).apply { setBackgroundColor(palette.candDivider) },
+                LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    dp(1f).coerceAtLeast(1),
+                ).apply {
+                    topMargin = dp(14f)
+                    bottomMargin = dp(16f)
+                },
+            )
+            addView(buildAiSettingsSection(palette, isDark))
         }
 
         val capped = CappedWidthFrameLayout(this).apply {
@@ -274,6 +315,7 @@ class SetupActivity : Activity() {
         )
 
         syncFuzzyPinyinUi(loadFailed = false)
+        syncAiConfiguredUi()
         RimeEngine.start(this) {
             val ready = RimeEngine.ready
             status.text = if (ready) "词库已就绪" else "词库准备失败，请重新打开应用"
@@ -286,6 +328,507 @@ class SetupActivity : Activity() {
         if (RimeEngine.ready) {
             syncFuzzyPinyinUi(loadFailed = false)
         }
+        syncAiConfiguredUi()
+    }
+
+    override fun onPause() {
+        persistAiInputs(clearBlankKey = false)
+        super.onPause()
+    }
+
+    override fun onDestroy() {
+        isDestroyedFlag = true
+        activeHealthCheck?.cancel()
+        activeHealthCheck = null
+        super.onDestroy()
+    }
+
+    private fun buildAiSettingsSection(palette: Palette, isDark: Boolean): LinearLayout {
+        val density = resources.displayMetrics.density
+        fun dp(v: Float) = (v * density).toInt()
+        fun dpf(v: Float) = v * density
+
+        selectedPreset = AiPrefs.preset(this)
+
+        fun fieldLabel(text: String, trailing: View? = null): LinearLayout = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            addView(
+                TextView(context).apply {
+                    this.text = text
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+                    typeface = ImeTypefaces.regular
+                    setTextColor(palette.ink2)
+                },
+                LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f),
+            )
+            if (trailing != null) addView(trailing)
+        }
+
+        fun styledInput(
+            hint: String,
+            inputTypeFlags: Int,
+            initialText: String = "",
+            imeAction: Int = EditorInfo.IME_ACTION_NEXT,
+        ): EditText = EditText(this).apply {
+            this.hint = hint
+            setText(initialText)
+            isSingleLine = true
+            inputType = inputTypeFlags
+            imeOptions = imeAction
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f)
+            typeface = ImeTypefaces.regular
+            setTextColor(palette.ink)
+            setHintTextColor(palette.hintInk)
+            minHeight = dp(44f)
+            setPadding(dp(14f), dp(10f), dp(14f), dp(10f))
+            background = roundedRect(
+                fillColor = palette.key,
+                borderColor = palette.keyBorder,
+                borderWidthPx = dp(1f).coerceAtLeast(1),
+                radiusPx = dpf(FeelDimens.KEY_CORNER_RADIUS_DP),
+            )
+            onFocusChangeListener = View.OnFocusChangeListener { _, hasFocus ->
+                if (!hasFocus) persistAiInputs(clearBlankKey = false)
+            }
+            setOnEditorActionListener { _, actionId, _ ->
+                if (actionId == EditorInfo.IME_ACTION_DONE) {
+                    persistAiInputs(clearBlankKey = false)
+                }
+                false
+            }
+        }
+
+        val statusBadge = TextView(this).apply {
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+            typeface = ImeTypefaces.regular
+        }
+        aiStatusBadge = statusBadge
+
+        val sectionHeader = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            addView(
+                TextView(context).apply {
+                    text = "AI 助手"
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 15.5f)
+                    typeface = ImeTypefaces.medium
+                    setTextColor(palette.ink)
+                },
+                LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f),
+            )
+            addView(statusBadge)
+        }
+
+        val sectionDesc = TextView(this).apply {
+            text = "配置 API 密钥后开启改写、补全与叫 Silan；留空则键盘不显示任何 AI 功能"
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+            typeface = ImeTypefaces.regular
+            setTextColor(palette.hintInk)
+            setPadding(0, dp(3f), 0, dp(14f))
+        }
+
+        val presetValue = TextView(this).apply {
+            text = selectedPreset.displayName
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f)
+            typeface = ImeTypefaces.regular
+            setTextColor(palette.ink)
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+        }
+        aiPresetValue = presetValue
+
+        val presetPicker = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            minimumHeight = dp(44f)
+            setPadding(dp(14f), dp(10f), dp(14f), dp(10f))
+            background = pressableRoundedRect(
+                normalColor = palette.key,
+                pressedColor = palette.keyPressed,
+                borderColor = palette.keyBorder,
+                borderWidthPx = dp(1f).coerceAtLeast(1),
+                radiusPx = dpf(FeelDimens.KEY_CORNER_RADIUS_DP),
+            )
+            addView(presetValue, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+            addView(
+                TextView(context).apply {
+                    text = "▾"
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+                    typeface = ImeTypefaces.regular
+                    setTextColor(palette.ink2)
+                    setPadding(dp(8f), 0, 0, 0)
+                },
+            )
+            setOnClickListener { showPresetPickerDialog() }
+        }
+
+        val keySavedLabel = TextView(this).apply {
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            typeface = ImeTypefaces.regular
+            setTextColor(palette.accent)
+        }
+        aiApiKeySavedLabel = keySavedLabel
+
+        val apiKeyInput = styledInput(
+            hint = "",
+            inputTypeFlags = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD,
+            initialText = "",
+            imeAction = EditorInfo.IME_ACTION_DONE,
+        )
+        aiApiKeyInput = apiKeyInput
+
+        val baseUrlInput = styledInput(
+            hint = "https://dashscope.aliyuncs.com/compatible-mode/v1",
+            inputTypeFlags = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI,
+            initialText = AiPrefs.baseUrl(this),
+            imeAction = EditorInfo.IME_ACTION_NEXT,
+        )
+        aiBaseUrlInput = baseUrlInput
+
+        val modelInput = styledInput(
+            hint = selectedPreset.modelHint,
+            inputTypeFlags = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS,
+            initialText = AiPrefs.model(this),
+            imeAction = EditorInfo.IME_ACTION_DONE,
+        )
+        aiModelInput = modelInput
+
+        val testBtn = Button(this).apply {
+            text = "测试连接"
+            isAllCaps = false
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            typeface = ImeTypefaces.medium
+            setTextColor(palette.btnInk)
+            minHeight = dp(44f)
+            minimumHeight = dp(44f)
+            stateListAnimator = null
+            setPadding(dp(16f), dp(10f), dp(16f), dp(10f))
+            background = pressableRoundedRect(
+                normalColor = palette.btn,
+                pressedColor = blendAlpha(palette.btn, if (isDark) 0.85f else 0.88f),
+                borderColor = palette.btn,
+                borderWidthPx = dp(1f),
+                radiusPx = dpf(FeelDimens.KEY_CORNER_RADIUS_DP),
+            )
+            setOnClickListener { runAiConnectionTest() }
+        }
+        aiTestButton = testBtn
+
+        val clearBtn = Button(this).apply {
+            text = "清除密钥"
+            isAllCaps = false
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            typeface = ImeTypefaces.regular
+            setTextColor(palette.ink2)
+            minHeight = dp(44f)
+            minimumHeight = dp(44f)
+            stateListAnimator = null
+            setPadding(dp(14f), dp(10f), dp(14f), dp(10f))
+            background = pressableRoundedRect(
+                normalColor = palette.key,
+                pressedColor = palette.keyPressed,
+                borderColor = palette.keyBorder,
+                borderWidthPx = dp(1f).coerceAtLeast(1),
+                radiusPx = dpf(FeelDimens.KEY_CORNER_RADIUS_DP),
+            )
+            setOnClickListener { clearSavedApiKey() }
+        }
+        aiClearKeyButton = clearBtn
+
+        val actionsRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            addView(testBtn, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+            addView(
+                clearBtn,
+                LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                ).apply { marginStart = dp(10f) },
+            )
+        }
+
+        val testStatus = TextView(this).apply {
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            typeface = ImeTypefaces.regular
+            setTextColor(palette.ink2)
+            visibility = View.GONE
+            setPadding(0, dp(8f), 0, 0)
+        }
+        aiTestStatus = testStatus
+
+        val completionSwitch = Switch(this).apply {
+            isChecked = AiPrefs.isCompletionEnabled(context)
+            thumbTintList = ColorStateList(
+                arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
+                intArrayOf(
+                    if (isDark) palette.btn else palette.key,
+                    if (isDark) palette.fnInk else palette.key,
+                ),
+            )
+            trackTintList = ColorStateList(
+                arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
+                intArrayOf(
+                    palette.accent,
+                    if (isDark) palette.keyPressed else palette.fnPressed,
+                ),
+            )
+            setOnCheckedChangeListener { _, isChecked ->
+                AiPrefs.setCompletionEnabled(context, isChecked)
+            }
+        }
+        val completionRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(16f), 0, dp(4f))
+            val labels = LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                addView(
+                    TextView(context).apply {
+                        text = "整句补全"
+                        setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+                        typeface = ImeTypefaces.regular
+                        setTextColor(palette.ink)
+                    },
+                )
+                addView(
+                    TextView(context).apply {
+                        text = "停顿后在候选栏提供续写建议（配置密钥后默认开启）"
+                        setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+                        typeface = ImeTypefaces.regular
+                        setTextColor(palette.hintInk)
+                        setPadding(0, dp(2f), 0, 0)
+                    },
+                )
+            }
+            addView(labels, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginEnd = dp(12f)
+            })
+            addView(completionSwitch)
+        }
+
+        return LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(sectionHeader)
+            addView(sectionDesc)
+
+            addView(fieldLabel("服务商预设"), marginBottomLp(dp(5f)))
+            addView(presetPicker, marginBottomLp(dp(12f)))
+
+            addView(fieldLabel("API Key", trailing = keySavedLabel), marginBottomLp(dp(5f)))
+            addView(apiKeyInput, marginBottomLp(dp(12f)))
+
+            addView(fieldLabel("Base URL"), marginBottomLp(dp(5f)))
+            addView(baseUrlInput, marginBottomLp(dp(12f)))
+
+            addView(fieldLabel("模型名称"), marginBottomLp(dp(5f)))
+            addView(modelInput, marginBottomLp(dp(12f)))
+
+            addView(
+                actionsRow,
+                LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                ).apply { topMargin = dp(4f) },
+            )
+            addView(testStatus)
+            addView(completionRow)
+        }
+    }
+
+    private fun marginBottomLp(bottomMarginPx: Int): LinearLayout.LayoutParams =
+        LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT,
+        ).apply { bottomMargin = bottomMarginPx }
+
+    private fun showPresetPickerDialog() {
+        val presets = AiProviderPreset.entries
+        val labels = presets.map { it.displayName }.toTypedArray()
+        val currentIdx = presets.indexOf(selectedPreset).coerceAtLeast(0)
+        val themeRes = if (isDarkTheme) {
+            android.R.style.Theme_Material_Dialog_Alert
+        } else {
+            android.R.style.Theme_Material_Light_Dialog_Alert
+        }
+        AlertDialog.Builder(this, themeRes)
+            .setTitle("选择服务商预设")
+            .setSingleChoiceItems(labels, currentIdx) { dialog, which ->
+                val chosen = presets[which]
+                applyPresetSelection(chosen)
+                dialog.dismiss()
+            }
+            .show()
+    }
+
+    private fun applyPresetSelection(preset: AiProviderPreset) {
+        selectedPreset = preset
+        aiPresetValue?.text = preset.displayName
+        aiModelInput?.hint = preset.modelHint
+        if (preset != AiProviderPreset.CUSTOM) {
+            aiBaseUrlInput?.setText(preset.defaultBaseUrl)
+            aiModelInput?.setText(preset.defaultModel)
+        } else {
+            val currentUrl = aiBaseUrlInput?.text?.toString()?.trim().orEmpty()
+            val isKnownPresetUrl = AiProviderPreset.entries.any {
+                it != AiProviderPreset.CUSTOM && it.defaultBaseUrl == currentUrl
+            }
+            if (isKnownPresetUrl) {
+                aiBaseUrlInput?.setText("")
+                aiModelInput?.setText("")
+            }
+        }
+        persistAiInputs(clearBlankKey = false)
+        aiTestStatus?.visibility = View.GONE
+    }
+
+    private fun persistAiInputs(clearBlankKey: Boolean): Boolean {
+        val baseUrl = aiBaseUrlInput?.text?.toString()?.trim() ?: return true
+        val model = aiModelInput?.text?.toString()?.trim() ?: return true
+        AiPrefs.saveEndpoint(this, selectedPreset, baseUrl, model)
+
+        val typedKey = aiApiKeyInput?.text?.toString()?.trim().orEmpty()
+        var savedOk = true
+        if (typedKey.isNotEmpty()) {
+            savedOk = AiPrefs.saveApiKey(this, typedKey)
+            if (savedOk) {
+                aiApiKeyInput?.setText("")
+            }
+        } else if (clearBlankKey) {
+            AiPrefs.clearApiKey(this)
+        }
+        syncAiConfiguredUi()
+        return savedOk
+    }
+
+    private fun clearSavedApiKey() {
+        activeHealthCheck?.cancel()
+        activeHealthCheck = null
+        AiPrefs.clearApiKey(this)
+        aiApiKeyInput?.setText("")
+        setTestRunning(false)
+        syncAiConfiguredUi()
+        showTestStatus("已清除密钥，键盘不显示 AI 功能", StatusTone.NEUTRAL)
+    }
+
+    private fun runAiConnectionTest() {
+        val baseUrl = aiBaseUrlInput?.text?.toString()?.trim().orEmpty()
+        val model = aiModelInput?.text?.toString()?.trim().orEmpty()
+        val typedKey = aiApiKeyInput?.text?.toString()?.trim().orEmpty()
+
+        if (!AiPrefs.isValidEndpointUrl(baseUrl)) {
+            showTestStatus("接口地址格式不正确，请填写以 https:// 开头的地址", StatusTone.ERROR)
+            return
+        }
+        if (model.isEmpty()) {
+            showTestStatus("请先填写模型名称", StatusTone.ERROR)
+            return
+        }
+
+        val store = SecretStore.create(this)
+        val effectiveKey = if (typedKey.isNotEmpty()) {
+            if (!store.writeApiKey(typedKey)) {
+                showTestStatus("密钥加密存储失败，请重试", StatusTone.ERROR)
+                return
+            }
+            aiApiKeyInput?.setText("")
+            typedKey
+        } else {
+            val existing = store.readApiKey()
+            if (existing.isNullOrBlank()) {
+                syncAiConfiguredUi()
+                val msg = if (store.lastOperationRecoveredFromCorruption) {
+                    "本地密钥已失效并清除，请重新填写 API Key"
+                } else {
+                    "请先填写 API Key"
+                }
+                showTestStatus(msg, StatusTone.ERROR)
+                return
+            }
+            existing
+        }
+
+        AiPrefs.saveEndpoint(this, selectedPreset, baseUrl, model)
+        syncAiConfiguredUi()
+
+        activeHealthCheck?.cancel()
+        setTestRunning(true)
+        showTestStatus("正在测试连接…", StatusTone.NEUTRAL)
+
+        val config = AiEndpointConfig(
+            preset = selectedPreset,
+            baseUrl = baseUrl,
+            model = model,
+            apiKey = effectiveKey,
+            completionEnabled = AiPrefs.isCompletionEnabled(this),
+        )
+        val backend = OpenAiCompatBackend(
+            config = config,
+            metricsLogger = AiMetricsLogger.forContext(this),
+        )
+        activeHealthCheck = backend.healthCheck { result ->
+            runOnUiThread {
+                if (isDestroyedFlag || isFinishing) return@runOnUiThread
+                activeHealthCheck = null
+                setTestRunning(false)
+                result.fold(
+                    onSuccess = { health ->
+                        showTestStatus(
+                            "连接成功 · 首字延迟 ${health.ttftMs} ms（${health.model}）",
+                            StatusTone.SUCCESS,
+                        )
+                    },
+                    onFailure = { err ->
+                        val aiErr = err as? AiError
+                        if (aiErr is AiError.Cancelled) return@fold
+                        showTestStatus(
+                            aiErr?.userMessage ?: "连接失败，请检查配置与网络",
+                            StatusTone.ERROR,
+                        )
+                    },
+                )
+            }
+        }
+    }
+
+    private fun setTestRunning(running: Boolean) {
+        val btn = aiTestButton ?: return
+        btn.isEnabled = !running
+        btn.alpha = if (running) 0.6f else 1f
+        btn.text = if (running) "测试中…" else "测试连接"
+    }
+
+    private fun syncAiConfiguredUi() {
+        val palette = currentPalette ?: return
+        val hasKey = AiPrefs.hasApiKey(this)
+        val configured = AiPrefs.isConfigured(this)
+
+        aiStatusBadge?.apply {
+            text = if (configured) "已配置" else "未配置"
+            setTextColor(if (configured) palette.accent else palette.hintInk)
+        }
+        aiApiKeySavedLabel?.text = if (hasKey) "已加密保存" else ""
+        aiApiKeyInput?.hint = if (hasKey) "已保存（输入新密钥可覆盖）" else "粘贴 API Key（如 sk-...）"
+        aiClearKeyButton?.apply {
+            isEnabled = hasKey
+            alpha = if (hasKey) 1f else 0.45f
+        }
+    }
+
+    private enum class StatusTone { NEUTRAL, SUCCESS, ERROR }
+
+    private fun showTestStatus(message: String, tone: StatusTone) {
+        val palette = currentPalette ?: return
+        val tv = aiTestStatus ?: return
+        tv.visibility = View.VISIBLE
+        tv.text = message
+        val color = when (tone) {
+            StatusTone.NEUTRAL -> palette.ink2
+            StatusTone.SUCCESS -> palette.accent
+            StatusTone.ERROR -> if (isDarkTheme) COLOR_ERROR_DARK else COLOR_ERROR_LIGHT
+        }
+        tv.setTextColor(color)
     }
 
     private fun syncFuzzyPinyinUi(loadFailed: Boolean) {
@@ -451,5 +994,7 @@ class SetupActivity : Activity() {
     private companion object {
         const val MAX_CONTENT_WIDTH_DP = 520f
         const val FUZZY_PINYIN_DESC = "z/zh、c/ch、s/sh、n/l、前后鼻音"
+        const val COLOR_ERROR_LIGHT = 0xFFB42318.toInt()
+        const val COLOR_ERROR_DARK = 0xFFF97066.toInt()
     }
 }
