@@ -61,6 +61,29 @@ data class AiTimeoutPolicy(
             chunkReadMs = 5_000L,
             totalMs = 10_000L,
         )
+
+        // Paired Silan proxy timeout budgets (pairing-and-data.md §2.3): preserve direct-API feel
+        // with a small RTT buffer for Tailscale / Silan Connect tunnels on tight-budget tasks.
+        val SILAN_REWRITE = REWRITE
+        val SILAN_COMPLETE = AiTimeoutPolicy(
+            connectMs = 2_000L,
+            ttftMs = 1_500L,
+            chunkReadMs = 1_000L,
+            totalMs = 2_400L,
+        )
+        val SILAN_ASK_SILAN = ASK_SILAN
+        val SILAN_VOICE_POLISH = AiTimeoutPolicy(
+            connectMs = 2_500L,
+            ttftMs = 2_600L,
+            chunkReadMs = 2_000L,
+            totalMs = 5_000L,
+        )
+        val SILAN_HEALTH_CHECK = AiTimeoutPolicy(
+            connectMs = 2_500L,
+            ttftMs = 2_500L,
+            chunkReadMs = 2_500L,
+            totalMs = 4_000L,
+        )
     }
 }
 

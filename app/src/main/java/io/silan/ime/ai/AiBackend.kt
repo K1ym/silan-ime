@@ -104,6 +104,18 @@ sealed interface AiTaskRequest {
         override fun toString(): String =
             "VoicePolish(id=$clientRequestId, chars=${rawTranscript.length})"
     }
+
+    /** Returns a copy with all app-identifying context fields stripped for third-party fallback. */
+    fun strippedForThirdParty(): AiTaskRequest {
+        val stripped = context.strippedForThirdParty()
+        if (stripped === context) return this
+        return when (this) {
+            is Rewrite -> copy(context = stripped)
+            is Complete -> copy(context = stripped)
+            is AskSilan -> copy(context = stripped)
+            is VoicePolish -> copy(context = stripped)
+        }
+    }
 }
 
 data class AiEditorContext(
@@ -113,7 +125,16 @@ data class AiEditorContext(
     val localeHint: String = "zh-CN",
     /** Only for M5 paired Silan servers when opted in; M3 third-party APIs must never send this. */
     val localPackageHint: String? = null,
+    /** Human-readable app label (e.g. "微信"), sent only to paired Silan when opted in. */
+    val appName: String? = null,
 ) {
+    fun strippedForThirdParty(): AiEditorContext =
+        if (localPackageHint == null && appName == null) {
+            this
+        } else {
+            copy(localPackageHint = null, appName = null)
+        }
+
     override fun toString(): String =
         "AiEditorContext(scene=$scene, beforeChars=${textBeforeCursor.length}, afterChars=${textAfterCursor.length}, locale=$localeHint)"
 }

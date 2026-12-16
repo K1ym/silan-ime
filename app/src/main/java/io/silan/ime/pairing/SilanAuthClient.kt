@@ -382,17 +382,7 @@ class SilanAuthClient internal constructor(
         return SilanAuthResult.Success(parsed.accessToken)
     }
 
-    /**
-     * Executes a DPoP-authenticated HTTP request against the paired Silan environment.
-     * Transparently renews near-expiry tokens and retries once on HTTP 401 before revoking.
-     */
-    fun executeAuthenticated(
-        method: String,
-        path: String,
-        body: RequestBody? = null,
-        extraHeaders: Map<String, String> = emptyMap(),
-        clientOverride: OkHttpClient? = null,
-    ): SilanAuthResult<SilanHttpResponse> {
+    internal fun resolveEndpointUrl(path: String): SilanAuthResult<String> {
         val record = prefs.load()
         if (record.status == SilanPairingStatus.REVOKED) {
             return SilanAuthResult.Failure(SilanAuthError.Revoked())
@@ -404,9 +394,78 @@ class SilanAuthClient internal constructor(
         if (!SilanNetworkPolicy.isCleartextAllowedUrl(baseUrl)) {
             return SilanAuthResult.Failure(SilanAuthError.CleartextBlocked)
         }
-
         val normalizedPath = if (path.startsWith('/')) path else "/$path"
-        val fullUrl = "$baseUrl$normalizedPath"
+        return SilanAuthResult.Success("$baseUrl$normalizedPath")
+    }
+
+    internal fun buildDpopRequest(
+        method: String,
+        fullUrl: String,
+        accessToken: String,
+        body: RequestBody?,
+        extraHeaders: Map<String, String> = emptyMap(),
+        defaultAccept: String = "application/json",
+    ): SilanAuthResult<Request> {
+        val proof = try {
+            dpopSigner.createProof(method = method, url = fullUrl, accessToken = accessToken)
+        } catch (_: Exception) {
+            return SilanAuthResult.Failure(SilanAuthError.KeystoreFailed)
+        }
+        val reqBuilder = Request.Builder()
+            .url(fullUrl)
+            .header("Authorization", "DPoP $accessToken")
+            .header("DPoP", proof)
+            .header("Accept", defaultAccept)
+        for ((k, v) in extraHeaders) {
+            reqBuilder.header(k, v)
+        }
+        val effectiveBody = if (body == null && method.equals("POST", ignoreCase = true)) {
+            ByteArray(0).toRequestBody(null)
+        } else {
+            body
+        }
+        reqBuilder.method(method.uppercase(), effectiveBody)
+        return SilanAuthResult.Success(reqBuilder.build())
+    }
+
+    internal fun revokeAfterUnauthorized(responseBody: String): SilanAuthError.Revoked {
+        val dpopReason = parseErrorField(responseBody, "dpopFailureReason")
+        clearTokenAndMarkRevoked()
+        return SilanAuthError.Revoked(dpopReason)
+    }
+
+    internal fun isIncludeAppNameInSync(): Boolean = prefs.isIncludeAppNameInSync()
+
+    internal fun parseHealthResponse(jsonBody: String, latencyMs: Long): SilanImeHealth? =
+        endpoints.parseHealthResponse(jsonBody, latencyMs)
+
+    internal fun healthPath(): String = endpoints.healthPath
+
+    internal fun recordHealthSuccess(health: SilanImeHealth) {
+        prefs.updateHealthInfo(
+            environmentId = health.environmentId,
+            environmentName = health.environmentName,
+            grantedScopes = health.grantedScopes,
+            lastHealthyAtMs = clockMs(),
+            lastLatencyMs = health.latencyMs,
+        )
+    }
+
+    /**
+     * Executes a DPoP-authenticated HTTP request against the paired Silan environment.
+     * Transparently renews near-expiry tokens and retries once on HTTP 401 before revoking.
+     */
+    fun executeAuthenticated(
+        method: String,
+        path: String,
+        body: RequestBody? = null,
+        extraHeaders: Map<String, String> = emptyMap(),
+        clientOverride: OkHttpClient? = null,
+    ): SilanAuthResult<SilanHttpResponse> {
+        val fullUrl = when (val resolved = resolveEndpointUrl(path)) {
+            is SilanAuthResult.Failure -> return resolved
+            is SilanAuthResult.Success -> resolved.value
+        }
         val client = clientOverride ?: httpClient
 
         val initialToken = when (val tokenRes = getValidAccessToken()) {
@@ -435,9 +494,7 @@ class SilanAuthClient internal constructor(
             is SilanAuthResult.Success -> retryAttempt.value
         }
         if (retryResp.code == 401) {
-            val dpopReason = parseErrorField(retryResp.body, "dpopFailureReason")
-            clearTokenAndMarkRevoked()
-            return SilanAuthResult.Failure(SilanAuthError.Revoked(dpopReason))
+            return SilanAuthResult.Failure(revokeAfterUnauthorized(retryResp.body))
         }
         return SilanAuthResult.Success(retryResp)
     }
@@ -518,26 +575,11 @@ class SilanAuthClient internal constructor(
         body: RequestBody?,
         extraHeaders: Map<String, String>,
     ): SilanAuthResult<SilanHttpResponse> {
-        val proof = try {
-            dpopSigner.createProof(method = method, url = fullUrl, accessToken = accessToken)
-        } catch (_: Exception) {
-            return SilanAuthResult.Failure(SilanAuthError.KeystoreFailed)
+        val request = when (val built = buildDpopRequest(method, fullUrl, accessToken, body, extraHeaders)) {
+            is SilanAuthResult.Failure -> return built
+            is SilanAuthResult.Success -> built.value
         }
-        val reqBuilder = Request.Builder()
-            .url(fullUrl)
-            .header("Authorization", "DPoP $accessToken")
-            .header("DPoP", proof)
-            .header("Accept", "application/json")
-        for ((k, v) in extraHeaders) {
-            reqBuilder.header(k, v)
-        }
-        val effectiveBody = if (body == null && method.equals("POST", ignoreCase = true)) {
-            ByteArray(0).toRequestBody(null)
-        } else {
-            body
-        }
-        reqBuilder.method(method.uppercase(), effectiveBody)
-        return executeRaw(client, reqBuilder.build())
+        return executeRaw(client, request)
     }
 
     private fun executeRaw(
