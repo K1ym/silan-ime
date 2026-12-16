@@ -16,6 +16,7 @@ import io.silan.ime.ai.AskSilanPanel
 import io.silan.ime.ai.AskSilanPanelState
 import io.silan.ime.ai.AskVoiceGuidance
 import io.silan.ime.ai.AskVoiceGuidanceAction
+import io.silan.ime.voice.VoiceListeningMode
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -24,6 +25,7 @@ import org.junit.runners.Parameterized
 enum class AskSilanSnapshotCase(val id: String) {
     MENU("menu"),
     HEARING("hearing"),
+    HEARING_LATCHED("hearing_latched"),
     HEARING_CANCEL("hearing_cancel"),
     MENU_VOICE_GUIDANCE("menu_voice_guidance"),
     INSTRUCTION_TYPING("instruction_typing"),
@@ -63,6 +65,7 @@ class AskSilanScreenshotTest(
             val coreCases = listOf(
                 AskSilanSnapshotCase.MENU,
                 AskSilanSnapshotCase.HEARING,
+                AskSilanSnapshotCase.HEARING_LATCHED,
                 AskSilanSnapshotCase.INSTRUCTION_TYPING,
                 AskSilanSnapshotCase.DRAFT_READY,
                 AskSilanSnapshotCase.DRAFT_WITH_CITATIONS,
@@ -168,6 +171,28 @@ private fun buildAskSilanRig(
                     voiceMicVisible = true,
                     hearingText = "帮我回他周四可以，四点半以后",
                     hearingRmsLevel = 0.65f,
+                ),
+            )
+        }
+        AskSilanSnapshotCase.HEARING_LATCHED -> {
+            bar.visibility = View.GONE
+            keyboard.visibility = View.GONE
+            panel.visibility = View.VISIBLE
+            panel.render(
+                AskSilanPanelState.Visible(
+                    stage = AskSilanPanelState.Visible.Stage.HEARING,
+                    scene = AppScene.CHAT,
+                    fieldMode = AskFieldMode.EMPTY,
+                    contextPreview = "当前：聊天 · 空白输入框",
+                    clipboardAvailable = true,
+                    quotedClipboard = "周四下午有空吗？想跟你过一下新版方案，大概一个小时",
+                    quotedClipboardExcerpt = "周四下午有空吗？想跟你过一下新版…",
+                    quickCommands = AskSilanController.buildQuickCommands(AskFieldMode.EMPTY, hasClipboard = true),
+                    backfillMode = AskBackfillMode.INSERT,
+                    voiceMicVisible = true,
+                    hearingText = "帮我回他周四可以，四点半以后",
+                    hearingRmsLevel = 0.62f,
+                    hearingMode = VoiceListeningMode.LATCHED,
                 ),
             )
         }

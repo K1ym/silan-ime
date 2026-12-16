@@ -2,6 +2,7 @@ package io.silan.ime
 
 import app.cash.paparazzi.Paparazzi
 import com.android.ide.common.rendering.api.SessionParams
+import io.silan.ime.voice.VoiceListeningMode
 import io.silan.ime.voice.VoiceModelManifest
 import io.silan.ime.voice.VoicePermissionStatus
 import io.silan.ime.voice.VoicePhase
@@ -17,6 +18,7 @@ enum class VoiceSnapshotCase(val id: String) {
     IDLE_MIC_SWITCHER("idle_mic_switcher"),
     LISTENING_PROMPT("listening_prompt"),
     LISTENING_PARTIAL("listening_partial"),
+    LISTENING_LATCHED("listening_latched"),
     CANCEL_PENDING("cancel_pending"),
     FLUSHING("flushing"),
     POLISHING("polishing"),
@@ -98,6 +100,22 @@ class VoiceScreenshotTest(
                             partialText = "周四下午可以啊，三点之前我有个会",
                             rmsLevel = 0.68f,
                             willPolish = true,
+                        ),
+                    ),
+                )
+            }
+            VoiceSnapshotCase.LISTENING_LATCHED -> {
+                rig.bar.setImeSwitcher(visible = true)
+                rig.bar.setVoiceUiState(
+                    VoiceUiState(
+                        micVisible = true,
+                        willPolish = true,
+                        phase = VoicePhase.Listening(
+                            target = VoiceTarget.EDITOR,
+                            partialText = "周四下午可以啊，三点之前我有个会",
+                            rmsLevel = 0.62f,
+                            willPolish = true,
+                            mode = VoiceListeningMode.LATCHED,
                         ),
                     ),
                 )
@@ -278,6 +296,7 @@ class VoiceScreenshotTest(
             val phoneDarkCases = listOf(
                 VoiceSnapshotCase.IDLE_MIC_SWITCHER,
                 VoiceSnapshotCase.LISTENING_PARTIAL,
+                VoiceSnapshotCase.LISTENING_LATCHED,
                 VoiceSnapshotCase.CANCEL_PENDING,
                 VoiceSnapshotCase.POLISHING,
                 VoiceSnapshotCase.TIDIED_POLISHED,
@@ -294,6 +313,7 @@ class VoiceScreenshotTest(
             val tabletSplitCases = listOf(
                 VoiceSnapshotCase.IDLE_MIC_SWITCHER,
                 VoiceSnapshotCase.LISTENING_PARTIAL,
+                VoiceSnapshotCase.LISTENING_LATCHED,
                 VoiceSnapshotCase.CANCEL_PENDING,
                 VoiceSnapshotCase.POLISHING,
                 VoiceSnapshotCase.TIDIED_POLISHED,
