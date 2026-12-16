@@ -130,6 +130,11 @@ class SilanImeService : InputMethodService() {
             scheduler = mainScheduler,
             metricsLogger = aiMetrics,
             onOpenSettings = ::openSettings,
+            onCancelVoice = {
+                if (::voiceController.isInitialized) {
+                    voiceController.cancelActiveVoice()
+                }
+            },
             onStateChanged = ::applyAskSilanUiState,
         )
         rewriteController = RewriteController(
@@ -177,6 +182,9 @@ class SilanImeService : InputMethodService() {
             onStartModelDownload = { voiceDownloader.startDownload() },
             onCancelModelDownload = { voiceDownloader.cancel() },
             onVoiceStarting = ::onVoiceStarting,
+            onAskPanelTranscriptReady = { rawInstruction ->
+                askSilanController.submitVoiceInstruction(rawInstruction)
+            },
             voiceMetricsLogger = voiceMetrics,
             aiMetricsLogger = aiMetrics,
             onStateChanged = ::applyVoiceUiState,
@@ -328,6 +336,14 @@ class SilanImeService : InputMethodService() {
             onShorter = { askSilanController.makeShorter() },
             onRetry = { askSilanController.retry() },
             onSwitchDraft = { delta -> askSilanController.switchDraft(delta) },
+            onVoiceMicPressDown = { voiceController.onMicPressDown(VoiceTarget.ASK_PANEL) },
+            onVoiceMicDrag = { dyDp -> voiceController.onMicDrag(dyDp) },
+            onVoiceMicRelease = { voiceController.onMicRelease() },
+            onVoiceMicCancel = { voiceController.cancelActiveVoice() },
+            onVoiceRequestPermission = { voiceController.onRequestPermissionClicked() },
+            onVoiceConfirmModelDownload = { voiceController.onConfirmModelDownload() },
+            onVoiceCancelModelDownload = { voiceController.onCancelModelDownload() },
+            onVoiceDismissPrompt = { voiceController.onDismissPrompt() },
         ).apply {
             layoutSpec = spec
             visibility = View.GONE
@@ -565,6 +581,7 @@ class SilanImeService : InputMethodService() {
             aiConfigured = aiConfigured,
             autoPolishEnabled = VoicePrefs.isAutoPolishEnabled(this),
         )
+        askSilanController.onVoiceUiStateChanged(voiceController.state)
         syncVoiceViews(voiceController.state)
         refresh()
         if (aiConfigured &&
@@ -705,7 +722,17 @@ class SilanImeService : InputMethodService() {
         }
 
         val panelState = state.panel
-        if (state.bar != AskSilanBarState.Hidden || panelState is AskSilanPanelState.Visible) {
+        if (panelState is AskSilanPanelState.Visible) {
+            val phase = voiceController.state.phase
+            if (phase is VoicePhase.Polishing ||
+                phase is VoicePhase.TidiedToggle ||
+                phase is VoicePhase.RawCommittedUndo
+            ) {
+                voiceController.onUserTypingAction()
+            }
+            completionController.onSuppressed()
+            rewriteController.onUserTypingAction()
+        } else if (state.bar != AskSilanBarState.Hidden) {
             if (!voiceController.state.blocksKeyboardTouch) {
                 voiceController.onUserTypingAction()
             }
@@ -758,7 +785,7 @@ class SilanImeService : InputMethodService() {
         if (gridExpanded) {
             collapseCandidateGrid(rewindPage = false, refreshAfter = false)
         }
-        if (composing) {
+        if (composing && !askSilanController.isPanelVisible) {
             commitRaw()
         }
         completionController.onSuppressed()
@@ -769,12 +796,15 @@ class SilanImeService : InputMethodService() {
         if (!askSilanController.isPanelVisible && !askSilanController.isInstructionTyping) {
             askSilanController.onHostTypingAction()
         }
-        refresh()
+        if (!askSilanController.isPanelVisible) {
+            refresh()
+        }
     }
 
     private fun applyVoiceUiState(state: VoiceUiState) {
         val prevPhase = lastVoicePhase
         lastVoicePhase = state.phase
+        val hapticAnchor: View? = (if (askSilanController.isPanelVisible) askSilanPanel else bar) ?: bar
         when {
             prevPhase !is VoicePhase.Listening && state.phase is VoicePhase.Listening -> {
                 val haptic = if (prevPhase is VoicePhase.CancelPending) {
@@ -782,12 +812,13 @@ class SilanImeService : InputMethodService() {
                 } else {
                     KeyFeedbackKind.SPACE
                 }
-                bar?.let { feedback.play(it, haptic) }
+                hapticAnchor?.let { feedback.play(it, haptic) }
             }
             prevPhase is VoicePhase.Listening && state.phase is VoicePhase.CancelPending -> {
-                bar?.let { feedback.play(it, KeyFeedbackKind.DELETE) }
+                hapticAnchor?.let { feedback.play(it, KeyFeedbackKind.DELETE) }
             }
         }
+        askSilanController.onVoiceUiStateChanged(state)
         if (state.isActive && state.phase !is VoicePhase.ModelDownloading) {
             completionController.onSuppressed()
             if (state.blocksKeyboardTouch ||
