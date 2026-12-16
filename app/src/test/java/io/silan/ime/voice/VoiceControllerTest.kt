@@ -496,6 +496,23 @@ class VoiceControllerTest {
             assertEquals(VoicePhase.Idle, env.controller.state.phase)
             assertTrue(env.voiceLogs.single().contains("target=ask_panel"))
         }
+
+        // 3. Cancelling ASK_PANEL while flushing never clears or mutates host editor composing text.
+        run {
+            val pendingFlushes = mutableListOf<Runnable>()
+            val env = TestEnv(flushExecutor = Executor { pendingFlushes.add(it) })
+            env.editor.composingText = "host-preedit"
+            env.controller.onEditorChanged(CHAT_SIGNAL, aiConfigured = true, autoPolishEnabled = true)
+            assertTrue(env.controller.onMicPressDown(VoiceTarget.ASK_PANEL))
+            env.asr.lastSession!!.emitPartial("帮我写回复")
+            env.controller.onMicRelease()
+            assertTrue(env.controller.state.phase is VoicePhase.Flushing)
+            env.controller.cancelActiveVoice()
+            assertEquals(VoicePhase.Idle, env.controller.state.phase)
+            assertEquals("host-preedit", env.editor.composingText)
+            assertTrue(env.editor.composingCalls.isEmpty())
+            assertTrue(env.askPanelTranscripts.isEmpty())
+        }
     }
 
     // ---- Test Harness ----

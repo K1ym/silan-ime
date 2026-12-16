@@ -1,6 +1,11 @@
 package io.silan.ime.ai
 
 import android.text.InputType
+import io.silan.ime.voice.VoiceModelManifest
+import io.silan.ime.voice.VoicePermissionStatus
+import io.silan.ime.voice.VoicePhase
+import io.silan.ime.voice.VoiceTarget
+import io.silan.ime.voice.VoiceUiState
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -471,6 +476,403 @@ class AskSilanControllerTest {
         assertEquals(AskSilanPanelState.Visible.Stage.READY, recovered.stage)
         assertEquals("非常感谢你的帮忙！", recovered.currentDraft)
         assertEquals(callsBeforeRecover, backend.calls.size)
+    }
+
+    @Test
+    fun voiceInstructionStreamsInHearingAndGeneratesDirectlySkippingPolish() {
+        val editor = FakeEditorBridge(text = "宿主原文", selStart = 4, selEnd = 4)
+        val clipboard = FakeClipboardBridge(
+            hasRecent = true,
+            readResult = AskClipboardReadResult.Text("周四下午有空吗？想跟你过一下新版方案"),
+        )
+        val scheduler = FakeScheduler()
+        val backend = FakeAiBackend()
+        val controller = AskSilanController(
+            backendProvider = { backend },
+            editorBridge = editor,
+            clipboardBridge = clipboard,
+            scheduler = scheduler,
+        )
+
+        controller.onEditorChanged(
+            EditorSignal(inputType = InputType.TYPE_CLASS_TEXT, packageName = "com.tencent.mm"),
+            configured = true,
+        )
+        controller.onMarkTapped()
+        assertTrue(controller.toggleClipboardQuote())
+        val mutationsBefore = editor.insertCallCount + editor.replaceCallCount
+
+        // Holding pmic enters HEARING stage with live streaming instruction preview.
+        controller.onVoiceUiStateChanged(
+            VoiceUiState(
+                micVisible = true,
+                willPolish = false,
+                phase = VoicePhase.Listening(
+                    target = VoiceTarget.ASK_PANEL,
+                    partialText = "帮我回他周四可以",
+                    rmsLevel = 0.62f,
+                    willPolish = false,
+                ),
+            ),
+        )
+        assertTrue(controller.isHearing)
+        val hearing = controller.state.panel as AskSilanPanelState.Visible
+        assertEquals(AskSilanPanelState.Visible.Stage.HEARING, hearing.stage)
+        assertEquals("帮我回他周四可以", hearing.hearingText)
+        assertEquals(0.62f, hearing.hearingRmsLevel, 0.001f)
+        assertFalse(hearing.hearingCancelPending)
+        assertFalse(hearing.hearingFlushing)
+        // Zero content logging: toString must never include the spoken transcript.
+        assertFalse(hearing.toString().contains("帮我回他周四可以"))
+
+        // Tapping menu actions while actively hearing is ignored.
+        assertFalse(controller.toggleClipboardQuote())
+        controller.enterInstructionTyping()
+        assertTrue(controller.isHearing)
+        controller.selectQuickCommand("帮我礼貌回复")
+        assertEquals(0, backend.calls.size)
+
+        // Release enters flushing inside HEARING without mutating host editor.
+        controller.onVoiceUiStateChanged(
+            VoiceUiState(
+                micVisible = true,
+                willPolish = false,
+                phase = VoicePhase.Flushing(
+                    target = VoiceTarget.ASK_PANEL,
+                    partialText = "嗯，帮我回他周四可以，四点半以后行",
+                ),
+            ),
+        )
+        val flushing = controller.state.panel as AskSilanPanelState.Visible
+        assertEquals(AskSilanPanelState.Visible.Stage.HEARING, flushing.stage)
+        assertTrue(flushing.hearingFlushing)
+
+        // VoiceController emits Idle then delivers raw transcript directly to AskSilanController.
+        controller.onVoiceUiStateChanged(VoiceUiState(micVisible = true, willPolish = false, phase = VoicePhase.Idle))
+        assertTrue(controller.submitVoiceInstruction("嗯，帮我回他周四可以，四点半以后行"))
+
+        val loading = controller.state.panel as AskSilanPanelState.Visible
+        assertEquals(AskSilanPanelState.Visible.Stage.LOADING, loading.stage)
+        assertEquals("嗯，帮我回他周四可以，四点半以后行", loading.activeInstruction)
+        assertEquals(1, backend.calls.size)
+        val req = backend.calls.single().request
+        assertTrue("Voice instruction must skip VoicePolish and dispatch AskSilan directly", req is AiTaskRequest.AskSilan)
+        val askReq = req as AiTaskRequest.AskSilan
+        assertEquals("嗯，帮我回他周四可以，四点半以后行", askReq.instruction)
+        assertEquals("周四下午有空吗？想跟你过一下新版方案", askReq.quotedClipboard)
+        assertEquals("宿主原文", editor.text)
+        assertEquals(mutationsBefore, editor.insertCallCount + editor.replaceCallCount)
+
+        // Direct submitVoiceInstruction from HEARING stage also works cleanly.
+        controller.returnToMenu()
+        controller.onVoiceUiStateChanged(
+            VoiceUiState(
+                micVisible = true,
+                phase = VoicePhase.Listening(target = VoiceTarget.ASK_PANEL, partialText = "帮我写请假说明"),
+            ),
+        )
+        assertTrue(controller.submitVoiceInstruction("  帮我写请假说明  "))
+        assertEquals(2, backend.calls.size)
+        assertEquals("帮我写请假说明", (backend.calls.last().request as AiTaskRequest.AskSilan).instruction)
+    }
+
+    @Test
+    fun voiceSlideUpCancelAndResumeReturnsToMenuWithoutGenerating() {
+        val editor = FakeEditorBridge(text = "宿主原文", selStart = 4, selEnd = 4)
+        val clipboard = FakeClipboardBridge(hasRecent = false)
+        val scheduler = FakeScheduler()
+        val backend = FakeAiBackend()
+        val controller = AskSilanController(
+            backendProvider = { backend },
+            editorBridge = editor,
+            clipboardBridge = clipboard,
+            scheduler = scheduler,
+        )
+
+        controller.onEditorChanged(EditorSignal(inputType = InputType.TYPE_CLASS_TEXT), configured = true)
+        controller.onMarkTapped()
+
+        controller.onVoiceUiStateChanged(
+            VoiceUiState(
+                micVisible = true,
+                phase = VoicePhase.Listening(target = VoiceTarget.ASK_PANEL, partialText = "帮我推迟会议", rmsLevel = 0.5f),
+            ),
+        )
+        assertTrue(controller.isHearing)
+
+        // Slide up >= 48dp -> CancelPending inside HEARING.
+        controller.onVoiceUiStateChanged(
+            VoiceUiState(
+                micVisible = true,
+                phase = VoicePhase.CancelPending(target = VoiceTarget.ASK_PANEL, partialText = "帮我推迟会议"),
+            ),
+        )
+        val cancelPending = controller.state.panel as AskSilanPanelState.Visible
+        assertEquals(AskSilanPanelState.Visible.Stage.HEARING, cancelPending.stage)
+        assertTrue(cancelPending.hearingCancelPending)
+        assertEquals("帮我推迟会议", cancelPending.hearingText)
+
+        // Drag back down -> resumes HEARING without losing partial text.
+        controller.onVoiceUiStateChanged(
+            VoiceUiState(
+                micVisible = true,
+                phase = VoicePhase.Listening(target = VoiceTarget.ASK_PANEL, partialText = "帮我推迟会议到下周", rmsLevel = 0.4f),
+            ),
+        )
+        val resumed = controller.state.panel as AskSilanPanelState.Visible
+        assertEquals(AskSilanPanelState.Visible.Stage.HEARING, resumed.stage)
+        assertFalse(resumed.hearingCancelPending)
+        assertEquals("帮我推迟会议到下周", resumed.hearingText)
+
+        // Slide up again and release -> VoiceController emits Notice("已取消") then Idle.
+        controller.onVoiceUiStateChanged(
+            VoiceUiState(
+                micVisible = true,
+                phase = VoicePhase.CancelPending(target = VoiceTarget.ASK_PANEL, partialText = "帮我推迟会议到下周"),
+            ),
+        )
+        controller.onVoiceUiStateChanged(
+            VoiceUiState(
+                micVisible = true,
+                phase = VoicePhase.Notice("已取消"),
+            ),
+        )
+        val afterCancel = controller.state.panel as AskSilanPanelState.Visible
+        assertEquals(AskSilanPanelState.Visible.Stage.ASK_MENU, afterCancel.stage)
+        assertEquals("", afterCancel.hearingText)
+        assertFalse(afterCancel.hearingCancelPending)
+        assertEquals("已取消", afterCancel.voiceGuidance?.message)
+        assertEquals(0, backend.calls.size)
+        assertEquals("宿主原文", editor.text)
+
+        controller.onVoiceUiStateChanged(VoiceUiState(micVisible = true, phase = VoicePhase.Idle))
+        assertNull((controller.state.panel as AskSilanPanelState.Visible).voiceGuidance)
+    }
+
+    @Test
+    fun emptyVoiceTranscriptNeverTriggersGeneration() {
+        val editor = FakeEditorBridge()
+        val clipboard = FakeClipboardBridge(hasRecent = false)
+        val scheduler = FakeScheduler()
+        val backend = FakeAiBackend()
+        val controller = AskSilanController(
+            backendProvider = { backend },
+            editorBridge = editor,
+            clipboardBridge = clipboard,
+            scheduler = scheduler,
+        )
+
+        controller.onEditorChanged(EditorSignal(inputType = InputType.TYPE_CLASS_TEXT), configured = true)
+        controller.onMarkTapped()
+
+        // 1. Empty ASR flush produces Notice("没听清") and returns cleanly to ASK_MENU.
+        controller.onVoiceUiStateChanged(
+            VoiceUiState(micVisible = true, phase = VoicePhase.Listening(target = VoiceTarget.ASK_PANEL)),
+        )
+        controller.onVoiceUiStateChanged(
+            VoiceUiState(micVisible = true, phase = VoicePhase.Flushing(target = VoiceTarget.ASK_PANEL)),
+        )
+        controller.onVoiceUiStateChanged(
+            VoiceUiState(micVisible = true, phase = VoicePhase.Notice("没听清")),
+        )
+        val menuAfterEmpty = controller.state.panel as AskSilanPanelState.Visible
+        assertEquals(AskSilanPanelState.Visible.Stage.ASK_MENU, menuAfterEmpty.stage)
+        assertEquals("没听清", menuAfterEmpty.voiceGuidance?.message)
+        assertEquals(0, backend.calls.size)
+
+        // 2. Direct blank calls to submitVoiceInstruction never dispatch AI and exit HEARING.
+        controller.onVoiceUiStateChanged(
+            VoiceUiState(micVisible = true, phase = VoicePhase.Listening(target = VoiceTarget.ASK_PANEL)),
+        )
+        assertTrue(controller.isHearing)
+        assertFalse(controller.submitVoiceInstruction(""))
+        assertEquals(AskSilanPanelState.Visible.Stage.ASK_MENU, (controller.state.panel as AskSilanPanelState.Visible).stage)
+        assertFalse(controller.submitVoiceInstruction("   \n\t "))
+        assertEquals(0, backend.calls.size)
+    }
+
+    @Test
+    fun permissionAndModelGuidanceHandControlBackToPanelCleanly() {
+        val editor = FakeEditorBridge()
+        val clipboard = FakeClipboardBridge(hasRecent = false)
+        val scheduler = FakeScheduler()
+        val backend = FakeAiBackend()
+        var cancelVoiceCount = 0
+        val controller = AskSilanController(
+            backendProvider = { backend },
+            editorBridge = editor,
+            clipboardBridge = clipboard,
+            scheduler = scheduler,
+            onCancelVoice = { cancelVoiceCount++ },
+        )
+
+        controller.onEditorChanged(EditorSignal(inputType = InputType.TYPE_CLASS_TEXT), configured = true)
+        controller.onMarkTapped()
+
+        // Permission required (first time) -> inline "[去授权]" prompt in ASK_MENU.
+        controller.onVoiceUiStateChanged(
+            VoiceUiState(
+                micVisible = true,
+                phase = VoicePhase.PermissionRequired(
+                    status = VoicePermissionStatus.NOT_REQUESTED,
+                    target = VoiceTarget.ASK_PANEL,
+                ),
+            ),
+        )
+        val permPrompt = (controller.state.panel as AskSilanPanelState.Visible).voiceGuidance!!
+        assertEquals("去授权", permPrompt.actionLabel)
+        assertEquals(AskVoiceGuidanceAction.REQUEST_PERMISSION, permPrompt.action)
+        assertTrue(permPrompt.showDismiss)
+
+        // Permanently denied -> "[去系统设置]" prompt.
+        controller.onVoiceUiStateChanged(
+            VoiceUiState(
+                micVisible = true,
+                phase = VoicePhase.PermissionRequired(
+                    status = VoicePermissionStatus.PERMANENTLY_DENIED,
+                    target = VoiceTarget.ASK_PANEL,
+                ),
+            ),
+        )
+        assertEquals("去系统设置", (controller.state.panel as AskSilanPanelState.Visible).voiceGuidance?.actionLabel)
+
+        // Granted -> model missing on Wi-Fi -> "[去下载]" prompt.
+        val modelBytes = VoiceModelManifest.DEFAULT.totalBytes
+        controller.onVoiceUiStateChanged(
+            VoiceUiState(
+                micVisible = true,
+                phase = VoicePhase.ModelDownloadConfirm(
+                    target = VoiceTarget.ASK_PANEL,
+                    modelBytes = modelBytes,
+                    isMeteredNetwork = false,
+                ),
+            ),
+        )
+        val wifiPrompt = (controller.state.panel as AskSilanPanelState.Visible).voiceGuidance!!
+        assertEquals("去下载", wifiPrompt.actionLabel)
+        assertEquals(AskVoiceGuidanceAction.CONFIRM_DOWNLOAD, wifiPrompt.action)
+
+        // Metered network -> "[仍要下载]".
+        controller.onVoiceUiStateChanged(
+            VoiceUiState(
+                micVisible = true,
+                phase = VoicePhase.ModelDownloadConfirm(
+                    target = VoiceTarget.ASK_PANEL,
+                    modelBytes = modelBytes,
+                    isMeteredNetwork = true,
+                ),
+            ),
+        )
+        assertEquals("仍要下载", (controller.state.panel as AskSilanPanelState.Visible).voiceGuidance?.actionLabel)
+
+        // Download in progress -> progress fraction + "[取消]".
+        controller.onVoiceUiStateChanged(
+            VoiceUiState(
+                micVisible = true,
+                phase = VoicePhase.ModelDownloading(
+                    downloadedBytes = (modelBytes * 42L) / 100L,
+                    totalBytes = modelBytes,
+                    progressPercent = 42,
+                    verifying = false,
+                ),
+            ),
+        )
+        val dlGuidance = (controller.state.panel as AskSilanPanelState.Visible).voiceGuidance!!
+        assertTrue(dlGuidance.isDownloading)
+        assertEquals(0.42f, dlGuidance.downloadProgressFraction!!, 0.001f)
+        assertEquals(AskVoiceGuidanceAction.CANCEL_DOWNLOAD, dlGuidance.action)
+
+        // Download completes -> ready notice -> Idle hands control cleanly back to panel for voice capture.
+        controller.onVoiceUiStateChanged(
+            VoiceUiState(
+                micVisible = true,
+                phase = VoicePhase.Notice("语音模型已就绪 · 按住麦克风说话"),
+            ),
+        )
+        assertEquals("语音模型已就绪 · 按住麦克风说话", (controller.state.panel as AskSilanPanelState.Visible).voiceGuidance?.message)
+        controller.onVoiceUiStateChanged(VoiceUiState(micVisible = true, phase = VoicePhase.Idle))
+        val cleanMenu = controller.state.panel as AskSilanPanelState.Visible
+        assertEquals(AskSilanPanelState.Visible.Stage.ASK_MENU, cleanMenu.stage)
+        assertNull(cleanMenu.voiceGuidance)
+
+        // Immediately speaking after readiness succeeds cleanly.
+        controller.onVoiceUiStateChanged(
+            VoiceUiState(micVisible = true, phase = VoicePhase.Listening(target = VoiceTarget.ASK_PANEL, partialText = "帮我润色")),
+        )
+        assertTrue(controller.isHearing)
+        assertTrue(controller.submitVoiceInstruction("帮我润色"))
+        assertEquals(1, backend.calls.size)
+        assertEquals(0, cancelVoiceCount)
+    }
+
+    @Test
+    fun closePanelDuringHearingOrPromptCancelsVoice() {
+        val editor = FakeEditorBridge()
+        val clipboard = FakeClipboardBridge(hasRecent = false)
+        val scheduler = FakeScheduler()
+        val backend = FakeAiBackend()
+        var cancelVoiceCount = 0
+        val controller = AskSilanController(
+            backendProvider = { backend },
+            editorBridge = editor,
+            clipboardBridge = clipboard,
+            scheduler = scheduler,
+            onCancelVoice = { cancelVoiceCount++ },
+        )
+
+        controller.onEditorChanged(EditorSignal(inputType = InputType.TYPE_CLASS_TEXT), configured = true)
+
+        // 1. Closing while actively HEARING cancels voice immediately.
+        controller.onMarkTapped()
+        controller.onVoiceUiStateChanged(
+            VoiceUiState(micVisible = true, phase = VoicePhase.Listening(target = VoiceTarget.ASK_PANEL, partialText = "未说完")),
+        )
+        assertTrue(controller.isHearing)
+        controller.closePanel()
+        assertEquals(1, cancelVoiceCount)
+        assertEquals(AskSilanPanelState.Hidden, controller.state.panel)
+        assertEquals(0, backend.calls.size)
+
+        // 2. Closing while showing a permission prompt clears voice prompt state.
+        controller.onVoiceUiStateChanged(VoiceUiState(micVisible = true, phase = VoicePhase.Idle))
+        controller.onMarkTapped()
+        controller.onVoiceUiStateChanged(
+            VoiceUiState(
+                micVisible = true,
+                phase = VoicePhase.PermissionRequired(VoicePermissionStatus.NOT_REQUESTED, VoiceTarget.ASK_PANEL),
+            ),
+        )
+        controller.closePanel()
+        assertEquals(2, cancelVoiceCount)
+        assertEquals(AskSilanPanelState.Hidden, controller.state.panel)
+
+        // 3. Closing during background model download preserves the download (does not cancel voice).
+        val modelBytes = VoiceModelManifest.DEFAULT.totalBytes
+        controller.onVoiceUiStateChanged(
+            VoiceUiState(
+                micVisible = true,
+                phase = VoicePhase.ModelDownloading(
+                    downloadedBytes = modelBytes / 2,
+                    totalBytes = modelBytes,
+                    progressPercent = 50,
+                ),
+            ),
+        )
+        controller.onMarkTapped()
+        assertTrue((controller.state.panel as AskSilanPanelState.Visible).voiceGuidance?.isDownloading == true)
+        controller.closePanel()
+        assertEquals(2, cancelVoiceCount)
+        assertEquals(AskSilanPanelState.Hidden, controller.state.panel)
+
+        // 4. onInputViewFinished while HEARING cancels voice too.
+        controller.onVoiceUiStateChanged(VoiceUiState(micVisible = true, phase = VoicePhase.Idle))
+        controller.onMarkTapped()
+        controller.onVoiceUiStateChanged(
+            VoiceUiState(micVisible = true, phase = VoicePhase.Listening(target = VoiceTarget.ASK_PANEL, partialText = "半句")),
+        )
+        controller.onInputViewFinished()
+        assertEquals(3, cancelVoiceCount)
+        assertEquals(AskSilanPanelState.Hidden, controller.state.panel)
     }
 
     private class FakeAiBackend : AiBackend {
