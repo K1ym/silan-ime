@@ -7,7 +7,11 @@ import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.StateListDrawable
+import android.text.SpannableStringBuilder
+import android.text.Spanned
 import android.text.TextUtils
+import android.text.style.ForegroundColorSpan
+import android.text.style.UnderlineSpan
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
@@ -17,6 +21,7 @@ import android.widget.HorizontalScrollView
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
+import io.silan.ime.ai.AskSilanBarState
 import io.silan.ime.ai.CompletionBarState
 import io.silan.ime.ai.RewriteAction
 import io.silan.ime.ai.RewriteBarState
@@ -35,6 +40,7 @@ class CandidateBar(
     private val onPick: (Int) -> Unit,
     private val onExpand: () -> Unit,
     onMark: () -> Unit,
+    private val onMarkLongPress: () -> Unit = {},
     private val onRewriteAction: (RewriteAction, TonePreset?) -> Unit = { _, _ -> },
     private val onRewriteToneBack: () -> Unit = {},
     private val onRewriteUndo: () -> Unit = {},
@@ -44,6 +50,11 @@ class CandidateBar(
     private val onCompletionQuickBack: () -> Unit = {},
     private val onCompletionPauseSession: () -> Unit = {},
     private val onCompletionDisable: () -> Unit = {},
+    private val onAskSetupOpen: () -> Unit = {},
+    private val onAskSetupDismiss: () -> Unit = {},
+    private val onAskInstructionBack: () -> Unit = {},
+    private val onAskInstructionClose: () -> Unit = {},
+    private val onAskUndo: () -> Unit = {},
 ) : LinearLayout(context) {
     private val density = resources.displayMetrics.density
     private fun dp(v: Float) = (v * density).toInt()
@@ -51,6 +62,8 @@ class CandidateBar(
 
     private var statusMessage: String = ""
     private var onboardingHint: String? = null
+    private var lastPreedit: String = ""
+    private var askSilanBarState: AskSilanBarState = AskSilanBarState.Hidden
     private var rewriteBarState: RewriteBarState = RewriteBarState.Hidden
     private var completionBarState: CompletionBarState = CompletionBarState.Hidden
 
@@ -58,6 +71,7 @@ class CandidateBar(
         set(value) {
             if (field == value) return
             field = value
+            instructionInner.maxWidthDp = value
             preeditInner.maxWidthDp = value
             candInner.maxWidthDp = value
             requestLayout()
@@ -73,11 +87,121 @@ class CandidateBar(
                 lp.height = targetH
                 candContainer.layoutParams = lp
             }
-            if (rewriteBarState != RewriteBarState.Hidden || completionBarState != CompletionBarState.Hidden) {
+            updateInstructionBarHeight()
+            if (askSilanBarState != AskSilanBarState.Hidden ||
+                rewriteBarState != RewriteBarState.Hidden ||
+                completionBarState != CompletionBarState.Hidden
+            ) {
                 renderIdleMiddle()
             }
             requestLayout()
         }
+
+    private val instructionInner = CappedWidthFrameLayout(context)
+    private val instructionBackBtn = TextView(context).apply {
+        text = "←"
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+        typeface = ImeTypefaces.medium
+        setTextColor(palette.ink2)
+        gravity = Gravity.CENTER
+        contentDescription = "返回指令列表"
+        background = circleButtonBackground(palette.fn, palette.fnPressed, palette.fnBorder)
+        setOnClickListener { onAskInstructionBack() }
+    }
+    private val instructionInputText = TextView(context).apply {
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, FeelDimens.ASK_INSTRUCTION_TEXT_SIZE_SP)
+        typeface = ImeTypefaces.regular
+        setTextColor(palette.ink)
+        gravity = Gravity.CENTER_VERTICAL or Gravity.START
+        isSingleLine = true
+        ellipsize = TextUtils.TruncateAt.START
+    }
+    private val instructionClipTag = TextView(context).apply {
+        text = "含剪贴板"
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+        typeface = ImeTypefaces.medium
+        setTextColor(palette.accent)
+        gravity = Gravity.CENTER
+        isSingleLine = true
+        visibility = View.GONE
+        setPadding(dp(6f), dp(1f), dp(6f), dp(1f))
+        background = GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = dpf(8f)
+            setColor(palette.accentSoft)
+        }
+    }
+    private val instructionFieldBox = LinearLayout(context).apply {
+        orientation = HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+        setPadding(dp(10f), 0, dp(8f), 0)
+        background = GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = dpf(FeelDimens.ASK_PANEL_INPUT_RADIUS_DP)
+            setColor(palette.key)
+            setStroke(dp(FeelDimens.REWRITE_CHIP_BORDER_DP).coerceAtLeast(1), palette.accentBorder)
+        }
+        addView(instructionInputText, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
+        addView(
+            instructionClipTag,
+            LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
+                marginStart = dp(6f)
+            },
+        )
+    }
+    private val instructionCloseBtn = CompletionDismissButton(context, palette).apply {
+        contentDescription = "退出指令输入"
+        setOnClickListener { onAskInstructionClose() }
+    }
+    private val instructionRow = LinearLayout(context).apply {
+        orientation = HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+        setPadding(dp(10f), 0, dp(8f), 0)
+        val backSize = dp(FeelDimens.ASK_PANEL_ICON_BTN_SIZE_DP)
+        addView(
+            instructionBackBtn,
+            LayoutParams(backSize, backSize).apply {
+                marginEnd = dp(8f)
+            },
+        )
+        addView(
+            instructionFieldBox,
+            LayoutParams(0, dp(FeelDimens.ASK_INSTRUCTION_FIELD_HEIGHT_DP), 1f).apply {
+                marginEnd = dp(6f)
+            },
+        )
+        addView(
+            instructionCloseBtn,
+            LayoutParams(dp(FeelDimens.COMPLETION_DISMISS_TOUCH_DP), dp(FeelDimens.COMPLETION_DISMISS_TOUCH_DP)),
+        )
+    }
+    private val instructionContainer = FrameLayout(context).apply {
+        setBackgroundColor(palette.preeditBg)
+        visibility = View.GONE
+        instructionInner.addView(
+            instructionRow,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT,
+            ),
+        )
+        addView(
+            instructionInner,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                Gravity.CENTER_HORIZONTAL,
+            ),
+        )
+        addView(
+            dividerView(palette.preeditDivider),
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                dp(FeelDimens.CANDIDATE_BAR_DIVIDER_DP).coerceAtLeast(1),
+                Gravity.BOTTOM,
+            ),
+        )
+    }
 
     private val preeditInner = CappedWidthFrameLayout(context)
     private val preeditText = TextView(context).apply {
@@ -176,7 +300,13 @@ class CandidateBar(
             pressedFill = palette.keyPressed,
             borderColor = palette.accentBorder,
         )
-        setOnClickListener { onRewriteUndo() }
+        setOnClickListener {
+            if (askSilanBarState is AskSilanBarState.UndoAvailable) {
+                onAskUndo()
+            } else {
+                onRewriteUndo()
+            }
+        }
     }
     private val undoRow = LinearLayout(context).apply {
         orientation = HORIZONTAL
@@ -191,6 +321,58 @@ class CandidateBar(
             },
         )
         addView(undoButton, LayoutParams(LayoutParams.WRAP_CONTENT, chipHeightPx()))
+    }
+
+    private val setupPromptLabel = TextView(context).apply {
+        text = "配置 AI 后可用「叫 Silan」"
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, FeelDimens.REWRITE_UNDO_TEXT_SIZE_SP)
+        typeface = ImeTypefaces.regular
+        setTextColor(palette.ink2)
+        isSingleLine = true
+        ellipsize = TextUtils.TruncateAt.END
+    }
+    private val setupPromptButton = TextView(context).apply {
+        text = "去设置"
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, FeelDimens.REWRITE_CHIP_TEXT_SIZE_SP)
+        typeface = ImeTypefaces.medium
+        setTextColor(palette.accent)
+        gravity = Gravity.CENTER
+        isSingleLine = true
+        val padX = dp(FeelDimens.REWRITE_CHIP_PAD_X_DP)
+        setPadding(padX, 0, padX, 0)
+        background = chipBackground(
+            normalFill = palette.accentSoft,
+            pressedFill = palette.keyPressed,
+            borderColor = palette.accentBorder,
+        )
+        setOnClickListener { onAskSetupOpen() }
+    }
+    private val setupPromptDismiss = CompletionDismissButton(context, palette).apply {
+        contentDescription = "关闭配置提示"
+        setOnClickListener { onAskSetupDismiss() }
+    }
+    private val setupPromptRow = LinearLayout(context).apply {
+        orientation = HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+        visibility = View.GONE
+        val gapStart = (dp(FeelDimens.CANDIDATE_HINT_GAP_DP) - markPadPx).coerceAtLeast(0)
+        setPadding(gapStart, 0, dp(4f), 0)
+        addView(
+            setupPromptLabel,
+            LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginEnd = dp(8f)
+            },
+        )
+        addView(
+            setupPromptButton,
+            LayoutParams(LayoutParams.WRAP_CONTENT, chipHeightPx()).apply {
+                marginEnd = dp(6f)
+            },
+        )
+        addView(
+            setupPromptDismiss,
+            LayoutParams(dp(FeelDimens.COMPLETION_DISMISS_TOUCH_DP), dp(FeelDimens.COMPLETION_DISMISS_TOUCH_DP)),
+        )
     }
 
     private val completionSparkle = SparkleIconView(context, palette)
@@ -293,6 +475,13 @@ class CandidateBar(
             ),
         )
         addView(
+            setupPromptRow,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT,
+            ),
+        )
+        addView(
             completionRow,
             FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
@@ -360,19 +549,24 @@ class CandidateBar(
         setBackgroundColor(palette.candBg)
     }
 
+    private val markView = ImageView(context).apply {
+        setImageResource(R.drawable.silan_mark)
+        contentDescription = "Silan"
+        scaleType = ImageView.ScaleType.FIT_CENTER
+        setPadding(markPadPx, markPadPx, markPadPx, markPadPx)
+        setOnClickListener { onMark() }
+        setOnLongClickListener {
+            onMarkLongPress()
+            true
+        }
+    }
+
     init {
         orientation = VERTICAL
         gravity = Gravity.CENTER_HORIZONTAL
 
-        val mark = ImageView(context).apply {
-            setImageResource(R.drawable.silan_mark)
-            contentDescription = "Silan"
-            scaleType = ImageView.ScaleType.FIT_CENTER
-            setPadding(markPadPx, markPadPx, markPadPx, markPadPx)
-            setOnClickListener { onMark() }
-        }
         val markBox = dp(FeelDimens.CANDIDATE_MARK_TOUCH_DP)
-        idle.addView(mark, LayoutParams(markBox, markBox))
+        idle.addView(markView, LayoutParams(markBox, markBox))
         idle.addView(idleMiddle, LayoutParams(0, LayoutParams.MATCH_PARENT, 1f))
         idle.addView(rightActionSlot, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
         rightActionSlot.addView(switcher, FrameLayout.LayoutParams(markBox, markBox))
@@ -397,6 +591,10 @@ class CandidateBar(
             ),
         )
 
+        addView(
+            instructionContainer,
+            LayoutParams(LayoutParams.MATCH_PARENT, dp(FeelDimens.ASK_INSTRUCTION_BAR_HEIGHT_DP)),
+        )
         addView(preeditContainer, LayoutParams(LayoutParams.MATCH_PARENT, dp(FeelDimens.PREEDIT_BAR_HEIGHT_DP)))
         addView(candContainer, LayoutParams(LayoutParams.MATCH_PARENT, dp(candidateRowHeightDp)))
     }
@@ -408,6 +606,13 @@ class CandidateBar(
 
     fun setOnboardingHint(hint: String?) {
         onboardingHint = hint
+        renderIdleMiddle()
+    }
+
+    fun setAskSilanBarState(state: AskSilanBarState) {
+        if (askSilanBarState == state) return
+        askSilanBarState = state
+        renderAskSilanInstructionBar()
         renderIdleMiddle()
     }
 
@@ -423,6 +628,62 @@ class CandidateBar(
         renderIdleMiddle()
     }
 
+    private fun updateInstructionBarHeight() {
+        val compact = candidateRowHeightDp < 40f
+        val barH = dp(
+            if (compact) FeelDimens.ASK_INSTRUCTION_BAR_HEIGHT_COMPACT_DP else FeelDimens.ASK_INSTRUCTION_BAR_HEIGHT_DP,
+        )
+        instructionContainer.layoutParams?.let { lp ->
+            if (lp.height != barH) {
+                lp.height = barH
+                instructionContainer.layoutParams = lp
+            }
+        }
+        val fieldH = dp(
+            if (compact) FeelDimens.ASK_INSTRUCTION_FIELD_HEIGHT_COMPACT_DP else FeelDimens.ASK_INSTRUCTION_FIELD_HEIGHT_DP,
+        )
+        instructionFieldBox.layoutParams?.let { lp ->
+            if (lp.height != fieldH) {
+                lp.height = fieldH
+                instructionFieldBox.layoutParams = lp
+            }
+        }
+    }
+
+    private fun renderAskSilanInstructionBar() {
+        val typing = askSilanBarState as? AskSilanBarState.InstructionTyping
+        if (typing == null) {
+            instructionContainer.visibility = View.GONE
+            markView.visibility = View.VISIBLE
+            preeditContainer.visibility = if (lastPreedit.isNotEmpty()) View.VISIBLE else View.GONE
+            return
+        }
+        instructionContainer.visibility = View.VISIBLE
+        markView.visibility = View.GONE
+        preeditContainer.visibility = View.GONE
+        instructionClipTag.visibility = if (typing.hasClipboard) View.VISIBLE else View.GONE
+
+        if (typing.isEmpty) {
+            instructionInputText.text = typing.placeholder
+            instructionInputText.setTextColor(palette.hintInk)
+        } else {
+            val sb = SpannableStringBuilder()
+            sb.append(typing.textBeforeCursor)
+            if (typing.composing.isNotEmpty()) {
+                val compStart = sb.length
+                sb.append(typing.composing)
+                sb.setSpan(ForegroundColorSpan(palette.accent), compStart, sb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                sb.setSpan(UnderlineSpan(), compStart, sb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            }
+            val caretStart = sb.length
+            sb.append("|")
+            sb.setSpan(ForegroundColorSpan(palette.accent), caretStart, sb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            sb.append(typing.textAfterCursor)
+            instructionInputText.setTextColor(palette.ink)
+            instructionInputText.text = sb
+        }
+    }
+
     private fun chipHeightPx(): Int =
         dp(
             if (candidateRowHeightDp < 40f) {
@@ -433,6 +694,66 @@ class CandidateBar(
         )
 
     private fun renderIdleMiddle() {
+        when (val ask = askSilanBarState) {
+            is AskSilanBarState.InstructionTyping -> {
+                rewriteChipsScroller.visibility = View.GONE
+                undoRow.visibility = View.GONE
+                setupPromptRow.visibility = View.GONE
+                completionRow.visibility = View.GONE
+                completionQuickDisableScroller.visibility = View.GONE
+                status.visibility = View.VISIBLE
+                status.setTextColor(palette.hintInk)
+                status.text = "输入指令，点右下角「生成」"
+                return
+            }
+            AskSilanBarState.SetupPrompt -> {
+                status.visibility = View.GONE
+                rewriteChipsScroller.visibility = View.GONE
+                undoRow.visibility = View.GONE
+                completionRow.visibility = View.GONE
+                completionQuickDisableScroller.visibility = View.GONE
+                setupPromptRow.visibility = View.VISIBLE
+                val targetH = chipHeightPx()
+                setupPromptButton.layoutParams?.let { lp ->
+                    if (lp.height != targetH) {
+                        lp.height = targetH
+                        setupPromptButton.layoutParams = lp
+                    }
+                }
+                return
+            }
+            is AskSilanBarState.UndoAvailable -> {
+                status.visibility = View.GONE
+                rewriteChipsScroller.visibility = View.GONE
+                setupPromptRow.visibility = View.GONE
+                completionRow.visibility = View.GONE
+                completionQuickDisableScroller.visibility = View.GONE
+                undoRow.visibility = View.VISIBLE
+                undoLabel.text = "已完成 · ${ask.actionLabel}"
+                val targetH = chipHeightPx()
+                val lp = undoButton.layoutParams
+                if (lp != null && lp.height != targetH) {
+                    lp.height = targetH
+                    undoButton.layoutParams = lp
+                }
+                return
+            }
+            is AskSilanBarState.Notice -> {
+                status.visibility = View.VISIBLE
+                rewriteChipsScroller.visibility = View.GONE
+                undoRow.visibility = View.GONE
+                setupPromptRow.visibility = View.GONE
+                completionRow.visibility = View.GONE
+                completionQuickDisableScroller.visibility = View.GONE
+                status.setTextColor(palette.ink2)
+                status.text = ask.message
+                return
+            }
+            AskSilanBarState.Hidden -> {
+                setupPromptRow.visibility = View.GONE
+            }
+        }
+
         when (val s = rewriteBarState) {
             RewriteBarState.Hidden -> {
                 rewriteChipsScroller.visibility = View.GONE
@@ -661,10 +982,30 @@ class CandidateBar(
         }
     }
 
+    private fun circleButtonBackground(normalFill: Int, pressedFill: Int, borderColor: Int): StateListDrawable {
+        val strokePx = dp(FeelDimens.REWRITE_CHIP_BORDER_DP).coerceAtLeast(1)
+        val normal = GradientDrawable().apply {
+            shape = GradientDrawable.OVAL
+            setColor(normalFill)
+            if (borderColor != 0) setStroke(strokePx, borderColor)
+        }
+        val pressed = GradientDrawable().apply {
+            shape = GradientDrawable.OVAL
+            setColor(pressedFill)
+            if (borderColor != 0) setStroke(strokePx, borderColor)
+        }
+        return StateListDrawable().apply {
+            addState(intArrayOf(android.R.attr.state_pressed), pressed)
+            addState(intArrayOf(), normal)
+        }
+    }
+
     fun show(candidates: Array<String>, preedit: String = "") {
         val composing = candidates.isNotEmpty()
+        lastPreedit = preedit
         preeditText.text = preedit
-        preeditContainer.visibility = if (preedit.isNotEmpty()) View.VISIBLE else View.GONE
+        val inInstructionTyping = askSilanBarState is AskSilanBarState.InstructionTyping
+        preeditContainer.visibility = if (preedit.isNotEmpty() && !inInstructionTyping) View.VISIBLE else View.GONE
         idle.visibility = if (composing) View.GONE else View.VISIBLE
         composingRow.visibility = if (composing) View.VISIBLE else View.GONE
         list.removeAllViews()

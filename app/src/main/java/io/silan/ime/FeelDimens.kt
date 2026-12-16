@@ -216,4 +216,35 @@ object FeelDimens {
     const val REWRITE_PANEL_ACTION_TEXT_SIZE_SP = 13.5f
     const val REWRITE_PANEL_PRIMARY_WIDE_WIDTH_DP = 200f
     const val REWRITE_PANEL_WIDE_BREAKPOINT_DP = 600f
+
+    // Ask Silan panel & custom instruction typing bar (dp / sp)
+    const val ASK_PANEL_LOGO_SIZE_DP = 20f
+    const val ASK_PANEL_HEADER_HEIGHT_DP = 32f
+    const val ASK_PANEL_HEADER_HEIGHT_COMPACT_DP = 26f
+    const val ASK_PANEL_TITLE_TEXT_SIZE_SP = 14.5f
+    const val ASK_PANEL_CTX_TEXT_SIZE_SP = 12.5f
+    const val ASK_PANEL_CLIP_CHIP_HEIGHT_DP = 28f
+    const val ASK_PANEL_CLIP_CHIP_RADIUS_DP = 14f
+    const val ASK_PANEL_CLIP_CHIP_PAD_X_DP = 10f
+    const val ASK_PANEL_CLIP_CHIP_TEXT_SIZE_SP = 12f
+    const val ASK_PANEL_INPUT_HEIGHT_DP = 38f
+    const val ASK_PANEL_INPUT_HEIGHT_COMPACT_DP = 32f
+    const val ASK_PANEL_INPUT_RADIUS_DP = 10f
+    const val ASK_PANEL_INPUT_PAD_X_DP = 12f
+    const val ASK_PANEL_INPUT_TEXT_SIZE_SP = 14f
+    const val ASK_PANEL_QUICK_ITEM_HEIGHT_DP = 34f
+    const val ASK_PANEL_QUICK_ITEM_HEIGHT_COMPACT_DP = 30f
+    const val ASK_PANEL_QUICK_ITEM_RADIUS_DP = 10f
+    const val ASK_PANEL_QUICK_ITEM_GAP_DP = 6f
+    const val ASK_PANEL_QUICK_ITEM_PAD_X_DP = 12f
+    const val ASK_PANEL_QUICK_ITEM_TEXT_SIZE_SP = 14f
+    const val ASK_PANEL_QUOTE_TEXT_SIZE_SP = 12.5f
+    const val ASK_PANEL_CITATION_TEXT_SIZE_SP = 12f
+    const val ASK_PANEL_ICON_BTN_SIZE_DP = 28f
+    const val ASK_PANEL_ICON_BTN_SIZE_COMPACT_DP = 24f
+    const val ASK_INSTRUCTION_BAR_HEIGHT_DP = 40f
+    const val ASK_INSTRUCTION_BAR_HEIGHT_COMPACT_DP = 34f
+    const val ASK_INSTRUCTION_FIELD_HEIGHT_DP = 32f
+    const val ASK_INSTRUCTION_FIELD_HEIGHT_COMPACT_DP = 28f
+    const val ASK_INSTRUCTION_TEXT_SIZE_SP = 14f
 }
