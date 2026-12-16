@@ -9,7 +9,6 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import java.io.File
 import java.math.BigInteger
 import java.nio.charset.StandardCharsets
 import java.security.KeyFactory
@@ -145,15 +144,36 @@ class DpopSignerTest {
             expectedAth = VECTOR_EXPECTED_ATH,
         )
 
-        // Emit Kotlin-signed proofs to build/ so the Silan Node verifier script can cross-check them directly.
-        val buildDir = File("build")
-        if (buildDir.exists() || buildDir.mkdirs()) {
-            val out = File(buildDir, "dpop-vector.json")
-            out.writeText(
-                """{"thumbprint":"$VECTOR_EXPECTED_THUMBPRINT","iat":$VECTOR_IAT,"accessToken":"$VECTOR_SAMPLE_TOKEN","tokenProof":"$tokenProof","resourceProof":"$resourceProof"}""",
-                StandardCharsets.UTF_8,
-            )
-        }
+        // Header + payload segments must match the exact vector verified by Silan's @t3tools/shared/dpop verifyDpopProof.
+        val tokenParts = tokenProof.split('.')
+        val verifiedTokenParts = SERVER_VERIFIED_TOKEN_PROOF.split('.')
+        assertEquals(verifiedTokenParts[0], tokenParts[0])
+        assertEquals(verifiedTokenParts[1], tokenParts[1])
+
+        val resourceParts = resourceProof.split('.')
+        val verifiedResourceParts = SERVER_VERIFIED_RESOURCE_PROOF.split('.')
+        assertEquals(verifiedResourceParts[0], resourceParts[0])
+        assertEquals(verifiedResourceParts[1], resourceParts[1])
+
+        // Re-verify the locked server-verified proofs locally with JCA as well.
+        assertValidCompactProof(
+            proof = SERVER_VERIFIED_TOKEN_PROOF,
+            keyPair = keyPair,
+            expectedMethod = "POST",
+            expectedHtu = "https://my-mac.tail1234.ts.net/oauth/token",
+            expectedJti = "ime-cross-check-token",
+            expectedIat = VECTOR_IAT,
+            expectedAth = null,
+        )
+        assertValidCompactProof(
+            proof = SERVER_VERIFIED_RESOURCE_PROOF,
+            keyPair = keyPair,
+            expectedMethod = "GET",
+            expectedHtu = "https://my-mac.tail1234.ts.net/api/ime/health",
+            expectedJti = "ime-cross-check-resource",
+            expectedIat = VECTOR_IAT,
+            expectedAth = VECTOR_EXPECTED_ATH,
+        )
     }
 
     @Test
@@ -237,5 +257,11 @@ class DpopSignerTest {
         private const val VECTOR_SAMPLE_TOKEN = "silan_dpop_test_access_token_v1"
         private const val VECTOR_EXPECTED_ATH = "VXtmNvzFJsPqP3sFE4AoV4r8CMkVlqAH_Occ2xl_h1U"
         private const val VECTOR_IAT = 1765867200L
+
+        // Proofs produced by Kotlin DpopSigner and verified with Silan's real verifyDpopProof (@t3tools/shared/dpop).
+        private const val SERVER_VERIFIED_TOKEN_PROOF =
+            "eyJ0eXAiOiJkcG9wK2p3dCIsImFsZyI6IkVTMjU2IiwiandrIjp7Imt0eSI6IkVDIiwiY3J2IjoiUC0yNTYiLCJ4IjoiQUkyUHBXOWhmV0gxSHNzZ05SbDhCUDB0dnVSd2RpMVJWbTJYLS04U25ybyIsInkiOiI2Z0d2SGFOcEY0WHJ2cndUbWlYbFhzMjJUZGIyRFA0X1JmVThIZjJyX05vIn19.eyJodG0iOiJQT1NUIiwiaHR1IjoiaHR0cHM6Ly9teS1tYWMudGFpbDEyMzQudHMubmV0L29hdXRoL3Rva2VuIiwianRpIjoiaW1lLWNyb3NzLWNoZWNrLXRva2VuIiwiaWF0IjoxNzY1ODY3MjAwfQ.adggJlsfx6-pH7qdNasMydMmqvmOipjvv7vUn1Eo9BaW6ZWCwBOptATIBFMTwmRKVD5EgCJ4CYkQ1X_n87UlBQ"
+        private const val SERVER_VERIFIED_RESOURCE_PROOF =
+            "eyJ0eXAiOiJkcG9wK2p3dCIsImFsZyI6IkVTMjU2IiwiandrIjp7Imt0eSI6IkVDIiwiY3J2IjoiUC0yNTYiLCJ4IjoiQUkyUHBXOWhmV0gxSHNzZ05SbDhCUDB0dnVSd2RpMVJWbTJYLS04U25ybyIsInkiOiI2Z0d2SGFOcEY0WHJ2cndUbWlYbFhzMjJUZGIyRFA0X1JmVThIZjJyX05vIn19.eyJodG0iOiJHRVQiLCJodHUiOiJodHRwczovL215LW1hYy50YWlsMTIzNC50cy5uZXQvYXBpL2ltZS9oZWFsdGgiLCJqdGkiOiJpbWUtY3Jvc3MtY2hlY2stcmVzb3VyY2UiLCJpYXQiOjE3NjU4NjcyMDAsImF0aCI6IlZYdG1OdnpGSnNQcVAzc0ZFNEFvVjRyOENNa1ZscUFIX09jYzJ4bF9oMVUifQ.W9NdJ642FUV_Ke7qKDAJFScVwdn3y1B-7U_e6d4VmvZd5e7LN344CdH1uGhnHR8D_9wWLUVG99sXqEWaAvwhBg"
     }
 }
