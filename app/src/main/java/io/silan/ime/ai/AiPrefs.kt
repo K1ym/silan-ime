@@ -103,6 +103,8 @@ object AiPrefs {
     const val KEY_MODEL = "model"
     const val KEY_COMPLETION_ENABLED = "completion_enabled"
     const val KEY_COMPLETION_DAILY_LIMIT = "completion_daily_limit"
+    const val KEY_COMPLETION_DAILY_DATE = "completion_daily_date"
+    const val KEY_COMPLETION_DAILY_COUNT = "completion_daily_count"
     const val DEFAULT_COMPLETION_DAILY_LIMIT = 150
 
     fun prefs(context: Context): SharedPreferences =
@@ -133,6 +135,9 @@ object AiPrefs {
 
     fun completionDailyLimit(context: Context): Int =
         prefs(context).getInt(KEY_COMPLETION_DAILY_LIMIT, DEFAULT_COMPLETION_DAILY_LIMIT)
+
+    fun completionDailyQuotaStore(context: Context): CompletionDailyQuotaStore =
+        SharedPrefsCompletionDailyQuotaStore(prefs(context))
 
     fun hasApiKey(context: Context): Boolean = SecretStore.create(context).hasApiKey()
 
@@ -221,5 +226,27 @@ object AiPrefs {
             configured == ThinkingMode.THINKING_OBJECT_DISABLE -> ThinkingMode.THINKING_OBJECT_DISABLE
             else -> ThinkingMode.NONE
         }
+    }
+}
+
+private class SharedPrefsCompletionDailyQuotaStore(
+    private val sp: SharedPreferences,
+) : CompletionDailyQuotaStore {
+    override fun countForDate(localDateKey: String): Int {
+        val storedDate = sp.getString(AiPrefs.KEY_COMPLETION_DAILY_DATE, null)
+        return if (storedDate == localDateKey) {
+            sp.getInt(AiPrefs.KEY_COMPLETION_DAILY_COUNT, 0).coerceAtLeast(0)
+        } else {
+            0
+        }
+    }
+
+    override fun incrementForDate(localDateKey: String): Int {
+        val next = countForDate(localDateKey) + 1
+        sp.edit()
+            .putString(AiPrefs.KEY_COMPLETION_DAILY_DATE, localDateKey)
+            .putInt(AiPrefs.KEY_COMPLETION_DAILY_COUNT, next)
+            .apply()
+        return next
     }
 }
