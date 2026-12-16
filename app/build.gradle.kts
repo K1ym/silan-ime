@@ -28,7 +28,10 @@ android {
 
     buildTypes {
         debug {
-            ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
+            // arm64-only by default to halve install time over the tablet link; pass
+            // -Pime.debugAbis=arm64-v8a,x86_64 for an emulator build.
+            val debugAbis = (findProperty("ime.debugAbis") as String?)?.split(",") ?: listOf("arm64-v8a")
+            ndk { abiFilters += debugAbis }
         }
         release {
             ndk { abiFilters += listOf("arm64-v8a") }
