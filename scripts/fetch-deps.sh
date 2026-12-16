@@ -70,4 +70,39 @@ lua_files=("$ROOT/app/src/main/rime/"*.lua)
 if (( ${#lua_files[@]} > 0 )); then
   cp "${lua_files[@]}" "$D/"
 fi
+
+# Official prebuilt sherpa-onnx static-link-onnxruntime AAR (Apache-2.0 / MIT, 16 KB ELF aligned).
+SHERPA_ONNX_VERSION=2.0.4
+SHERPA_ONNX_AAR="sherpa-onnx-static-link-onnxruntime-${SHERPA_ONNX_VERSION}.aar"
+SHERPA_ONNX_URL="https://github.com/k2-fsa/sherpa-onnx/releases/download/v${SHERPA_ONNX_VERSION}/${SHERPA_ONNX_AAR}"
+SHERPA_ONNX_SHA256="0a8a733aeec4da28f0a22375606ee1c7d8b9c7125babd707a9a0d4e3a3975087"
+
+SHERPA_DIR="$ROOT/third_party/sherpa-onnx"
+SHERPA_PATH="$SHERPA_DIR/$SHERPA_ONNX_AAR"
+mkdir -p "$SHERPA_DIR"
+
+verify_sha256() {
+  python3 - "$1" "$2" <<'PY'
+import hashlib, pathlib, sys
+p, expected = pathlib.Path(sys.argv[1]), sys.argv[2].lower()
+if not p.is_file():
+    sys.exit(1)
+h = hashlib.sha256()
+with p.open("rb") as f:
+    for chunk in iter(lambda: f.read(1024 * 1024), b""):
+        h.update(chunk)
+actual = h.hexdigest().lower()
+if actual != expected:
+    print(f"SHA-256 mismatch for {p.name}: expected={expected} actual={actual}", file=sys.stderr)
+    sys.exit(1)
+PY
+}
+
+if ! verify_sha256 "$SHERPA_PATH" "$SHERPA_ONNX_SHA256" 2>/dev/null; then
+  rm -f "$SHERPA_PATH.tmp"
+  curl -fsSL --retry 5 "$SHERPA_ONNX_URL" -o "$SHERPA_PATH.tmp"
+  verify_sha256 "$SHERPA_PATH.tmp" "$SHERPA_ONNX_SHA256"
+  mv -f "$SHERPA_PATH.tmp" "$SHERPA_PATH"
+fi
+
 echo "deps ready"

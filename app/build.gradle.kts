@@ -16,7 +16,6 @@ android {
         targetSdk = 35
         versionCode = 1
         versionName = "0.1.0"
-        ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
         externalNativeBuild {
             cmake {
                 arguments += listOf(
@@ -24,6 +23,21 @@ android {
                     "-DPREBUILT_DIR=${rootProject.file("third_party/prebuilt").absolutePath}",
                 )
             }
+        }
+    }
+
+    buildTypes {
+        debug {
+            ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
+        }
+        release {
+            ndk { abiFilters += listOf("arm64-v8a") }
+        }
+    }
+
+    packaging {
+        jniLibs {
+            pickFirsts += "lib/*/libc++_shared.so"
         }
     }
 
@@ -43,6 +57,7 @@ android {
 
 dependencies {
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
+    implementation(files(rootProject.file("third_party/sherpa-onnx/sherpa-onnx-static-link-onnxruntime-2.0.4.aar")))
     testImplementation("junit:junit:4.13.2")
     testImplementation("com.squareup.okhttp3:mockwebserver:4.12.0")
 }
