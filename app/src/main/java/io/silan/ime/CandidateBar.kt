@@ -139,6 +139,8 @@ class CandidateBar(
     }
     private val scroller = HorizontalScrollView(context).apply {
         isHorizontalScrollBarEnabled = false
+        isHorizontalFadingEdgeEnabled = true
+        setFadingEdgeLength(dp(14f))
         addView(list, FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.MATCH_PARENT))
     }
     private val expandButton = ChevronButtonView(context, palette, pointDown = true).apply {

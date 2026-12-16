@@ -122,7 +122,7 @@ class CandidateGridView(
 
     private val gridContent = GridContentView(context)
     private val scroller = ScrollView(context).apply {
-        isVerticalScrollBarEnabled = true
+        isVerticalScrollBarEnabled = false
         isFillViewport = true
         overScrollMode = OVER_SCROLL_IF_CONTENT_SCROLLS
         addView(
