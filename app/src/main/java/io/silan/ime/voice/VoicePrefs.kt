@@ -10,6 +10,7 @@ object VoicePrefs {
     private const val PREFS_NAME = "silan_ime_voice_prefs"
     const val KEY_AUTO_POLISH_ENABLED = "auto_polish_enabled"
     const val KEY_HAS_REQUESTED_MIC_PERMISSION = "has_requested_mic_permission"
+    const val KEY_MIC_PERMISSION_PERMANENTLY_DENIED = "mic_permission_permanently_denied"
     const val KEY_SELECTED_MODEL_ID = "selected_model_id"
 
     fun prefs(context: Context): SharedPreferences =
@@ -28,6 +29,13 @@ object VoicePrefs {
 
     fun setHasRequestedMicPermission(context: Context, requested: Boolean) {
         prefs(context).edit().putBoolean(KEY_HAS_REQUESTED_MIC_PERMISSION, requested).apply()
+    }
+
+    fun isMicPermissionPermanentlyDenied(context: Context): Boolean =
+        prefs(context).getBoolean(KEY_MIC_PERMISSION_PERMANENTLY_DENIED, false)
+
+    fun setMicPermissionPermanentlyDenied(context: Context, permanentlyDenied: Boolean) {
+        prefs(context).edit().putBoolean(KEY_MIC_PERMISSION_PERMANENTLY_DENIED, permanentlyDenied).apply()
     }
 
     fun selectedModelId(context: Context): String =

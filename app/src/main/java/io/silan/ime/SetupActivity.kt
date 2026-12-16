@@ -43,6 +43,8 @@ import io.silan.ime.voice.MicPermissionUiState
 import io.silan.ime.voice.VoiceDownloadState
 import io.silan.ime.voice.VoiceModelDownloader
 import io.silan.ime.voice.VoiceModelManifest
+import io.silan.ime.voice.VoicePermissionState
+import io.silan.ime.voice.VoicePermissionStatus
 import io.silan.ime.voice.VoicePrefs
 import io.silan.ime.voice.VoiceRuntime
 import io.silan.ime.voice.VoiceSettingsSectionView
@@ -976,18 +978,14 @@ class SetupActivity : Activity() {
         )
     }
 
-    private fun resolveMicPermissionUiState(): MicPermissionUiState {
-        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
-            return MicPermissionUiState.GRANTED
+    private fun resolveMicPermissionUiState(): MicPermissionUiState =
+        when (VoicePermissionState.currentForActivity(this)) {
+            VoicePermissionStatus.GRANTED -> MicPermissionUiState.GRANTED
+            VoicePermissionStatus.PERMANENTLY_DENIED -> MicPermissionUiState.PERMANENTLY_DENIED
+            VoicePermissionStatus.NOT_REQUESTED,
+            VoicePermissionStatus.DENIED_RETRYABLE,
+            -> MicPermissionUiState.NOT_GRANTED
         }
-        val askedBefore = VoicePrefs.hasRequestedMicPermission(this)
-        val canAskAgain = shouldShowRequestPermissionRationale(Manifest.permission.RECORD_AUDIO)
-        return if (askedBefore && !canAskAgain) {
-            MicPermissionUiState.PERMANENTLY_DENIED
-        } else {
-            MicPermissionUiState.NOT_GRANTED
-        }
-    }
 
     private fun handleMicPermissionAction() {
         val state = resolveMicPermissionUiState()
