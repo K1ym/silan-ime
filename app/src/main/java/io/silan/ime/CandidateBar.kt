@@ -25,7 +25,7 @@ class CandidateBar(
     context: Context,
     private val palette: Palette,
     private val onPick: (Int) -> Unit,
-    private val onNextPage: () -> Unit,
+    private val onExpand: () -> Unit,
     onMark: () -> Unit,
 ) : LinearLayout(context) {
     private val density = resources.displayMetrics.density
@@ -140,7 +140,21 @@ class CandidateBar(
     private val scroller = HorizontalScrollView(context).apply {
         isHorizontalScrollBarEnabled = false
         addView(list, FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.MATCH_PARENT))
+    }
+    private val expandButton = ChevronButtonView(context, palette, pointDown = true).apply {
+        contentDescription = "展开候选"
+        setOnClickListener { onExpand() }
+    }
+    private val composingRow = LinearLayout(context).apply {
+        orientation = HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
         visibility = View.GONE
+        addView(scroller, LayoutParams(0, LayoutParams.MATCH_PARENT, 1f))
+        addView(separator())
+        addView(
+            expandButton,
+            LayoutParams(dp(FeelDimens.CANDIDATE_EXPAND_BTN_WIDTH_DP), LayoutParams.MATCH_PARENT),
+        )
     }
     private val candInner = CappedWidthFrameLayout(context)
     private val candContainer = FrameLayout(context).apply {
@@ -165,7 +179,7 @@ class CandidateBar(
         rightActionSlot.addView(switcher, FrameLayout.LayoutParams(markBox, markBox))
 
         candInner.addView(idle, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
-        candInner.addView(scroller, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+        candInner.addView(composingRow, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
 
         candContainer.addView(
             candInner,
@@ -202,19 +216,16 @@ class CandidateBar(
         status.text = statusMessage.ifEmpty { onboardingHint.orEmpty() }
     }
 
-    fun show(candidates: Array<String>, hasMore: Boolean, preedit: String = "") {
+    fun show(candidates: Array<String>, preedit: String = "") {
         val composing = candidates.isNotEmpty()
         preeditText.text = preedit
         preeditContainer.visibility = if (preedit.isNotEmpty()) View.VISIBLE else View.GONE
         idle.visibility = if (composing) View.GONE else View.VISIBLE
-        scroller.visibility = if (composing) View.VISIBLE else View.GONE
+        composingRow.visibility = if (composing) View.VISIBLE else View.GONE
         list.removeAllViews()
         candidates.forEachIndexed { i, word ->
             if (i > 0) list.addView(separator())
             list.addView(candidateItem(word, isFirst = i == 0) { onPick(i) })
-        }
-        if (hasMore) {
-            list.addView(candidateItem("›", isFirst = false, onClick = onNextPage))
         }
         scroller.scrollTo(0, 0)
     }
@@ -273,21 +284,21 @@ class CandidateBar(
             }
         }
     }
+}
 
-    private class CappedWidthFrameLayout(context: Context) : FrameLayout(context) {
-        private val density = resources.displayMetrics.density
-        var maxWidthDp: Float? = null
+internal class CappedWidthFrameLayout(context: Context) : FrameLayout(context) {
+    private val density = resources.displayMetrics.density
+    var maxWidthDp: Float? = null
 
-        override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-            val cap = maxWidthDp?.let { (it * density).toInt() }
-            val mode = MeasureSpec.getMode(widthMeasureSpec)
-            val avail = MeasureSpec.getSize(widthMeasureSpec)
-            val adjustedWidthSpec = if (cap != null && (mode == MeasureSpec.EXACTLY || mode == MeasureSpec.AT_MOST) && avail > cap) {
-                MeasureSpec.makeMeasureSpec(cap, MeasureSpec.EXACTLY)
-            } else {
-                widthMeasureSpec
-            }
-            super.onMeasure(adjustedWidthSpec, heightMeasureSpec)
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        val cap = maxWidthDp?.let { (it * density).toInt() }
+        val mode = MeasureSpec.getMode(widthMeasureSpec)
+        val avail = MeasureSpec.getSize(widthMeasureSpec)
+        val adjustedWidthSpec = if (cap != null && (mode == MeasureSpec.EXACTLY || mode == MeasureSpec.AT_MOST) && avail > cap) {
+            MeasureSpec.makeMeasureSpec(cap, MeasureSpec.EXACTLY)
+        } else {
+            widthMeasureSpec
         }
+        super.onMeasure(adjustedWidthSpec, heightMeasureSpec)
     }
 }

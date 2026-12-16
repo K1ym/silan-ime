@@ -92,7 +92,7 @@ internal fun buildKeyboardRig(
         context = context,
         palette = palette,
         onPick = {},
-        onNextPage = {},
+        onExpand = {},
         onMark = {},
     ).apply {
         maxWidthDp = spec.maxWidthDp
@@ -118,19 +118,18 @@ internal fun buildKeyboardRig(
     when (state) {
         BoardState.LETTERS -> {
             keyboard.rows = Layouts.letters(zh = true, returnLabel = "换行")
-            bar.show(emptyArray(), hasMore = false)
+            bar.show(emptyArray())
             bar.setStatus("")
         }
         BoardState.SYMBOLS -> {
             keyboard.rows = Layouts.symbols(zh = true, returnLabel = "换行")
-            bar.show(emptyArray(), hasMore = false)
+            bar.show(emptyArray())
             bar.setStatus("")
         }
         BoardState.ZH_COMPOSING -> {
             keyboard.rows = Layouts.letters(zh = true, returnLabel = "确定")
             bar.show(
                 candidates = arrayOf("你好", "拟好", "尼好", "泥好", "你", "拟", "尼", "泥", "逆"),
-                hasMore = true,
                 preedit = "ni hao",
             )
         }

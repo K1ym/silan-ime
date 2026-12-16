@@ -21,10 +21,22 @@ import io.silan.ime.rime.RimeEngine
 class SilanImeService : InputMethodService() {
     private var keyboard: KeyboardView? = null
     private var bar: CandidateBar? = null
+    private var candidateGrid: CandidateGridView? = null
     private var popupOverlay: KeyPopupOverlay? = null
     private var contentColumn: LinearLayout? = null
     private lateinit var feedback: FeedbackController
     private lateinit var perf: PerfTracker
+    private val candidatePager = CandidateGridPager(PAGE_SIZE)
+    private val rimePageSource = object : CandidatePageSource {
+        override fun currentCandidates(): Array<String> =
+            if (RimeEngine.ready) Rime.candidates() else emptyArray()
+
+        override fun changePage(backward: Boolean): Boolean =
+            RimeEngine.ready && Rime.changePage(backward)
+
+        override fun selectCandidateOnCurrentPage(index: Int): Boolean =
+            RimeEngine.ready && Rime.selectCandidate(index)
+    }
     private var topOverflowPx = 0
     private var bottomPadPx = 0
     private var navInsetBottomPx = 0
@@ -39,6 +51,7 @@ class SilanImeService : InputMethodService() {
     private var symbols = false
     private var caps = false
     private var composing = false
+    private var gridExpanded = false
     private var showOnboardingHint = false
 
     override fun onCreate() {
@@ -64,7 +77,7 @@ class SilanImeService : InputMethodService() {
         val bar = CandidateBar(
             this, palette,
             onPick = { i -> if (RimeEngine.ready) Rime.selectCandidate(i); sync() },
-            onNextPage = { if (RimeEngine.ready) Rime.changePage(false); sync() },
+            onExpand = ::expandCandidateGrid,
             onMark = {
                 FeelPrefs.dismissOnboardingHint(this)
                 showOnboardingHint = false
@@ -88,8 +101,21 @@ class SilanImeService : InputMethodService() {
             popupOverlay = overlay
             layoutSpec = spec
         }
+        val grid = CandidateGridView(
+            this,
+            palette,
+            onPick = ::onPickGridCandidate,
+            onCollapse = { collapseCandidateGrid() },
+            onNeedMore = ::loadMoreGridCandidates,
+        ).apply {
+            layoutSpec = spec
+            visibility = View.GONE
+        }
+        gridExpanded = false
+        candidatePager.clear()
         this.bar = bar
         this.keyboard = keyboard
+        this.candidateGrid = grid
         this.popupOverlay = overlay
         refresh()
         val topBorder = View(this).apply {
@@ -123,6 +149,13 @@ class SilanImeService : InputMethodService() {
             )
             addView(
                 keyboard,
+                LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                ),
+            )
+            addView(
+                grid,
                 LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT,
                     LinearLayout.LayoutParams.WRAP_CONTENT,
@@ -169,6 +202,7 @@ class SilanImeService : InputMethodService() {
         bottomPadPx = (spec.bottomPadDp * density).toInt()
         popupOverlay?.clearAll()
         keyboard?.layoutSpec = spec
+        candidateGrid?.layoutSpec = spec
         bar?.let { b ->
             b.maxWidthDp = spec.maxWidthDp
             b.candidateRowHeightDp = spec.candidateBarHeightDp
@@ -249,6 +283,7 @@ class SilanImeService : InputMethodService() {
         hideSystemImeNavBar()
         watchImeNavBar()
         popupOverlay?.clearAll()
+        collapseCandidateGrid(rewindPage = false, refreshAfter = false)
         if (RimeEngine.ready) Rime.clearComposition()
         composing = false
         val cls = info.inputType and InputType.TYPE_MASK_CLASS
@@ -263,9 +298,61 @@ class SilanImeService : InputMethodService() {
         super.onFinishInputView(finishingInput)
         perf.clearPending()
         popupOverlay?.clearAll()
+        collapseCandidateGrid(rewindPage = false, refreshAfter = false)
         if (RimeEngine.ready) Rime.clearComposition()
         composing = false
         RimeEngine.syncUserData()
+    }
+
+    override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
+        if (keyCode == KeyEvent.KEYCODE_BACK && gridExpanded && event.repeatCount == 0) {
+            collapseCandidateGrid()
+            return true
+        }
+        return super.onKeyDown(keyCode, event)
+    }
+
+    private fun expandCandidateGrid() {
+        if (!composing || !RimeEngine.ready || gridExpanded) return
+        popupOverlay?.clearAll()
+        val items = candidatePager.open(rimePageSource)
+        if (items.isEmpty()) return
+        gridExpanded = true
+        candidateGrid?.show(items, preedit = Rime.preedit(), resetScroll = true)
+        updateGridVisibility()
+    }
+
+    private fun loadMoreGridCandidates() {
+        if (!gridExpanded || !RimeEngine.ready) return
+        if (candidatePager.loadMore(rimePageSource)) {
+            candidateGrid?.show(candidatePager.candidates, preedit = Rime.preedit(), resetScroll = false)
+        }
+    }
+
+    private fun onPickGridCandidate(globalIndex: Int) {
+        if (!RimeEngine.ready) return
+        gridExpanded = false
+        candidatePager.select(rimePageSource, globalIndex)
+        updateGridVisibility()
+        sync()
+    }
+
+    private fun collapseCandidateGrid(rewindPage: Boolean = true, refreshAfter: Boolean = true) {
+        if (!gridExpanded && !candidatePager.isActive) return
+        gridExpanded = false
+        if (rewindPage && RimeEngine.ready) {
+            candidatePager.close(rimePageSource)
+        } else {
+            candidatePager.clear()
+        }
+        updateGridVisibility()
+        if (refreshAfter) refresh()
+    }
+
+    private fun updateGridVisibility() {
+        bar?.visibility = if (gridExpanded) View.GONE else View.VISIBLE
+        keyboard?.visibility = if (gridExpanded) View.GONE else View.VISIBLE
+        candidateGrid?.visibility = if (gridExpanded) View.VISIBLE else View.GONE
     }
 
     private fun onKey(code: String) {
@@ -366,6 +453,9 @@ class SilanImeService : InputMethodService() {
     }
 
     private fun refresh() {
+        if (!composing && gridExpanded) {
+            collapseCandidateGrid(rewindPage = false, refreshAfter = false)
+        }
         val keyboard = keyboard ?: return
         val label = returnLabel()
         keyboard.rows = if (symbols) Layouts.symbols(zh, label) else Layouts.letters(zh, label)
@@ -379,7 +469,7 @@ class SilanImeService : InputMethodService() {
         val bar = bar ?: return
         val candidates = if (composing && RimeEngine.ready) Rime.candidates() else emptyArray()
         val preedit = if (composing && RimeEngine.ready) Rime.preedit() else ""
-        bar.show(candidates, hasMore = candidates.size >= PAGE_SIZE, preedit = preedit)
+        bar.show(candidates, preedit = preedit)
         bar.setOnboardingHint(if (showOnboardingHint) getString(R.string.idle_hint_open_settings) else null)
         bar.setStatus(if (RimeEngine.ready || !zh) "" else "正在准备词库…")
         perf.markCandidatesUpdated()

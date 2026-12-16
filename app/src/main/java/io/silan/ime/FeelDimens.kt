@@ -49,6 +49,15 @@ object FeelDimens {
     const val PREEDIT_BAR_HEIGHT_DP = 22f
     const val PREEDIT_TEXT_SIZE_SP = 12.5f
     const val PREEDIT_PAD_X_DP = 14f
+    const val CANDIDATE_EXPAND_BTN_WIDTH_DP = 44f
+    const val CANDIDATE_CHEVRON_SIZE_DP = 18f
+    const val CANDIDATE_GRID_TARGET_COL_WIDTH_DP = 82f
+    const val CANDIDATE_GRID_MIN_COLS = 4
+    const val CANDIDATE_GRID_MAX_COLS = 12
+    const val CANDIDATE_GRID_ROW_HEIGHT_PHONE_DP = 46f
+    const val CANDIDATE_GRID_ROW_HEIGHT_LANDSCAPE_DP = 38f
+    const val CANDIDATE_GRID_ROW_HEIGHT_TABLET_DP = 48f
+    const val CANDIDATE_GRID_CELL_PAD_X_DP = 11f
     const val ONBOARDING_HINT_MAX_OPENS = 3
 
     // Key preview bubble & unclipped top overflow (dp / ms)
