@@ -84,6 +84,41 @@ data class AiTimeoutPolicy(
             chunkReadMs = 2_500L,
             totalMs = 4_000L,
         )
+
+        const val VOICE_POLISH_SCALE_BASE_CHARS = 120
+        const val VOICE_POLISH_TTFT_MS_PER_EXTRA_CHAR = 3L
+        const val VOICE_POLISH_CHUNK_MS_PER_EXTRA_CHAR = 2L
+        const val VOICE_POLISH_TOTAL_MS_PER_EXTRA_CHAR = 18L
+        const val VOICE_POLISH_MAX_TTFT_MS = 8_000L
+        const val VOICE_POLISH_MAX_CHUNK_READ_MS = 5_000L
+        const val VOICE_POLISH_MAX_TOTAL_MS = 35_000L
+        const val SILAN_VOICE_POLISH_MAX_TTFT_MS = 9_000L
+        const val SILAN_VOICE_POLISH_MAX_CHUNK_READ_MS = 5_000L
+        const val SILAN_VOICE_POLISH_MAX_TOTAL_MS = 38_000L
+
+        /**
+         * Scales the voice polish timeout budget with transcript length so long 3-minute
+         * dictations have enough prefill and streaming headroom while short utterances stay fast.
+         */
+        fun forVoicePolish(transcriptChars: Int, silanPaired: Boolean = false): AiTimeoutPolicy {
+            val base = if (silanPaired) SILAN_VOICE_POLISH else VOICE_POLISH
+            val extraChars = (transcriptChars.coerceAtLeast(0) - VOICE_POLISH_SCALE_BASE_CHARS)
+                .coerceAtLeast(0)
+                .toLong()
+            if (extraChars == 0L) return base
+            val maxTtft = if (silanPaired) SILAN_VOICE_POLISH_MAX_TTFT_MS else VOICE_POLISH_MAX_TTFT_MS
+            val maxChunk = if (silanPaired) SILAN_VOICE_POLISH_MAX_CHUNK_READ_MS else VOICE_POLISH_MAX_CHUNK_READ_MS
+            val maxTotal = if (silanPaired) SILAN_VOICE_POLISH_MAX_TOTAL_MS else VOICE_POLISH_MAX_TOTAL_MS
+            return AiTimeoutPolicy(
+                connectMs = base.connectMs,
+                ttftMs = (base.ttftMs + extraChars * VOICE_POLISH_TTFT_MS_PER_EXTRA_CHAR)
+                    .coerceAtMost(maxTtft),
+                chunkReadMs = (base.chunkReadMs + extraChars * VOICE_POLISH_CHUNK_MS_PER_EXTRA_CHAR)
+                    .coerceAtMost(maxChunk),
+                totalMs = (base.totalMs + extraChars * VOICE_POLISH_TOTAL_MS_PER_EXTRA_CHAR)
+                    .coerceAtMost(maxTotal),
+            )
+        }
     }
 }
 
@@ -149,6 +184,11 @@ class OpenAiCompatBackend(
             meta = meta,
             sanitizer = sanitizer,
             listener = listener,
+            policyOverride = if (request is AiTaskRequest.VoicePolish) {
+                AiTimeoutPolicy.forVoicePolish(request.rawTranscript.length, silanPaired = false)
+            } else {
+                null
+            },
         )
     }
 
@@ -188,6 +228,7 @@ class OpenAiCompatBackend(
         meta: MetricMeta,
         sanitizer: (String) -> String,
         listener: AiStreamListener,
+        policyOverride: AiTimeoutPolicy? = null,
     ): AiCallHandle {
         val endpointUrl = AiPrefs.normalizeChatCompletionsUrl(config.baseUrl)
         if (!AiPrefs.isValidEndpointUrl(endpointUrl)) {
@@ -206,7 +247,7 @@ class OpenAiCompatBackend(
             return NOOP_HANDLE
         }
 
-        val policy = timeoutOverrides?.invoke(kind) ?: defaultTimeoutPolicy(kind)
+        val policy = timeoutOverrides?.invoke(kind) ?: policyOverride ?: defaultTimeoutPolicy(kind)
         val cacheKey = "$endpointUrl|${config.model}"
         val allowThinkingDowngradeRetry = kind != TaskKind.COMPLETE
         val allowTransientRetry = kind == TaskKind.REWRITE || kind == TaskKind.ASK_SILAN

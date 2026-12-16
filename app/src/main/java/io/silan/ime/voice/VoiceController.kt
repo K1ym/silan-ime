@@ -108,6 +108,7 @@ sealed interface VoicePhase {
         val willPolish: Boolean = false,
         val nearingMaxDuration: Boolean = false,
         val zeroAudioWarning: Boolean = false,
+        val silenceWarning: Boolean = false,
         val mode: VoiceListeningMode = VoiceListeningMode.HOLDING,
     ) : VoicePhase {
         val isLatched: Boolean
@@ -115,7 +116,8 @@ sealed interface VoicePhase {
 
         override fun toString(): String =
             "Listening(target=$target, chars=${partialText.length}, rms=$rmsLevel, " +
-                "willPolish=$willPolish, nearingMax=$nearingMaxDuration, zeroAudio=$zeroAudioWarning, mode=$mode)"
+                "willPolish=$willPolish, nearingMax=$nearingMaxDuration, zeroAudio=$zeroAudioWarning, " +
+                "silenceWarning=$silenceWarning, mode=$mode)"
     }
 
     /** Finger slid up >= 48dp; releasing here cancels and clears composing text. */
@@ -203,7 +205,8 @@ data class VoiceUiState(
  * Pure Kotlin state machine for Silan IME M4 voice input (Sections 3.3, 4.1, 4.2, 5.2-5.6, 6.3-6.4):
  * - Privacy & environment gating: hard-blocked in password/sensitive fields; local-only in incognito.
  * - Inline permission & on-demand model download gating (never pops a dialog mid-hold).
- * - Hold-to-talk capture with 60s hard cap (55s warning), RMS metering, and 500ms zero-audio probe.
+ * - Hold-to-talk and tap-latched capture with 3-minute hard cap (15s warning), 15s latched silence
+ *   auto-finish (5s warning), RMS metering, and 500ms zero-audio probe.
  * - Slide-up cancel with hysteresis (`>= 48dp` enter, `< 42dp` resume without losing words).
  * - 80ms throttled + deduplicated `setComposingText` streaming updates for editor dictation.
  * - Asynchronous ASR tail flush so the UI thread never blocks.
@@ -247,12 +250,14 @@ class VoiceController(
         val asrSession: AsrSession,
         val captureSession: AudioCaptureSession,
         val pressDownAtMs: Long,
+        var lastTextChangedAtMs: Long = pressDownAtMs,
         var maxUpwardDragDp: Float = 0f,
         var mode: VoiceListeningMode = VoiceListeningMode.PRESSING,
         var latestPartialText: String = "",
         var lastRmsLevel: Float = 0f,
         var nearingMaxDuration: Boolean = false,
         var zeroAudioDetected: Boolean = false,
+        var silenceWarning: Boolean = false,
     )
 
     private data class ActivePolishContext(
@@ -289,8 +294,12 @@ class VoiceController(
     private var pendingComposingText: String? = null
     private var composingThrottleToken: Runnable? = null
 
-    // Gesture & expiry timers
+    // Gesture, capture & expiry timers
     private var holdConfirmTimerToken: Runnable? = null
+    private var capWarningTimerToken: Runnable? = null
+    private var capFinishTimerToken: Runnable? = null
+    private var silenceWarningTimerToken: Runnable? = null
+    private var silenceFinishTimerToken: Runnable? = null
     private var toggleTimerToken: Runnable? = null
     private var undoTimerToken: Runnable? = null
     private var noticeTimerToken: Runnable? = null
@@ -485,6 +494,7 @@ class VoiceController(
             asrSession = asrSession,
             captureSession = captureSession,
             pressDownAtMs = pressDownAtMs,
+            lastTextChangedAtMs = pressDownAtMs,
             mode = VoiceListeningMode.PRESSING,
         )
         emitPhase(
@@ -497,6 +507,7 @@ class VoiceController(
             ),
         )
         scheduleHoldConfirmation(seq)
+        scheduleCaptureCapTimers(seq)
         return true
     }
 
@@ -586,9 +597,11 @@ class VoiceController(
                         willPolish = ctx.willPolish,
                         nearingMaxDuration = ctx.nearingMaxDuration,
                         zeroAudioWarning = ctx.zeroAudioDetected,
+                        silenceWarning = ctx.silenceWarning,
                         mode = VoiceListeningMode.LATCHED,
                     ),
                 )
+                scheduleLatchedSilenceTimers(ctx)
             }
             VoiceMicReleaseAction.FINISH -> beginFlush(ctx, skipPolish = false)
         }
@@ -618,7 +631,7 @@ class VoiceController(
 
     /** Cancels any active voice capture, flush, or polish (e.g. touch cancel, × button, or back key). */
     fun cancelActiveVoice() {
-        cancelHoldConfirmTimer()
+        cancelCaptureTimers()
         pendingFlushSkipPolish = false
         pendingPostFlushActions.clear()
         val ctx = activeCapture
@@ -967,11 +980,23 @@ class VoiceController(
         val ctx = activeCapture ?: return
         if (ctx.seq != seq || !state.isCapturing) return
 
+        val textChanged = partial.text.trim() != ctx.latestPartialText.trim()
         ctx.latestPartialText = partial.text
+        if (textChanged) {
+            ctx.lastTextChangedAtMs = clock.nowMs()
+            ctx.silenceWarning = false
+            if (ctx.mode == VoiceListeningMode.LATCHED) {
+                scheduleLatchedSilenceTimers(ctx)
+            }
+        }
         when (val phase = state.phase) {
             is VoicePhase.Listening -> {
-                if (phase.partialText != partial.text) {
-                    emitPhase(phase.copy(partialText = partial.text))
+                val next = phase.copy(
+                    partialText = partial.text,
+                    silenceWarning = ctx.silenceWarning,
+                )
+                if (phase != next) {
+                    emitPhase(next)
                 }
             }
             is VoicePhase.CancelPending -> {
@@ -1011,6 +1036,7 @@ class VoiceController(
     private fun handleDurationWarning(seq: Long) {
         val ctx = activeCapture ?: return
         if (ctx.seq != seq) return
+        cancelCapWarningTimer()
         ctx.nearingMaxDuration = true
         val phase = state.phase as? VoicePhase.Listening ?: return
         if (!phase.nearingMaxDuration) {
@@ -1028,19 +1054,49 @@ class VoiceController(
         }
     }
 
+    private fun handleLatchedSilenceWarning(seq: Long) {
+        val ctx = activeCapture ?: return
+        if (ctx.seq != seq || ctx.mode != VoiceListeningMode.LATCHED) return
+        ctx.silenceWarning = true
+        val phase = state.phase as? VoicePhase.Listening ?: return
+        if (!phase.silenceWarning) {
+            emitPhase(phase.copy(silenceWarning = true))
+        }
+    }
+
+    private fun handleLatchedSilenceTimeout(seq: Long) {
+        val ctx = activeCapture ?: return
+        if (ctx.seq != seq || ctx.mode != VoiceListeningMode.LATCHED) return
+        beginFlush(ctx, skipPolish = false)
+    }
+
     private fun handleCaptureError(seq: Long, error: AudioCaptureException) {
         val ctx = activeCapture ?: return
         if (ctx.seq != seq) return
+        val wasCancelPending = state.phase is VoicePhase.CancelPending
+        val savedText = if (wasCancelPending) "" else ctx.latestPartialText.trim()
         val audioMs = ctx.captureSession.capturedAudioMs
         val zeroAudio = ctx.zeroAudioDetected || ctx.captureSession.zeroAudioDetected
         activeCapture = null
         sessionSeq++
-        cancelHoldConfirmTimer()
+        cancelCaptureTimers()
         pendingFlushSkipPolish = false
         pendingPostFlushActions.clear()
         runCatching { ctx.captureSession.stopAndRelease() }
         runCatching { ctx.asrSession.cancel() }
         cancelComposingThrottle()
+
+        if (savedText.isNotEmpty()) {
+            preserveRecognizedTextOnFailure(
+                target = ctx.target,
+                rawText = savedText,
+                label = NOTICE_CAPTURE_ERROR_SAVED_RAW,
+                audioMs = audioMs,
+                zeroAudio = zeroAudio,
+            )
+            return
+        }
+
         if (ctx.target == VoiceTarget.EDITOR) {
             editorBridge.clearComposingText()
         }
@@ -1063,16 +1119,30 @@ class VoiceController(
     private fun handleAsrError(seq: Long) {
         val ctx = activeCapture ?: return
         if (ctx.seq != seq) return
+        val wasCancelPending = state.phase is VoicePhase.CancelPending
+        val savedText = if (wasCancelPending) "" else ctx.latestPartialText.trim()
         val audioMs = ctx.captureSession.capturedAudioMs
         val zeroAudio = ctx.zeroAudioDetected || ctx.captureSession.zeroAudioDetected
         activeCapture = null
         sessionSeq++
-        cancelHoldConfirmTimer()
+        cancelCaptureTimers()
         pendingFlushSkipPolish = false
         pendingPostFlushActions.clear()
         runCatching { ctx.captureSession.stopAndRelease() }
         runCatching { ctx.asrSession.cancel() }
         cancelComposingThrottle()
+
+        if (savedText.isNotEmpty()) {
+            preserveRecognizedTextOnFailure(
+                target = ctx.target,
+                rawText = savedText,
+                label = NOTICE_ASR_ERROR_SAVED_RAW,
+                audioMs = audioMs,
+                zeroAudio = zeroAudio,
+            )
+            return
+        }
+
         if (ctx.target == VoiceTarget.EDITOR) {
             editorBridge.clearComposingText()
         }
@@ -1087,12 +1157,44 @@ class VoiceController(
         showTemporaryNotice("语音识别失败，请重试", NOTICE_TIMEOUT_MS, isError = true)
     }
 
+    private fun preserveRecognizedTextOnFailure(
+        target: VoiceTarget,
+        rawText: String,
+        label: String,
+        audioMs: Long,
+        zeroAudio: Boolean,
+    ) {
+        if (target == VoiceTarget.ASK_PANEL) {
+            logVoiceMetric(
+                target = VoiceTarget.ASK_PANEL,
+                asr = null,
+                audioMs = audioMs,
+                rawChars = rawText.length,
+                polishMs = null,
+                outcome = VoiceOutcome.FALLBACK_ERROR,
+                zeroAudioFlag = zeroAudio,
+            )
+            emitPhase(VoicePhase.Idle)
+            onAskPanelTranscriptReady(rawText)
+            return
+        }
+        commitRawWithUndo(
+            rawText = rawText,
+            label = label,
+            asr = null,
+            audioMs = audioMs,
+            polishMs = null,
+            outcome = VoiceOutcome.FALLBACK_ERROR,
+            zeroAudioFlag = zeroAudio,
+        )
+    }
+
     private fun cancelCaptureAndShowNotice(ctx: ActiveCaptureContext) {
         val audioMs = ctx.captureSession.capturedAudioMs
         val zeroAudio = ctx.zeroAudioDetected || ctx.captureSession.zeroAudioDetected
         activeCapture = null
         sessionSeq++
-        cancelHoldConfirmTimer()
+        cancelCaptureTimers()
         pendingFlushSkipPolish = false
         pendingPostFlushActions.clear()
         runCatching { ctx.captureSession.stopAndRelease() }
@@ -1114,7 +1216,7 @@ class VoiceController(
 
     private fun beginFlush(ctx: ActiveCaptureContext, skipPolish: Boolean = false) {
         activeCapture = null
-        cancelHoldConfirmTimer()
+        cancelCaptureTimers()
         pendingFlushSkipPolish = skipPolish
         // Close and release AudioRecord immediately before running tail flush.
         runCatching { ctx.captureSession.stopAndRelease() }
@@ -1123,6 +1225,7 @@ class VoiceController(
         val seq = ctx.seq
         val captureAudioMs = ctx.captureSession.capturedAudioMs
         val zeroAudio = ctx.zeroAudioDetected || ctx.captureSession.zeroAudioDetected
+        val fallbackPartialText = ctx.latestPartialText.trim()
 
         emitPhase(VoicePhase.Flushing(target = ctx.target, partialText = ctx.latestPartialText))
 
@@ -1137,6 +1240,7 @@ class VoiceController(
                     seq = seq,
                     target = ctx.target,
                     finalResult = result,
+                    fallbackPartialText = fallbackPartialText,
                     captureAudioMs = captureAudioMs,
                     zeroAudioFlag = zeroAudio,
                     skipPolish = skipPolish,
@@ -1152,12 +1256,60 @@ class VoiceController(
         seq: Long,
         target: VoiceTarget,
         finalResult: Result<AsrFinalResult>,
+        fallbackPartialText: String,
         captureAudioMs: Long,
         zeroAudioFlag: Boolean,
         skipPolish: Boolean = false,
     ) {
+        if (finalResult.isFailure) {
+            if (fallbackPartialText.isNotEmpty()) {
+                if (target == VoiceTarget.EDITOR && skipPolish) {
+                    awaitingSelfEditSelectionAck = true
+                    editorBridge.commitText(fallbackPartialText)
+                    onTextFinalized(fallbackPartialText, false)
+                    logVoiceMetric(
+                        target = VoiceTarget.EDITOR,
+                        asr = null,
+                        audioMs = captureAudioMs,
+                        rawChars = fallbackPartialText.length,
+                        polishMs = null,
+                        outcome = VoiceOutcome.FALLBACK_ERROR,
+                        zeroAudioFlag = zeroAudioFlag,
+                    )
+                    emitPhase(VoicePhase.Idle)
+                } else {
+                    preserveRecognizedTextOnFailure(
+                        target = target,
+                        rawText = fallbackPartialText,
+                        label = NOTICE_ASR_ERROR_SAVED_RAW,
+                        audioMs = captureAudioMs,
+                        zeroAudio = zeroAudioFlag,
+                    )
+                }
+                return
+            }
+            if (target == VoiceTarget.EDITOR) {
+                editorBridge.clearComposingText()
+            }
+            logVoiceMetric(
+                target = target,
+                asr = null,
+                audioMs = captureAudioMs,
+                rawChars = 0,
+                polishMs = null,
+                outcome = VoiceOutcome.EMPTY,
+                zeroAudioFlag = zeroAudioFlag,
+            )
+            if (skipPolish) {
+                emitPhase(VoicePhase.Idle)
+            } else {
+                showTemporaryNotice("语音识别失败，请重试", NOTICE_TIMEOUT_MS, isError = true)
+            }
+            return
+        }
+
         val asr = finalResult.getOrNull()
-        val rawText = asr?.text?.trim().orEmpty()
+        val rawText = asr?.text?.trim().orEmpty().ifEmpty { fallbackPartialText }
         val audioMs = maxOf(asr?.audioMs ?: 0L, captureAudioMs)
 
         if (rawText.isEmpty()) {
@@ -1241,6 +1393,19 @@ class VoiceController(
             return
         }
 
+        if (rawText.length > EditorSensitivity.VOICE_POLISH_MAX_TRANSCRIPT_CHARS) {
+            commitRawWithUndo(
+                rawText = rawText,
+                label = NOTICE_OVER_LIMIT_SAVED_RAW,
+                asr = asr,
+                audioMs = audioMs,
+                polishMs = null,
+                outcome = VoiceOutcome.FALLBACK_GUARD,
+                zeroAudioFlag = zeroAudioFlag,
+            )
+            return
+        }
+
         val backend = backendProvider()
         if (backend == null) {
             commitRawWithUndo(
@@ -1311,94 +1476,113 @@ class VoiceController(
         activePolish = polishContext
 
         val streamBuffer = StringBuilder()
-        val returnedHandle = backend.stream(
-            request = request,
-            listener = object : AiStreamListener {
-                override fun onDelta(textChunk: String) {
-                    if (textChunk.isNotEmpty()) {
-                        streamBuffer.append(textChunk)
-                    }
-                }
-
-                override fun onComplete(result: AiCompletedResult) {
-                    scheduler.postMain {
-                        if (seq != sessionSeq) return@postMain
-                        val currentPolish = activePolish
-                        if (currentPolish == null || currentPolish.seq != seq) return@postMain
-                        activePolish = null
-
-                        val polishMs = (clock.nowMs() - polishStartMs).coerceAtLeast(0L)
-                        val modelOutput = result.fullText.ifEmpty { streamBuffer.toString() }
-                        val sanitized = AiOutputSanitizer.sanitizeVoicePolish(modelOutput, rawText)
-                        if (sanitized == null) {
-                            commitRawWithUndo(
-                                rawText = rawText,
-                                label = "已保留原话",
-                                asr = asr,
-                                audioMs = audioMs,
-                                polishMs = polishMs,
-                                outcome = VoiceOutcome.FALLBACK_GUARD,
-                                zeroAudioFlag = zeroAudioFlag,
-                            )
-                            return@postMain
+        val returnedHandle = try {
+            backend.stream(
+                request = request,
+                listener = object : AiStreamListener {
+                    override fun onDelta(textChunk: String) {
+                        if (textChunk.isNotEmpty()) {
+                            streamBuffer.append(textChunk)
                         }
+                    }
 
-                        if (sanitized == rawText) {
-                            commitRawWithUndo(
-                                rawText = rawText,
-                                label = VoicePhase.DEFAULT_RAW_COMMITTED_LABEL,
+                    override fun onComplete(result: AiCompletedResult) {
+                        scheduler.postMain {
+                            if (seq != sessionSeq) return@postMain
+                            val currentPolish = activePolish
+                            if (currentPolish == null || currentPolish.seq != seq) return@postMain
+                            activePolish = null
+
+                            val polishMs = (clock.nowMs() - polishStartMs).coerceAtLeast(0L)
+                            val modelOutput = result.fullText.ifEmpty { streamBuffer.toString() }
+                            val sanitized = AiOutputSanitizer.sanitizeVoicePolish(modelOutput, rawText)
+                            if (sanitized == null) {
+                                commitRawWithUndo(
+                                    rawText = rawText,
+                                    label = NOTICE_POLISH_FAILED_SAVED_RAW,
+                                    asr = asr,
+                                    audioMs = audioMs,
+                                    polishMs = polishMs,
+                                    outcome = VoiceOutcome.FALLBACK_GUARD,
+                                    zeroAudioFlag = zeroAudioFlag,
+                                )
+                                return@postMain
+                            }
+
+                            if (sanitized == rawText) {
+                                commitRawWithUndo(
+                                    rawText = rawText,
+                                    label = VoicePhase.DEFAULT_RAW_COMMITTED_LABEL,
+                                    asr = asr,
+                                    audioMs = audioMs,
+                                    polishMs = polishMs,
+                                    outcome = VoiceOutcome.POLISHED,
+                                    zeroAudioFlag = zeroAudioFlag,
+                                )
+                                return@postMain
+                            }
+
+                            awaitingSelfEditSelectionAck = true
+                            editorBridge.commitText(sanitized)
+                            onTextFinalized(sanitized, true)
+                            logVoiceMetric(
+                                target = VoiceTarget.EDITOR,
                                 asr = asr,
                                 audioMs = audioMs,
+                                rawChars = rawText.length,
                                 polishMs = polishMs,
                                 outcome = VoiceOutcome.POLISHED,
                                 zeroAudioFlag = zeroAudioFlag,
                             )
-                            return@postMain
+                            activateTidiedToggle(rawText = rawText, polishedText = sanitized)
                         }
-
-                        awaitingSelfEditSelectionAck = true
-                        editorBridge.commitText(sanitized)
-                        onTextFinalized(sanitized, true)
-                        logVoiceMetric(
-                            target = VoiceTarget.EDITOR,
-                            asr = asr,
-                            audioMs = audioMs,
-                            rawChars = rawText.length,
-                            polishMs = polishMs,
-                            outcome = VoiceOutcome.POLISHED,
-                            zeroAudioFlag = zeroAudioFlag,
-                        )
-                        activateTidiedToggle(rawText = rawText, polishedText = sanitized)
                     }
-                }
 
-                override fun onError(error: AiError) {
-                    scheduler.postMain {
-                        if (seq != sessionSeq) return@postMain
-                        val currentPolish = activePolish
-                        if (currentPolish == null || currentPolish.seq != seq) return@postMain
-                        activePolish = null
-                        if (error is AiError.Cancelled) return@postMain
+                    override fun onError(error: AiError) {
+                        scheduler.postMain {
+                            if (seq != sessionSeq) return@postMain
+                            val currentPolish = activePolish
+                            if (currentPolish == null || currentPolish.seq != seq) return@postMain
+                            activePolish = null
 
-                        val polishMs = (clock.nowMs() - polishStartMs).coerceAtLeast(0L)
-                        val outcome = if (error is AiError.Timeout) {
-                            VoiceOutcome.FALLBACK_TIMEOUT
-                        } else {
-                            VoiceOutcome.FALLBACK_ERROR
+                            // Controller-initiated cancels always invalidate sessionSeq first,
+                            // so any error (including an unexpected Cancelled) reaching here must
+                            // commit raw text instead of leaving the strip stuck in Polishing.
+                            val polishMs = (clock.nowMs() - polishStartMs).coerceAtLeast(0L)
+                            val (outcome, label) = if (error is AiError.Timeout) {
+                                VoiceOutcome.FALLBACK_TIMEOUT to NOTICE_POLISH_TIMEOUT_SAVED_RAW
+                            } else {
+                                VoiceOutcome.FALLBACK_ERROR to NOTICE_POLISH_FAILED_SAVED_RAW
+                            }
+                            commitRawWithUndo(
+                                rawText = rawText,
+                                label = label,
+                                asr = asr,
+                                audioMs = audioMs,
+                                polishMs = polishMs,
+                                outcome = outcome,
+                                zeroAudioFlag = zeroAudioFlag,
+                            )
                         }
-                        commitRawWithUndo(
-                            rawText = rawText,
-                            label = "已保留原话",
-                            asr = asr,
-                            audioMs = audioMs,
-                            polishMs = polishMs,
-                            outcome = outcome,
-                            zeroAudioFlag = zeroAudioFlag,
-                        )
                     }
-                }
-            },
-        )
+                },
+            )
+        } catch (_: Throwable) {
+            if (activePolish === polishContext) {
+                activePolish = null
+                val polishMs = (clock.nowMs() - polishStartMs).coerceAtLeast(0L)
+                commitRawWithUndo(
+                    rawText = rawText,
+                    label = NOTICE_POLISH_FAILED_SAVED_RAW,
+                    asr = asr,
+                    audioMs = audioMs,
+                    polishMs = polishMs,
+                    outcome = VoiceOutcome.FALLBACK_ERROR,
+                    zeroAudioFlag = zeroAudioFlag,
+                )
+            }
+            return
+        }
 
         if (activePolish === polishContext) {
             polishContext.callHandle = returnedHandle
@@ -1518,7 +1702,7 @@ class VoiceController(
         clearComposingInEditor: Boolean,
         logCancelled: Boolean,
     ) {
-        cancelHoldConfirmTimer()
+        cancelCaptureTimers()
         pendingFlushSkipPolish = false
         pendingPostFlushActions.clear()
         val ctx = activeCapture
@@ -1674,6 +1858,91 @@ class VoiceController(
         holdConfirmTimerToken = null
     }
 
+    private fun scheduleCaptureCapTimers(seq: Long) {
+        cancelCaptureCapTimers()
+        val warningAtMs = VoiceDictationTiming.capWarningAtMs()
+        if (warningAtMs > 0L) {
+            capWarningTimerToken = scheduler.postDelayed(warningAtMs) {
+                capWarningTimerToken = null
+                handleDurationWarning(seq)
+            }
+        }
+        capFinishTimerToken = scheduler.postDelayed(VoiceDictationTiming.MAX_CAPTURE_DURATION_MS) {
+            capFinishTimerToken = null
+            handleMaxDurationReached(seq)
+        }
+    }
+
+    private fun cancelCapWarningTimer() {
+        capWarningTimerToken?.let(scheduler::cancel)
+        capWarningTimerToken = null
+    }
+
+    private fun cancelCaptureCapTimers() {
+        cancelCapWarningTimer()
+        capFinishTimerToken?.let(scheduler::cancel)
+        capFinishTimerToken = null
+    }
+
+    private fun scheduleLatchedSilenceTimers(ctx: ActiveCaptureContext) {
+        cancelSilenceTimers()
+        if (ctx.mode != VoiceListeningMode.LATCHED) return
+        val seq = ctx.seq
+        val nowMs = clock.nowMs()
+        when (
+            VoiceDictationTiming.resolveSilenceState(
+                mode = ctx.mode,
+                nowMs = nowMs,
+                lastActivityAtMs = ctx.lastTextChangedAtMs,
+            )
+        ) {
+            VoiceSilenceState.AUTO_FINISH -> {
+                handleLatchedSilenceTimeout(seq)
+                return
+            }
+            VoiceSilenceState.WARNING -> {
+                handleLatchedSilenceWarning(seq)
+            }
+            VoiceSilenceState.ACTIVE -> {
+                val warnDelay = VoiceDictationTiming.delayUntilSilenceWarningMs(
+                    mode = ctx.mode,
+                    nowMs = nowMs,
+                    lastActivityAtMs = ctx.lastTextChangedAtMs,
+                )
+                if (warnDelay != null) {
+                    silenceWarningTimerToken = scheduler.postDelayed(warnDelay) {
+                        silenceWarningTimerToken = null
+                        handleLatchedSilenceWarning(seq)
+                    }
+                }
+            }
+        }
+        val finishDelay = VoiceDictationTiming.delayUntilSilenceFinishMs(
+            mode = ctx.mode,
+            nowMs = nowMs,
+            lastActivityAtMs = ctx.lastTextChangedAtMs,
+        )
+        if (finishDelay != null) {
+            silenceFinishTimerToken = scheduler.postDelayed(finishDelay) {
+                silenceFinishTimerToken = null
+                handleLatchedSilenceTimeout(seq)
+            }
+        }
+    }
+
+    private fun cancelSilenceTimers() {
+        silenceWarningTimerToken?.let(scheduler::cancel)
+        silenceWarningTimerToken = null
+        silenceFinishTimerToken?.let(scheduler::cancel)
+        silenceFinishTimerToken = null
+    }
+
+    private fun cancelCaptureTimers() {
+        cancelHoldConfirmTimer()
+        cancelCaptureCapTimers()
+        cancelSilenceTimers()
+    }
+
     private fun cancelToggleTimer() {
         toggleTimerToken?.let(scheduler::cancel)
         toggleTimerToken = null
@@ -1690,7 +1959,7 @@ class VoiceController(
     }
 
     private fun cancelAllTimers() {
-        cancelHoldConfirmTimer()
+        cancelCaptureTimers()
         cancelComposingThrottle()
         cancelToggleTimer()
         cancelUndoTimer()
@@ -1716,6 +1985,11 @@ class VoiceController(
         const val RAW_UNDO_TIMEOUT_MS = 5_000L
         const val NOTICE_TIMEOUT_MS = 2_000L
         const val CANCEL_NOTICE_TIMEOUT_MS = 1_000L
+        const val NOTICE_POLISH_FAILED_SAVED_RAW = "整理失败，已保留原话"
+        const val NOTICE_POLISH_TIMEOUT_SAVED_RAW = "整理超时，已保留原话"
+        const val NOTICE_OVER_LIMIT_SAVED_RAW = "文本较长，已保留原话"
+        const val NOTICE_CAPTURE_ERROR_SAVED_RAW = "录音中断，已保留原话"
+        const val NOTICE_ASR_ERROR_SAVED_RAW = "识别中断，已保留原话"
         private const val RMS_CHANGE_EPSILON = 0.01f
 
         private val DEFAULT_FLUSH_EXECUTOR: Executor by lazy {

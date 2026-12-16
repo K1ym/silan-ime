@@ -962,34 +962,56 @@ class AskSilanPanel(
                 }
                 isLatched -> {
                     val finishHint = VoiceBarPresentation.latchedFinishHint(zhMode)
+                    val silenceHint = VoiceBarPresentation.latchedSilenceWarningHint(zhMode)
                     when {
                         state.hearingZeroAudioWarning -> {
                             instructionEntryText.ellipsize = TextUtils.TruncateAt.END
                             instructionEntryText.typeface = ImeTypefaces.medium
                             instructionEntryText.setTextColor(palette.warnInk)
                             instructionEntryText.text = "未检测到声音，请检查麦克风"
+                            instructionEntryHint.text = finishHint
+                            instructionEntryHint.visibility = View.VISIBLE
                         }
                         state.hearingNearingMaxDuration -> {
                             instructionEntryText.ellipsize = TextUtils.TruncateAt.END
                             instructionEntryText.typeface = ImeTypefaces.medium
                             instructionEntryText.setTextColor(palette.warnInk)
                             instructionEntryText.text = "即将到达单次上限"
+                            instructionEntryHint.text = finishHint
+                            instructionEntryHint.visibility = View.VISIBLE
+                        }
+                        state.hearingSilenceWarning && state.hearingText.isNotBlank() -> {
+                            instructionEntryText.ellipsize = TextUtils.TruncateAt.START
+                            instructionEntryText.typeface = ImeTypefaces.regular
+                            instructionEntryText.setTextColor(palette.ink)
+                            instructionEntryText.text = "${state.hearingText}…"
+                            instructionEntryHint.text = silenceHint
+                            instructionEntryHint.visibility = View.VISIBLE
+                        }
+                        state.hearingSilenceWarning -> {
+                            instructionEntryText.ellipsize = TextUtils.TruncateAt.END
+                            instructionEntryText.typeface = ImeTypefaces.regular
+                            instructionEntryText.setTextColor(palette.ink2)
+                            instructionEntryText.text = silenceHint
+                            instructionEntryHint.visibility = View.GONE
                         }
                         state.hearingText.isNotBlank() -> {
                             instructionEntryText.ellipsize = TextUtils.TruncateAt.START
                             instructionEntryText.typeface = ImeTypefaces.regular
                             instructionEntryText.setTextColor(palette.ink)
                             instructionEntryText.text = "${state.hearingText}…"
+                            instructionEntryHint.text = finishHint
+                            instructionEntryHint.visibility = View.VISIBLE
                         }
                         else -> {
                             instructionEntryText.ellipsize = TextUtils.TruncateAt.END
                             instructionEntryText.typeface = ImeTypefaces.regular
                             instructionEntryText.setTextColor(palette.ink2)
                             instructionEntryText.text = if (zhMode) "正在听…" else "Listening…"
+                            instructionEntryHint.text = finishHint
+                            instructionEntryHint.visibility = View.VISIBLE
                         }
                     }
-                    instructionEntryHint.text = finishHint
-                    instructionEntryHint.visibility = View.VISIBLE
                 }
                 state.hearingZeroAudioWarning -> {
                     instructionEntryText.ellipsize = TextUtils.TruncateAt.END

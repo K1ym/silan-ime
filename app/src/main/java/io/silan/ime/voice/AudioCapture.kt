@@ -36,10 +36,10 @@ interface AudioCaptureListener {
      */
     fun onZeroAudioDetected() {}
 
-    /** Called once at 55s to warn that the 60s single-utterance cap is approaching. */
+    /** Called once 15s before the 3-minute single-utterance cap to warn that the cap is approaching. */
     fun onDurationWarning(elapsedMs: Long, maxDurationMs: Long) {}
 
-    /** Called once when the 60s hard cap is hit; AudioRecord is already stopped & released. */
+    /** Called once when the 3-minute hard cap is hit; AudioRecord is already stopped & released. */
     fun onMaxDurationReached(elapsedMs: Long) {}
 
     /** Called when AudioRecord fails to initialize, start, or read. */
@@ -101,8 +101,9 @@ internal class ZeroAudioProbe(
 object AudioCaptureConstants {
     const val SAMPLE_RATE_HZ = 16_000
     const val FRAME_SAMPLES = 640 // 40 ms chunks at 16 kHz
-    const val MAX_DURATION_MS = 60_000L
-    const val WARNING_DURATION_MS = 55_000L
+    const val MAX_DURATION_MS = VoiceDictationTiming.MAX_CAPTURE_DURATION_MS
+    const val WARNING_LEAD_MS = VoiceDictationTiming.CAP_WARNING_LEAD_MS
+    const val WARNING_DURATION_MS = VoiceDictationTiming.CAP_WARNING_AT_MS
     const val ZERO_AUDIO_PROBE_MS = 500
     const val ZERO_AUDIO_PROBE_SAMPLES = (SAMPLE_RATE_HZ * ZERO_AUDIO_PROBE_MS) / 1000 // 8,000 samples
     const val RMS_EMIT_INTERVAL_MS = 66L // ~15 FPS
@@ -132,8 +133,8 @@ object AudioCaptureConstants {
  *
  * Compliance invariants:
  * - Never calls `AudioManager.requestAudioFocus()` (Android 15 non-top-app restriction).
- * - Only opened while the user holds the mic button in a visible IME window; hard-capped at 60s.
- * - Immediately stops and releases [AudioRecord] on release, cancel, error, or 60s cap.
+ * - Only opened while capturing voice in a visible IME window; hard-capped at 3 minutes.
+ * - Immediately stops and releases [AudioRecord] on release, cancel, error, or 3-minute cap.
  * - Includes the 500ms zero-audio probe to detect Android 14-16 OEM silent muting.
  */
 class AndroidAudioCapture(
@@ -319,15 +320,30 @@ class AndroidAudioCapture(
                         listener.onRmsLevel(AudioCaptureConstants.computeNormalizedRms(buffer, read))
                     }
 
-                    if (!warningEmitted && warningDurationMs in 1L until maxDurationMs && elapsedMs >= warningDurationMs) {
-                        warningEmitted = true
-                        listener.onDurationWarning(elapsedMs, maxDurationMs)
+                    val warningLeadMs = if (warningDurationMs in 1L until maxDurationMs) {
+                        maxDurationMs - warningDurationMs
+                    } else {
+                        0L
                     }
-
-                    if (maxDurationMs > 0L && elapsedMs >= maxDurationMs) {
-                        hitMaxDuration = true
-                        activeFlag.set(false)
-                        break
+                    when (
+                        VoiceDictationTiming.resolveCaptureCapState(
+                            elapsedMs = elapsedMs,
+                            maxDurationMs = maxDurationMs,
+                            warningLeadMs = warningLeadMs,
+                        )
+                    ) {
+                        VoiceCaptureCapState.NEARING_CAP -> {
+                            if (!warningEmitted) {
+                                warningEmitted = true
+                                listener.onDurationWarning(elapsedMs, maxDurationMs)
+                            }
+                        }
+                        VoiceCaptureCapState.CAP_REACHED -> {
+                            hitMaxDuration = true
+                            activeFlag.set(false)
+                            break
+                        }
+                        VoiceCaptureCapState.NORMAL -> Unit
                     }
                 }
             } catch (t: Throwable) {

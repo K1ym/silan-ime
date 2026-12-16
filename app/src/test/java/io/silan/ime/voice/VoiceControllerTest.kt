@@ -289,7 +289,10 @@ class VoiceControllerTest {
             env.backend.calls.single().error(AiError.Timeout("ttft"))
 
             assertEquals("明天开会记得带电脑", env.editor.committedText)
-            assertTrue(env.controller.state.phase is VoicePhase.RawCommittedUndo)
+            assertEquals(
+                VoicePhase.RawCommittedUndo("明天开会记得带电脑", VoiceController.NOTICE_POLISH_TIMEOUT_SAVED_RAW),
+                env.controller.state.phase,
+            )
             assertTrue(env.voiceLogs.single().contains("outcome=fallback_timeout"))
         }
 
@@ -301,7 +304,25 @@ class VoiceControllerTest {
             env.backend.calls.single().error(AiError.NetworkOffline())
 
             assertEquals("发一下链接", env.editor.committedText)
-            assertTrue(env.controller.state.phase is VoicePhase.RawCommittedUndo)
+            assertEquals(
+                VoicePhase.RawCommittedUndo("发一下链接", VoiceController.NOTICE_POLISH_FAILED_SAVED_RAW),
+                env.controller.state.phase,
+            )
+            assertTrue(env.voiceLogs.single().contains("outcome=fallback_error"))
+        }
+
+        // 2b. Unexpected backend Cancelled error during Polish must commit raw instead of sticking
+        run {
+            val env = TestEnv()
+            env.controller.onEditorChanged(CHAT_SIGNAL, aiConfigured = true, autoPolishEnabled = true)
+            env.dictateUntilPolishing("意外取消也要保留原话")
+            env.backend.calls.single().error(AiError.Cancelled())
+
+            assertEquals("意外取消也要保留原话", env.editor.committedText)
+            assertEquals(
+                VoicePhase.RawCommittedUndo("意外取消也要保留原话", VoiceController.NOTICE_POLISH_FAILED_SAVED_RAW),
+                env.controller.state.phase,
+            )
             assertTrue(env.voiceLogs.single().contains("outcome=fallback_error"))
         }
 
@@ -467,19 +488,22 @@ class VoiceControllerTest {
 
     @Test
     fun durationWarningMaxCapZeroAudioProbeAndAskPanelBypassPolish() {
-        // 1. 55s warning, zero-audio probe, and 60s hard cap auto-flushing.
+        // 1. 165s warning (15s before 3-min cap), zero-audio probe, and 180s hard cap auto-flushing.
         run {
             val env = TestEnv()
             env.controller.onEditorChanged(CHAT_SIGNAL, aiConfigured = true, autoPolishEnabled = true)
             assertTrue(env.controller.onMicPressDown())
             env.capture.lastListener!!.onZeroAudioDetected()
             assertTrue((env.controller.state.phase as VoicePhase.Listening).zeroAudioWarning)
-            env.capture.lastListener!!.onDurationWarning(55_000L, 60_000L)
+            env.capture.lastListener!!.onDurationWarning(
+                AudioCaptureConstants.WARNING_DURATION_MS,
+                AudioCaptureConstants.MAX_DURATION_MS,
+            )
             assertTrue((env.controller.state.phase as VoicePhase.Listening).nearingMaxDuration)
 
             // Empty result with zero-audio probe tripped surfaces actionable mic permission notice.
-            env.asr.nextFinalResult = sampleFinal("", audioMs = 60_000L)
-            env.capture.lastListener!!.onMaxDurationReached(60_000L)
+            env.asr.nextFinalResult = sampleFinal("", audioMs = AudioCaptureConstants.MAX_DURATION_MS)
+            env.capture.lastListener!!.onMaxDurationReached(AudioCaptureConstants.MAX_DURATION_MS)
             assertTrue(env.capture.lastSession!!.stopped)
             val notice = env.controller.state.phase as VoicePhase.Notice
             assertTrue(notice.isError)
@@ -740,7 +764,7 @@ class VoiceControllerTest {
     }
 
     @Test
-    fun latchedSixtySecondCapFinishesNormally() {
+    fun latchedThreeMinuteCapWarnsAt165sAndFinishesNormallyAt180s() {
         val env = TestEnv()
         env.controller.onEditorChanged(CHAT_SIGNAL, aiConfigured = true, autoPolishEnabled = true)
         assertTrue(env.controller.onMicPressDown())
@@ -748,17 +772,260 @@ class VoiceControllerTest {
         env.controller.onMicRelease()
         assertTrue(env.controller.state.isLatchedListening)
 
-        env.capture.lastListener!!.onDurationWarning(55_000L, AudioCaptureConstants.MAX_DURATION_MS)
+        env.capture.lastListener!!.onDurationWarning(
+            AudioCaptureConstants.WARNING_DURATION_MS,
+            AudioCaptureConstants.MAX_DURATION_MS,
+        )
         val warned = env.controller.state.phase as VoicePhase.Listening
         assertTrue(warned.nearingMaxDuration)
         assertEquals(VoiceListeningMode.LATCHED, warned.mode)
 
-        env.asr.nextFinalResult = sampleFinal("六十秒上限自动结束", audioMs = AudioCaptureConstants.MAX_DURATION_MS)
+        env.asr.nextFinalResult = sampleFinal("三分钟上限自动结束", audioMs = AudioCaptureConstants.MAX_DURATION_MS)
         env.capture.lastListener!!.onMaxDurationReached(AudioCaptureConstants.MAX_DURATION_MS)
 
         assertTrue(env.capture.lastSession!!.stopped)
         assertTrue(env.asr.lastSession!!.flushed)
-        assertEquals(VoicePhase.Polishing("六十秒上限自动结束"), env.controller.state.phase)
+        assertEquals(VoicePhase.Polishing("三分钟上限自动结束"), env.controller.state.phase)
+    }
+
+    @Test
+    fun latchedAutoFinishesAfter15sWithNoNewTextAndIgnoresBackgroundRmsNoise() {
+        // Case 1: Nothing recognized yet -> warns at 10s from capture start, auto-finishes at 15s with 「没听清」.
+        run {
+            val env = TestEnv()
+            env.controller.onEditorChanged(CHAT_SIGNAL, aiConfigured = true, autoPolishEnabled = true)
+            assertTrue(env.controller.onMicPressDown())
+            env.clock.advanceBy(100L)
+            env.controller.onMicRelease()
+            assertTrue(env.controller.state.isLatchedListening)
+
+            // Background noise RMS spikes must NOT reset the silence timer.
+            env.clock.advanceBy(5_000L)
+            env.capture.lastListener!!.onRmsLevel(0.85f)
+            env.clock.advanceBy(4_899L) // 9,999ms since capture start
+            assertFalse((env.controller.state.phase as VoicePhase.Listening).silenceWarning)
+
+            // At 10,000ms (5s before timeout): silence warning appears.
+            env.clock.advanceBy(1L)
+            val warned = env.controller.state.phase as VoicePhase.Listening
+            assertTrue(warned.silenceWarning)
+            assertEquals(VoiceListeningMode.LATCHED, warned.mode)
+
+            // Another RMS spike during warning must NOT clear it or delay timeout.
+            env.capture.lastListener!!.onRmsLevel(0.95f)
+            env.clock.advanceBy(4_999L) // 14,999ms since capture start
+            assertTrue((env.controller.state.phase as VoicePhase.Listening).silenceWarning)
+
+            // At 15,000ms: auto-finishes via normal flush -> 「没听清」 when empty.
+            env.asr.nextFinalResult = sampleFinal("")
+            env.clock.advanceBy(1L)
+            assertTrue(env.capture.lastSession!!.stopped)
+            assertTrue(env.asr.lastSession!!.flushed)
+            assertEquals(VoicePhase.Notice("没听清", isError = false), env.controller.state.phase)
+        }
+
+        // Case 2: Recognized text then 15s silence -> finishes like a second tap (flush -> polish).
+        run {
+            val env = TestEnv()
+            env.controller.onEditorChanged(CHAT_SIGNAL, aiConfigured = true, autoPolishEnabled = true)
+            assertTrue(env.controller.onMicPressDown())
+            env.clock.advanceBy(100L)
+            env.controller.onMicRelease()
+
+            env.clock.advanceBy(2_000L)
+            env.asr.lastSession!!.emitPartial("明天下午三点开会")
+            env.asr.nextFinalResult = sampleFinal("明天下午三点开会")
+
+            // 9,999ms after text change: no warning yet.
+            env.clock.advanceBy(9_999L)
+            assertFalse((env.controller.state.phase as VoicePhase.Listening).silenceWarning)
+
+            // 10,000ms after text change: silence warning appears.
+            env.clock.advanceBy(1L)
+            assertTrue((env.controller.state.phase as VoicePhase.Listening).silenceWarning)
+
+            // 15,000ms after text change: finishes -> enters Polishing -> commits polished text.
+            env.clock.advanceBy(5_000L)
+            assertTrue(env.capture.lastSession!!.stopped)
+            assertTrue(env.asr.lastSession!!.flushed)
+            assertEquals(VoicePhase.Polishing("明天下午三点开会"), env.controller.state.phase)
+
+            env.backend.calls.single().complete("明天下午三点开会。")
+            assertEquals("明天下午三点开会。", env.editor.committedText)
+            assertTrue(env.controller.state.phase is VoicePhase.TidiedToggle)
+        }
+    }
+
+    @Test
+    fun changingRecognizedTextResetsLatchedSilenceTimerWhileDuplicatesDoNot() {
+        val env = TestEnv()
+        env.controller.onEditorChanged(CHAT_SIGNAL, aiConfigured = true, autoPolishEnabled = true)
+        assertTrue(env.controller.onMicPressDown())
+        env.clock.advanceBy(100L)
+        env.controller.onMicRelease()
+
+        // Speak at 8s, then keep updating every 8s -> never triggers warning or auto-finish.
+        env.clock.advanceBy(7_900L)
+        env.asr.lastSession!!.emitPartial("第一句")
+        env.clock.advanceBy(8_000L)
+        assertFalse((env.controller.state.phase as VoicePhase.Listening).silenceWarning)
+        env.asr.lastSession!!.emitPartial("第一句第二句")
+
+        // Let warning appear at +10s after "第一句第二句".
+        env.clock.advanceBy(10_000L)
+        assertTrue((env.controller.state.phase as VoicePhase.Listening).silenceWarning)
+
+        // Duplicate identical partial must NOT clear warning or reset the timer.
+        env.clock.advanceBy(2_000L)
+        env.asr.lastSession!!.emitPartial("第一句第二句")
+        assertTrue((env.controller.state.phase as VoicePhase.Listening).silenceWarning)
+
+        // Speaking new text at +13s clears the warning and resets the full 15s window.
+        env.clock.advanceBy(1_000L)
+        env.asr.lastSession!!.emitPartial("第一句第二句第三句")
+        val resumed = env.controller.state.phase as VoicePhase.Listening
+        assertFalse(resumed.silenceWarning)
+        assertEquals("第一句第二句第三句", resumed.partialText)
+
+        // Advancing 14s after the new text stays active (well past the original 15s deadline).
+        env.clock.advanceBy(14_000L)
+        assertTrue((env.controller.state.phase as VoicePhase.Listening).silenceWarning)
+        assertTrue(env.capture.lastSession!!.isActive)
+
+        // One more second hits 15s since last text change -> auto-finishes.
+        env.asr.nextFinalResult = sampleFinal("第一句第二句第三句")
+        env.clock.advanceBy(1_000L)
+        assertTrue(env.capture.lastSession!!.stopped)
+        assertEquals(VoicePhase.Polishing("第一句第二句第三句"), env.controller.state.phase)
+    }
+
+    @Test
+    fun holdModeNeverAutoFinishesOnSilenceAndStillRespectsThreeMinuteCap() {
+        val env = TestEnv()
+        env.controller.onEditorChanged(CHAT_SIGNAL, aiConfigured = true, autoPolishEnabled = true)
+        assertTrue(env.controller.onMicPressDown())
+
+        // Cross into confirmed hold mode at 300ms.
+        env.clock.advanceBy(VoiceMicGesture.TAP_MAX_DURATION_MS)
+        assertEquals(VoiceListeningMode.HOLDING, (env.controller.state.phase as VoicePhase.Listening).mode)
+
+        // Silent for 60 seconds while finger is held -> no silence warning, no auto-finish.
+        env.clock.advanceBy(60_000L)
+        val stillHolding = env.controller.state.phase as VoicePhase.Listening
+        assertEquals(VoiceListeningMode.HOLDING, stillHolding.mode)
+        assertFalse(stillHolding.silenceWarning)
+        assertFalse(stillHolding.nearingMaxDuration)
+        assertTrue(env.capture.lastSession!!.isActive)
+
+        // Advance to 165s total (15s before 3-min cap): nearingMaxDuration turns on.
+        env.clock.advanceBy(AudioCaptureConstants.WARNING_DURATION_MS - 60_300L)
+        val warned = env.controller.state.phase as VoicePhase.Listening
+        assertTrue(warned.nearingMaxDuration)
+        assertFalse(warned.silenceWarning)
+        assertTrue(env.capture.lastSession!!.isActive)
+
+        // Advance final 15s to 180s total: hard cap finishes normally.
+        env.asr.nextFinalResult = sampleFinal("按住说了三分钟", audioMs = AudioCaptureConstants.MAX_DURATION_MS)
+        env.clock.advanceBy(VoiceDictationTiming.CAP_WARNING_LEAD_MS)
+        assertTrue(env.capture.lastSession!!.stopped)
+        assertTrue(env.asr.lastSession!!.flushed)
+        assertEquals(VoicePhase.Polishing("按住说了三分钟"), env.controller.state.phase)
+    }
+
+    @Test
+    fun overLimitTranscriptSkipsPolishAndCommitsFullRawTextWithNotice() {
+        val env = TestEnv()
+        env.controller.onEditorChanged(CHAT_SIGNAL, aiConfigured = true, autoPolishEnabled = true)
+        assertTrue(env.controller.onMicPressDown())
+        env.clock.advanceBy(VoiceMicGesture.TAP_MAX_DURATION_MS)
+
+        val overLimitText = "长".repeat(EditorSensitivity.VOICE_POLISH_MAX_TRANSCRIPT_CHARS + 1)
+        env.asr.nextFinalResult = sampleFinal(overLimitText, audioMs = 175_000L)
+        env.controller.onMicRelease()
+
+        assertEquals(0, env.backend.calls.size)
+        assertEquals(overLimitText, env.editor.committedText)
+        assertEquals(
+            VoicePhase.RawCommittedUndo(overLimitText, VoiceController.NOTICE_OVER_LIMIT_SAVED_RAW),
+            env.controller.state.phase,
+        )
+        assertTrue(env.voiceLogs.single().contains("outcome=fallback_guard"))
+    }
+
+    @Test
+    fun captureAndAsrErrorsPreserveAlreadyRecognizedTextAndShowNoticeWhenEmpty() {
+        // 1. AudioRecord error mid-capture preserves recognized text instead of wiping it.
+        run {
+            val env = TestEnv()
+            env.controller.onEditorChanged(CHAT_SIGNAL, aiConfigured = true, autoPolishEnabled = true)
+            assertTrue(env.controller.onMicPressDown())
+            env.clock.advanceBy(100L)
+            env.controller.onMicRelease()
+            env.asr.lastSession!!.emitPartial("已经说了一大段重要内容")
+
+            env.capture.lastListener!!.onError(
+                AudioCaptureException(AudioCaptureErrorCode.READ_FAILED, "mic lost"),
+            )
+
+            assertTrue(env.capture.lastSession!!.stopped)
+            assertEquals("已经说了一大段重要内容", env.editor.committedText)
+            assertEquals("", env.editor.composingText)
+            assertEquals(
+                VoicePhase.RawCommittedUndo("已经说了一大段重要内容", VoiceController.NOTICE_CAPTURE_ERROR_SAVED_RAW),
+                env.controller.state.phase,
+            )
+            assertTrue(env.voiceLogs.single().contains("outcome=fallback_error"))
+        }
+
+        // 2. AudioRecord error with no recognized text still shows error notice.
+        run {
+            val env = TestEnv()
+            env.controller.onEditorChanged(CHAT_SIGNAL, aiConfigured = true, autoPolishEnabled = true)
+            assertTrue(env.controller.onMicPressDown())
+            env.capture.lastListener!!.onError(
+                AudioCaptureException(AudioCaptureErrorCode.READ_FAILED, "mic lost"),
+            )
+            assertEquals("", env.editor.committedText)
+            assertEquals(VoicePhase.Notice("麦克风采集异常，请重试", isError = true), env.controller.state.phase)
+        }
+
+        // 3. ASR mid-stream error preserves already-recognized text.
+        run {
+            val env = TestEnv()
+            env.controller.onEditorChanged(CHAT_SIGNAL, aiConfigured = true, autoPolishEnabled = true)
+            assertTrue(env.controller.onMicPressDown())
+            env.clock.advanceBy(100L)
+            env.controller.onMicRelease()
+            env.asr.lastSession!!.emitPartial("识别到一半的文字")
+
+            env.asr.lastSession!!.emitError(IllegalStateException("decoder fault"))
+
+            assertTrue(env.capture.lastSession!!.stopped)
+            assertEquals("识别到一半的文字", env.editor.committedText)
+            assertEquals(
+                VoicePhase.RawCommittedUndo("识别到一半的文字", VoiceController.NOTICE_ASR_ERROR_SAVED_RAW),
+                env.controller.state.phase,
+            )
+            assertTrue(env.voiceLogs.single().contains("outcome=fallback_error"))
+        }
+
+        // 4. ASR flush exception preserves already-recognized partial text.
+        run {
+            val env = TestEnv()
+            env.controller.onEditorChanged(CHAT_SIGNAL, aiConfigured = true, autoPolishEnabled = true)
+            assertTrue(env.controller.onMicPressDown())
+            env.clock.advanceBy(100L)
+            env.controller.onMicRelease()
+            env.asr.lastSession!!.emitPartial("刷新前已识别的话")
+            env.asr.throwOnFlush = IllegalStateException("flush crash")
+
+            env.controller.onMicPressDown() // second tap finishes
+            assertEquals("刷新前已识别的话", env.editor.committedText)
+            assertEquals(
+                VoicePhase.RawCommittedUndo("刷新前已识别的话", VoiceController.NOTICE_ASR_ERROR_SAVED_RAW),
+                env.controller.state.phase,
+            )
+        }
     }
 
     // ---- Test Harness ----
@@ -940,6 +1207,7 @@ class VoiceControllerTest {
         var startCount = 0
         var lastSession: FakeAsrSession? = null
         var nextFinalResult: AsrFinalResult = sampleFinal("")
+        var throwOnFlush: Throwable? = null
 
         override fun warmupAsync(onComplete: ((Result<Long>) -> Unit)?) {
             onComplete?.invoke(Result.success(0L))
@@ -950,7 +1218,10 @@ class VoiceControllerTest {
             onError: (Throwable) -> Unit,
         ): AsrSession {
             startCount++
-            return FakeAsrSession(onPartial, onError) { nextFinalResult }.also { lastSession = it }
+            return FakeAsrSession(onPartial, onError) {
+                throwOnFlush?.let { throw it }
+                nextFinalResult
+            }.also { lastSession = it }
         }
 
         override fun onTrimMemory(level: Int) = Unit

@@ -35,7 +35,7 @@ class VoicePolishPromptTest {
         assertEquals("system", built.messages[0].role)
         assertEquals("user", built.messages[1].role)
         assertEquals(0.2, built.temperature, 1e-6)
-        assertEquals(768, built.maxTokens)
+        assertEquals(EditorSensitivity.VOICE_POLISH_MAX_TRANSCRIPT_CHARS * 2, built.maxTokens)
 
         val system = built.messages[0].content
         assertTrue(system.contains("语音转写整理引擎"))
@@ -65,6 +65,14 @@ class VoicePolishPromptTest {
             rawTranscript = "字".repeat(150),
         )
         assertEquals(300, PromptBuilder.build(mediumReq).maxTokens)
+
+        // 3-minute Chinese dictation (~1500 chars) gets enough output token headroom without truncation.
+        val longDictationReq = AiTaskRequest.VoicePolish(
+            context = AiEditorContext(AppScene.NOTE, "", ""),
+            clientRequestId = "vp-long",
+            rawTranscript = "字".repeat(1_500),
+        )
+        assertEquals(3_000, PromptBuilder.build(longDictationReq).maxTokens)
     }
 
     @Test

@@ -225,6 +225,7 @@ sealed interface AskSilanPanelState {
         val hearingFlushing: Boolean = false,
         val hearingNearingMaxDuration: Boolean = false,
         val hearingZeroAudioWarning: Boolean = false,
+        val hearingSilenceWarning: Boolean = false,
         val hearingMode: VoiceListeningMode = VoiceListeningMode.HOLDING,
     ) : AskSilanPanelState {
         enum class Stage {
@@ -711,6 +712,7 @@ class AskSilanController(
                             hearingFlushing = false,
                             hearingNearingMaxDuration = phase.nearingMaxDuration,
                             hearingZeroAudioWarning = phase.zeroAudioWarning,
+                            hearingSilenceWarning = phase.silenceWarning,
                             hearingMode = phase.mode,
                         ),
                     ),
@@ -1395,6 +1397,7 @@ class AskSilanController(
             hearingFlushing = false,
             hearingNearingMaxDuration = false,
             hearingZeroAudioWarning = false,
+            hearingSilenceWarning = false,
             hearingMode = VoiceListeningMode.HOLDING,
         )
 

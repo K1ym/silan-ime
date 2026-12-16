@@ -153,6 +153,81 @@ class VoiceBarPresentationTest {
     }
 
     @Test
+    fun latchedSilenceWarningRendersLocalizedHintAndRespectsWarningPriority() {
+        val emptyZh = VoiceBarPresentation.resolveStrip(
+            VoicePhase.Listening(
+                target = VoiceTarget.EDITOR,
+                partialText = "",
+                rmsLevel = 0.05f,
+                silenceWarning = true,
+                mode = VoiceListeningMode.LATCHED,
+            ),
+            isZh = true,
+        )!!
+        assertEquals("没听到声音，即将结束", emptyZh.primaryText)
+        assertNull(emptyZh.secondaryHint)
+        assertEquals(VoiceTextTone.MUTED, emptyZh.textTone)
+        assertTrue(emptyZh.showDismiss)
+        assertTrue(emptyZh.showLevelMeter)
+
+        val emptyEn = VoiceBarPresentation.resolveStrip(
+            VoicePhase.Listening(
+                target = VoiceTarget.EDITOR,
+                partialText = "",
+                rmsLevel = 0.05f,
+                silenceWarning = true,
+                mode = VoiceListeningMode.LATCHED,
+            ),
+            isZh = false,
+        )!!
+        assertEquals("No speech, finishing soon", emptyEn.primaryText)
+        assertNull(emptyEn.secondaryHint)
+        assertEquals(VoiceTextTone.MUTED, emptyEn.textTone)
+
+        val partialZh = VoiceBarPresentation.resolveStrip(
+            VoicePhase.Listening(
+                target = VoiceTarget.EDITOR,
+                partialText = "周四下午三点开会",
+                rmsLevel = 0.05f,
+                silenceWarning = true,
+                mode = VoiceListeningMode.LATCHED,
+            ),
+            isZh = true,
+        )!!
+        assertEquals("周四下午三点开会", partialZh.primaryText)
+        assertEquals("没听到声音，即将结束", partialZh.secondaryHint)
+        assertEquals(VoiceTextTone.LIVE_PARTIAL, partialZh.textTone)
+        assertTrue(partialZh.ellipsizeStart)
+
+        val partialEn = VoiceBarPresentation.resolveStrip(
+            VoicePhase.Listening(
+                target = VoiceTarget.EDITOR,
+                partialText = "Let's meet tomorrow",
+                rmsLevel = 0.05f,
+                silenceWarning = true,
+                mode = VoiceListeningMode.LATCHED,
+            ),
+            isZh = false,
+        )!!
+        assertEquals("Let's meet tomorrow", partialEn.primaryText)
+        assertEquals("No speech, finishing soon", partialEn.secondaryHint)
+
+        // Cap warning takes precedence over silence warning.
+        val capOverridesSilence = VoiceBarPresentation.resolveStrip(
+            VoicePhase.Listening(
+                target = VoiceTarget.EDITOR,
+                partialText = "快到了",
+                nearingMaxDuration = true,
+                silenceWarning = true,
+                mode = VoiceListeningMode.LATCHED,
+            ),
+            isZh = true,
+        )!!
+        assertEquals("即将到达单次上限", capOverridesSilence.primaryText)
+        assertEquals(VoiceTextTone.WARNING, capOverridesSilence.textTone)
+    }
+
+    @Test
     fun cancelPendingAndFlushingRenderExpectedStates() {
         val cancelPhase = VoicePhase.CancelPending(VoiceTarget.EDITOR, "abc")
         val cancel = VoiceBarPresentation.resolveStrip(cancelPhase)!!

@@ -84,7 +84,12 @@ class SilanPairedBackend(
 
         val includeAppName = includeAppNameProvider()
         val payloadJson = buildAssistRequestJson(request = request, includeAppName = includeAppName)
-        val policy = timeoutOverrides?.invoke(kind) ?: defaultTimeoutPolicy(kind)
+        val defaultPolicy = if (request is AiTaskRequest.VoicePolish) {
+            AiTimeoutPolicy.forVoicePolish(request.rawTranscript.length, silanPaired = true)
+        } else {
+            defaultTimeoutPolicy(kind)
+        }
+        val policy = timeoutOverrides?.invoke(kind) ?: defaultPolicy
         val handle = ActiveCallHandle(listener)
         val startNs = System.nanoTime()
 

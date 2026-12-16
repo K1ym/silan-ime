@@ -27,7 +27,7 @@ object PromptBuilder {
     private const val COMPLETE_MAX_TOKENS = 32
     private const val ASK_MAX_TOKENS = 256
     private const val VOICE_POLISH_MIN_TOKENS = 128
-    private const val VOICE_POLISH_MAX_TOKENS = 768
+    internal const val VOICE_POLISH_MAX_TOKENS = 4096
     private const val HEALTH_MAX_TOKENS = 8
 
     private val DELIMITER_CLOSING_TAG_REGEX = Regex(

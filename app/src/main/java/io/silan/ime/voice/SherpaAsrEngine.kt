@@ -339,7 +339,13 @@ class SherpaAsrEngine internal constructor(
                 worker.execute {
                     drainScheduled.set(false)
                     if (!cancelled.get() && stream != null) {
-                        drainRingBufferOnWorker()
+                        try {
+                            drainRingBufferOnWorker()
+                        } catch (t: Throwable) {
+                            initError = t
+                            onError(t)
+                            cleanupSessionOnWorker()
+                        }
                     }
                 }
             }
@@ -377,7 +383,7 @@ class SherpaAsrEngine internal constructor(
 
         private fun flushOnWorker(): AsrFinalResult {
             val audioMs = samplesToMs(totalSamplesAccepted.get())
-            if (cancelled.get() || initError != null) {
+            if (cancelled.get()) {
                 return AsrFinalResult(
                     text = "",
                     audioMs = audioMs,
@@ -387,13 +393,7 @@ class SherpaAsrEngine internal constructor(
                     asrCpuMs = totalCpuNs / 1_000_000L,
                 )
             }
-
-            // Drain any remaining audio buffered before release.
-            drainRingBufferOnWorker()
-
-            val rec = handle
-            val st = stream
-            if (rec == null || st == null) {
+            if (initError != null) {
                 return AsrFinalResult(
                     text = lastEmittedText,
                     audioMs = audioMs,
@@ -404,32 +404,60 @@ class SherpaAsrEngine internal constructor(
                 )
             }
 
-            val flushStartNs = nanoClock()
-            val tailSamples = (spec.sampleRate * tailPaddingMs) / 1000
-            if (tailSamples > 0) {
-                st.acceptWaveform(FloatArray(tailSamples), spec.sampleRate)
-            }
-            st.inputFinished()
-            while (rec.isReady(st)) {
-                rec.decode(st)
-            }
-            val finalText = normalizeAsrTranscript(rec.getResultText(st))
-            val flushNs = (nanoClock() - flushStartNs).coerceAtLeast(0L)
-            totalCpuNs += flushNs
+            // Preserve any text already recognized if native decode fails during flush.
+            return try {
+                // Drain any remaining audio buffered before release.
+                drainRingBufferOnWorker()
 
-            if (finalText.isNotEmpty() && firstCharMs == null) {
-                firstCharMs = (clockMs() - sessionStartMs).coerceAtLeast(0L)
-            }
-            lastEmittedText = finalText
+                val rec = handle
+                val st = stream
+                if (rec == null || st == null) {
+                    return AsrFinalResult(
+                        text = lastEmittedText,
+                        audioMs = audioMs,
+                        modelLoadMs = modelLoadMs,
+                        firstCharMs = firstCharMs,
+                        flushMs = 0L,
+                        asrCpuMs = totalCpuNs / 1_000_000L,
+                    )
+                }
 
-            return AsrFinalResult(
-                text = finalText,
-                audioMs = audioMs,
-                modelLoadMs = modelLoadMs,
-                firstCharMs = firstCharMs,
-                flushMs = flushNs / 1_000_000L,
-                asrCpuMs = totalCpuNs / 1_000_000L,
-            )
+                val flushStartNs = nanoClock()
+                val tailSamples = (spec.sampleRate * tailPaddingMs) / 1000
+                if (tailSamples > 0) {
+                    st.acceptWaveform(FloatArray(tailSamples), spec.sampleRate)
+                }
+                st.inputFinished()
+                while (rec.isReady(st)) {
+                    rec.decode(st)
+                }
+                val finalText = normalizeAsrTranscript(rec.getResultText(st))
+                val flushNs = (nanoClock() - flushStartNs).coerceAtLeast(0L)
+                totalCpuNs += flushNs
+
+                if (finalText.isNotEmpty() && firstCharMs == null) {
+                    firstCharMs = (clockMs() - sessionStartMs).coerceAtLeast(0L)
+                }
+                lastEmittedText = finalText
+
+                AsrFinalResult(
+                    text = finalText,
+                    audioMs = audioMs,
+                    modelLoadMs = modelLoadMs,
+                    firstCharMs = firstCharMs,
+                    flushMs = flushNs / 1_000_000L,
+                    asrCpuMs = totalCpuNs / 1_000_000L,
+                )
+            } catch (_: Throwable) {
+                AsrFinalResult(
+                    text = lastEmittedText,
+                    audioMs = audioMs,
+                    modelLoadMs = modelLoadMs,
+                    firstCharMs = firstCharMs,
+                    flushMs = 0L,
+                    asrCpuMs = totalCpuNs / 1_000_000L,
+                )
+            }
         }
 
         private fun cleanupSessionOnWorker() {

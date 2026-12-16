@@ -66,6 +66,8 @@ data class VoiceBarStripModel(
 object VoiceBarPresentation {
     const val LATCHED_FINISH_HINT_ZH = "点一下结束"
     const val LATCHED_FINISH_HINT_EN = "Tap to finish"
+    const val LATCHED_SILENCE_WARNING_ZH = "没听到声音，即将结束"
+    const val LATCHED_SILENCE_WARNING_EN = "No speech, finishing soon"
 
     private const val BYTES_PER_MIB = 1024L * 1024L
     private const val HALF_MIB = BYTES_PER_MIB / 2L
@@ -75,6 +77,9 @@ object VoiceBarPresentation {
 
     fun latchedFinishHint(isZh: Boolean = true): String =
         if (isZh) LATCHED_FINISH_HINT_ZH else LATCHED_FINISH_HINT_EN
+
+    fun latchedSilenceWarningHint(isZh: Boolean = true): String =
+        if (isZh) LATCHED_SILENCE_WARNING_ZH else LATCHED_SILENCE_WARNING_EN
 
     fun resolveMicVisualState(phase: VoicePhase): VoiceMicVisualState = when (phase) {
         is VoicePhase.Listening -> if (phase.isLatched) VoiceMicVisualState.LATCHED else VoiceMicVisualState.LISTENING
@@ -91,6 +96,7 @@ object VoiceBarPresentation {
             when (phase.mode) {
                 VoiceListeningMode.LATCHED -> {
                     val finishHint = latchedFinishHint(isZh)
+                    val silenceHint = latchedSilenceWarningHint(isZh)
                     when {
                         phase.zeroAudioWarning -> VoiceBarStripModel(
                             primaryText = "未检测到声音，请检查麦克风",
@@ -104,6 +110,22 @@ object VoiceBarPresentation {
                             primaryText = "即将到达单次上限",
                             secondaryHint = finishHint,
                             textTone = VoiceTextTone.WARNING,
+                            showLevelMeter = true,
+                            rmsLevel = clampedRms,
+                            showDismiss = true,
+                        )
+                        phase.silenceWarning && phase.partialText.isNotBlank() -> VoiceBarStripModel(
+                            primaryText = phase.partialText,
+                            secondaryHint = silenceHint,
+                            textTone = VoiceTextTone.LIVE_PARTIAL,
+                            ellipsizeStart = true,
+                            showLevelMeter = true,
+                            rmsLevel = clampedRms,
+                            showDismiss = true,
+                        )
+                        phase.silenceWarning -> VoiceBarStripModel(
+                            primaryText = silenceHint,
+                            textTone = VoiceTextTone.MUTED,
                             showLevelMeter = true,
                             rmsLevel = clampedRms,
                             showDismiss = true,

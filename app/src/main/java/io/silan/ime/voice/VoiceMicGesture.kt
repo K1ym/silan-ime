@@ -10,7 +10,7 @@ enum class VoiceListeningMode {
     /** Finger held past the tap threshold or dragged beyond touch slop: classic hold-to-talk. */
     HOLDING,
 
-    /** Quick tap released: hands-free listening until a second tap, cancel, key press, or 60s cap. */
+    /** Quick tap released: hands-free listening until a second tap, cancel, key press, silence timeout, or 3-minute cap. */
     LATCHED,
 }
 

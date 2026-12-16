@@ -175,6 +175,42 @@ class SherpaAsrEngineTest {
         assertEquals("", res.text)
     }
 
+    @Test
+    fun midStreamDecodeErrorReportsCallbackAndPreservesRecognizedTextOnFlush() {
+        val fakeBackend = FakeSherpaRecognizerHandle()
+        val errorRef = AtomicReference<Throwable?>()
+        val errLatch = CountDownLatch(1)
+        val firstPartialLatch = CountDownLatch(1)
+        val engine = SherpaAsrEngine(
+            modelPathsProvider = { dummyPaths() },
+            backendFactory = { _, _, _ -> fakeBackend },
+            worker = Executors.newSingleThreadExecutor(),
+            scheduler = ManualScheduledExecutor(),
+        )
+
+        val session = engine.startSession(
+            onPartial = {
+                if (it.text.isNotEmpty()) firstPartialLatch.countDown()
+            },
+            onError = {
+                errorRef.set(it)
+                errLatch.countDown()
+            },
+        )
+        session.acceptPcm16(ShortArray(1_600) { 500 })
+        assertTrue(firstPartialLatch.await(5, TimeUnit.SECONDS))
+
+        // Inject mid-stream decode failure on the next audio chunk.
+        fakeBackend.throwOnDecode = true
+        session.acceptPcm16(ShortArray(1_600) { 500 })
+        assertTrue(errLatch.await(5, TimeUnit.SECONDS))
+        assertNotNull(errorRef.get())
+
+        // Even if finishAndFlush is called afterwards, already-recognized text is preserved.
+        val res = session.finishAndFlush()
+        assertEquals("你好", res.text)
+    }
+
     private fun dummyPaths(): InstalledModelPaths = InstalledModelPaths(
         modelId = VoiceModelManifest.DEFAULT.id,
         directory = File("/tmp/dummy-model"),
@@ -209,6 +245,8 @@ class SherpaAsrEngineTest {
     private class FakeSherpaRecognizerHandle : SherpaRecognizerHandle {
         val released = AtomicBoolean(false)
         @Volatile
+        var throwOnDecode = false
+        @Volatile
         var lastStream: FakeSherpaStreamHandle? = null
 
         override fun createStream(): SherpaStreamHandle =
@@ -218,6 +256,7 @@ class SherpaAsrEngineTest {
             (stream as FakeSherpaStreamHandle).readyCount > 0
 
         override fun decode(stream: SherpaStreamHandle) {
+            if (throwOnDecode) throw IllegalStateException("native decode crash")
             (stream as FakeSherpaStreamHandle).readyCount--
         }
 
