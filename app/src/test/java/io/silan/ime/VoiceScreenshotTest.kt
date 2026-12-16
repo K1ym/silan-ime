@@ -19,6 +19,7 @@ enum class VoiceSnapshotCase(val id: String) {
     LISTENING_PROMPT("listening_prompt"),
     LISTENING_PARTIAL("listening_partial"),
     LISTENING_LATCHED("listening_latched"),
+    LISTENING_LATCHED_SILENCE_WARNING("listening_latched_silence_warning"),
     CANCEL_PENDING("cancel_pending"),
     FLUSHING("flushing"),
     POLISHING("polishing"),
@@ -115,6 +116,23 @@ class VoiceScreenshotTest(
                             partialText = "周四下午可以啊，三点之前我有个会",
                             rmsLevel = 0.62f,
                             willPolish = true,
+                            mode = VoiceListeningMode.LATCHED,
+                        ),
+                    ),
+                )
+            }
+            VoiceSnapshotCase.LISTENING_LATCHED_SILENCE_WARNING -> {
+                rig.bar.setImeSwitcher(visible = true)
+                rig.bar.setVoiceUiState(
+                    VoiceUiState(
+                        micVisible = true,
+                        willPolish = true,
+                        phase = VoicePhase.Listening(
+                            target = VoiceTarget.EDITOR,
+                            partialText = "周四下午可以啊，三点之前我有个会",
+                            rmsLevel = 0.08f,
+                            willPolish = true,
+                            silenceWarning = true,
                             mode = VoiceListeningMode.LATCHED,
                         ),
                     ),
@@ -297,6 +315,7 @@ class VoiceScreenshotTest(
                 VoiceSnapshotCase.IDLE_MIC_SWITCHER,
                 VoiceSnapshotCase.LISTENING_PARTIAL,
                 VoiceSnapshotCase.LISTENING_LATCHED,
+                VoiceSnapshotCase.LISTENING_LATCHED_SILENCE_WARNING,
                 VoiceSnapshotCase.CANCEL_PENDING,
                 VoiceSnapshotCase.POLISHING,
                 VoiceSnapshotCase.TIDIED_POLISHED,
@@ -314,6 +333,7 @@ class VoiceScreenshotTest(
                 VoiceSnapshotCase.IDLE_MIC_SWITCHER,
                 VoiceSnapshotCase.LISTENING_PARTIAL,
                 VoiceSnapshotCase.LISTENING_LATCHED,
+                VoiceSnapshotCase.LISTENING_LATCHED_SILENCE_WARNING,
                 VoiceSnapshotCase.CANCEL_PENDING,
                 VoiceSnapshotCase.POLISHING,
                 VoiceSnapshotCase.TIDIED_POLISHED,
