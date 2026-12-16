@@ -23,6 +23,7 @@ import android.view.WindowInsetsController
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.widget.Button
+import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.ImageView
@@ -38,6 +39,15 @@ import io.silan.ime.ai.AiPrefs
 import io.silan.ime.ai.AiProviderPreset
 import io.silan.ime.ai.OpenAiCompatBackend
 import io.silan.ime.ai.SecretStore
+import io.silan.ime.data.RemoteDeleteRange
+import io.silan.ime.data.TypingBufferStats
+import io.silan.ime.data.TypingDataRuntime
+import io.silan.ime.data.TypingDataSettingsSectionView
+import io.silan.ime.data.TypingDataSettingsUiState
+import io.silan.ime.data.TypingEventRecord
+import io.silan.ime.data.TypingRemoteDeleteResult
+import io.silan.ime.data.TypingSyncTier
+import io.silan.ime.data.TypingUploadResult
 import io.silan.ime.pairing.SilanAuthClient
 import io.silan.ime.pairing.SilanAuthResult
 import io.silan.ime.pairing.SilanPairingPrefs
@@ -48,6 +58,10 @@ import io.silan.ime.pairing.SilanPairingUiState
 import io.silan.ime.pairing.SilanPairingUiStatus
 import io.silan.ime.pairing.SilanQrScanActivity
 import io.silan.ime.rime.RimeEngine
+import java.nio.charset.StandardCharsets
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import io.silan.ime.voice.MicPermissionUiState
@@ -89,6 +103,12 @@ class SetupActivity : Activity() {
     private var pairingTestingLatency: Boolean = false
     private var pairingErrorMessage: String? = null
     private var pairingStatusMessage: String? = null
+    private var typingDataSection: TypingDataSettingsSectionView? = null
+    private var typingBufferStats: TypingBufferStats = TypingBufferStats()
+    private var typingSyncingNow: Boolean = false
+    private var typingDeletingRemote: Boolean = false
+    private var typingFeedbackMessage: String? = null
+    private var typingFeedbackIsError: Boolean = false
     private var voiceSection: VoiceSettingsSectionView? = null
     private var voiceDownloader: VoiceModelDownloader? = null
     private var voiceDownloadListener: ((VoiceDownloadState) -> Unit)? = null
@@ -331,6 +351,17 @@ class SetupActivity : Activity() {
                     bottomMargin = dp(16f)
                 },
             )
+            addView(buildTypingDataSettingsSection(palette, isDark))
+            addView(
+                View(context).apply { setBackgroundColor(palette.candDivider) },
+                LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    dp(1f).coerceAtLeast(1),
+                ).apply {
+                    topMargin = dp(16f)
+                    bottomMargin = dp(16f)
+                },
+            )
             addView(buildAiSettingsSection(palette, isDark))
             addView(
                 View(context).apply { setBackgroundColor(palette.candDivider) },
@@ -375,6 +406,7 @@ class SetupActivity : Activity() {
 
         syncFuzzyPinyinUi(loadFailed = false)
         syncPairingSettingsUi()
+        refreshTypingBufferStatsAndUi()
         syncAiConfiguredUi()
         attachVoiceDownloader()
         RimeEngine.start(this) {
@@ -390,6 +422,7 @@ class SetupActivity : Activity() {
             syncFuzzyPinyinUi(loadFailed = false)
         }
         syncPairingSettingsUi()
+        refreshTypingBufferStatsAndUi()
         syncAiConfiguredUi()
         voiceDownloader?.refreshState()
         syncVoiceSettingsUi()
@@ -419,6 +452,11 @@ class SetupActivity : Activity() {
         if (requestCode == REQ_SILAN_PAIRING && resultCode == RESULT_OK) {
             val target = SilanQrScanActivity.extractTarget(data) ?: return
             startPairingWithTarget(target)
+            return
+        }
+        if (requestCode == REQ_EXPORT_TYPING_CACHE && resultCode == RESULT_OK) {
+            val uri = data?.data ?: return
+            exportTypingCacheToUri(uri)
         }
     }
 
@@ -992,11 +1030,446 @@ class SetupActivity : Activity() {
             onDisconnectClick = { confirmDisconnectSilan() },
             onTypingDataSyncChanged = { enabled ->
                 pairingPrefs?.setTypingDataSyncEnabled(enabled)
+                if (enabled) {
+                    TypingDataRuntime.prefs(this).resume()
+                }
                 syncPairingSettingsUi()
+                syncTypingDataSettingsUi()
             },
         )
         pairingSection = section
         return section
+    }
+
+    private fun buildTypingDataSettingsSection(palette: Palette, isDark: Boolean): TypingDataSettingsSectionView {
+        val section = TypingDataSettingsSectionView(
+            context = this,
+            palette = palette,
+            isDark = isDark,
+            onTierSelected = { tier ->
+                TypingDataRuntime.prefs(this).setTier(tier)
+                typingFeedbackMessage = null
+                syncPairingSettingsUi()
+                syncTypingDataSettingsUi()
+            },
+            onPauseClick = { showPauseSyncDialog() },
+            onResumeClick = {
+                TypingDataRuntime.prefs(this).resume()
+                typingFeedbackMessage = "已恢复打字数据同步"
+                typingFeedbackIsError = false
+                syncTypingDataSettingsUi()
+            },
+            onIncludeAppNameChanged = { enabled ->
+                TypingDataRuntime.prefs(this).setIncludeAppNameEnabled(enabled)
+                syncTypingDataSettingsUi()
+            },
+            onWifiOnlyChanged = { enabled ->
+                TypingDataRuntime.prefs(this).setWifiOnly(enabled)
+                syncTypingDataSettingsUi()
+            },
+            onManageExcludedAppsClick = { showExcludedAppsDialog() },
+            onSyncNowClick = { runTypingDataManualSync() },
+            onViewCacheClick = { showLocalCacheViewerDialog() },
+            onExportCacheClick = { launchExportTypingCacheDocument() },
+            onClearCacheClick = { confirmClearLocalTypingCache() },
+            onDeleteRemote24hClick = { confirmDeleteRemoteTypingRecords(RemoteDeleteRange.LAST_24H) },
+            onDeleteRemoteAllClick = { confirmDeleteRemoteTypingRecords(RemoteDeleteRange.ALL) },
+        )
+        typingDataSection = section
+        return section
+    }
+
+    private fun dialogThemeRes(): Int = if (isDarkTheme) {
+        android.R.style.Theme_Material_Dialog_Alert
+    } else {
+        android.R.style.Theme_Material_Light_Dialog_Alert
+    }
+
+    private fun showPauseSyncDialog() {
+        val options = arrayOf("暂停 1 小时", "暂停到明天（00:00 自动恢复）", "关闭同步")
+        AlertDialog.Builder(this, dialogThemeRes())
+            .setTitle("暂停打字数据同步")
+            .setItems(options) { _, which ->
+                val prefs = TypingDataRuntime.prefs(this)
+                when (which) {
+                    0 -> {
+                        prefs.pauseOneHour()
+                        typingFeedbackMessage = "已暂停同步 1 小时，可随时恢复"
+                        typingFeedbackIsError = false
+                    }
+                    1 -> {
+                        prefs.pauseUntilTomorrow()
+                        typingFeedbackMessage = "已暂停同步至明天，可随时恢复"
+                        typingFeedbackIsError = false
+                    }
+                    2 -> {
+                        prefs.setTier(TypingSyncTier.OFF)
+                        typingFeedbackMessage = "已关闭打字数据同步"
+                        typingFeedbackIsError = false
+                        syncPairingSettingsUi()
+                    }
+                }
+                syncTypingDataSettingsUi()
+            }
+            .setNegativeButton("取消", null)
+            .show()
+    }
+
+    private fun showExcludedAppsDialog() {
+        val prefs = TypingDataRuntime.prefs(this)
+        val excluded = prefs.userExcludedPackages()
+        val recent = prefs.recentApps()
+        val entries = LinkedHashMap<String, String>()
+        for (app in recent) {
+            entries[app.packageName] = "${app.appLabel} (${app.packageName})"
+        }
+        for (pkg in excluded.sorted()) {
+            if (!entries.containsKey(pkg)) {
+                val label = TypingDataRuntime.cachedAppLabel(pkg)
+                entries[pkg] = if (!label.isNullOrBlank()) "$label ($pkg)" else pkg
+            }
+        }
+
+        if (entries.isEmpty()) {
+            AlertDialog.Builder(this, dialogThemeRes())
+                .setTitle("不记录的 App")
+                .setMessage(
+                    "密码管理器、无痕模式与银行/支付应用始终强制排除，不可取消。\n\n" +
+                        "你也可以手动添加其他应用包名；在日常使用键盘后，最近用过的非敏感应用也会出现在这里供一键排除。",
+                )
+                .setNeutralButton("手动添加包名") { _, _ -> showAddExcludedPackageDialog() }
+                .setPositiveButton("知道了", null)
+                .show()
+            return
+        }
+
+        val packages = entries.keys.toList()
+        val labels = entries.values.toTypedArray()
+        val checked = BooleanArray(packages.size) { idx -> packages[idx] in excluded }
+
+        AlertDialog.Builder(this, dialogThemeRes())
+            .setTitle("不记录的 App（勾选即排除）")
+            .setMultiChoiceItems(labels, checked) { _, which, isChecked ->
+                val pkg = packages[which]
+                if (isChecked) {
+                    prefs.excludePackage(pkg)
+                    TypingDataRuntime.ioExecutor.execute {
+                        val removed = TypingDataRuntime.buffer(this).removeByPackage(pkg)
+                        val stats = TypingDataRuntime.buffer(this).stats()
+                        runOnUiThread {
+                            if (isDestroyedFlag || isFinishing) return@runOnUiThread
+                            typingBufferStats = stats
+                            if (removed > 0) {
+                                typingFeedbackMessage = "已排除该应用，并立即清除 $removed 条待传缓存"
+                                typingFeedbackIsError = false
+                            }
+                            syncTypingDataSettingsUi()
+                        }
+                    }
+                } else {
+                    prefs.includePackage(pkg)
+                    syncTypingDataSettingsUi()
+                }
+            }
+            .setNeutralButton("手动添加包名") { _, _ -> showAddExcludedPackageDialog() }
+            .setPositiveButton("完成") { _, _ -> syncTypingDataSettingsUi() }
+            .show()
+    }
+
+    private fun showAddExcludedPackageDialog() {
+        val density = resources.displayMetrics.density
+        val pad = (18f * density).toInt()
+        val input = EditText(this).apply {
+            hint = "例如 com.example.app"
+            isSingleLine = true
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+        }
+        val wrapper = FrameLayout(this).apply {
+            setPadding(pad, (10f * density).toInt(), pad, 0)
+            addView(input)
+        }
+        AlertDialog.Builder(this, dialogThemeRes())
+            .setTitle("添加不记录的 App 包名")
+            .setView(wrapper)
+            .setNegativeButton("取消", null)
+            .setPositiveButton("排除") { _, _ ->
+                val rawPkg = input.text?.toString()?.trim().orEmpty()
+                if (rawPkg.isEmpty()) return@setPositiveButton
+                val prefs = TypingDataRuntime.prefs(this)
+                if (io.silan.ime.ai.EditorSensitivity.isHardBlockedTypingPackage(rawPkg)) {
+                    typingFeedbackMessage = "该应用已在内置隐私保护名单中，始终不会记录"
+                    typingFeedbackIsError = false
+                    syncTypingDataSettingsUi()
+                    return@setPositiveButton
+                }
+                prefs.excludePackage(rawPkg)
+                TypingDataRuntime.ioExecutor.execute {
+                    val removed = TypingDataRuntime.buffer(this).removeByPackage(rawPkg)
+                    val stats = TypingDataRuntime.buffer(this).stats()
+                    runOnUiThread {
+                        if (isDestroyedFlag || isFinishing) return@runOnUiThread
+                        typingBufferStats = stats
+                        typingFeedbackMessage = if (removed > 0) {
+                            "已添加排除，并清除 $removed 条待传缓存"
+                        } else {
+                            "已添加排除应用"
+                        }
+                        typingFeedbackIsError = false
+                        syncTypingDataSettingsUi()
+                    }
+                }
+            }
+            .show()
+    }
+
+    private fun runTypingDataManualSync() {
+        if (typingSyncingNow) return
+        typingSyncingNow = true
+        typingFeedbackMessage = "正在批量加密上传到你的 Silan…"
+        typingFeedbackIsError = false
+        syncTypingDataSettingsUi()
+
+        TypingDataRuntime.ioExecutor.execute {
+            val result = TypingDataRuntime.uploader(this).syncNow()
+            val stats = TypingDataRuntime.buffer(this).stats()
+            runOnUiThread {
+                if (isDestroyedFlag || isFinishing) return@runOnUiThread
+                typingSyncingNow = false
+                typingBufferStats = stats
+                when (result) {
+                    is TypingUploadResult.Uploaded -> {
+                        val total = result.acceptedCount + result.deduplicatedCount
+                        typingFeedbackMessage = if (result.remainingCount > 0) {
+                            "已同步 $total 条记录，本机剩余 ${result.remainingCount} 条待传"
+                        } else {
+                            "同步完成 · 已上传 $total 条记录"
+                        }
+                        typingFeedbackIsError = false
+                    }
+                    TypingUploadResult.NothingToUpload -> {
+                        typingFeedbackMessage = "当前没有待上传的缓存记录"
+                        typingFeedbackIsError = false
+                    }
+                    TypingUploadResult.SkippedWifiOnly -> {
+                        typingFeedbackMessage = "已开启「仅在 Wi-Fi 下上传」，当前非 Wi-Fi 网络"
+                        typingFeedbackIsError = true
+                    }
+                    TypingUploadResult.MissingScope -> {
+                        typingFeedbackMessage = "缺少 ime:memory:write 权限，请重新扫码配对"
+                        typingFeedbackIsError = true
+                    }
+                    is TypingUploadResult.Revoked -> {
+                        typingFeedbackMessage = result.userMessage
+                        typingFeedbackIsError = true
+                        syncPairingSettingsUi()
+                    }
+                    is TypingUploadResult.SkippedNotReady -> {
+                        typingFeedbackMessage = result.reason
+                        typingFeedbackIsError = true
+                    }
+                    is TypingUploadResult.SkippedBackoff -> {
+                        typingFeedbackMessage = "正在退避等待重试"
+                        typingFeedbackIsError = true
+                    }
+                    is TypingUploadResult.Failed -> {
+                        typingFeedbackMessage = result.userMessage
+                        typingFeedbackIsError = true
+                    }
+                }
+                syncTypingDataSettingsUi()
+            }
+        }
+    }
+
+    private fun showLocalCacheViewerDialog() {
+        TypingDataRuntime.ioExecutor.execute {
+            val records = TypingDataRuntime.buffer(this).snapshotAll()
+            runOnUiThread {
+                if (isDestroyedFlag || isFinishing) return@runOnUiThread
+                if (records.isEmpty()) {
+                    typingBufferStats = TypingBufferStats()
+                    typingFeedbackMessage = "本机加密缓存为空"
+                    typingFeedbackIsError = false
+                    syncTypingDataSettingsUi()
+                    return@runOnUiThread
+                }
+                val timeFmt = SimpleDateFormat("MM-dd HH:mm", Locale.getDefault())
+                val lines = records.asReversed().map { rec ->
+                    formatCachePreviewRow(rec, timeFmt)
+                }.toTypedArray()
+                AlertDialog.Builder(this, dialogThemeRes())
+                    .setTitle("本机待传缓存（共 ${records.size} 条）")
+                    .setItems(lines, null)
+                    .setNeutralButton("导出 JSON") { _, _ -> launchExportTypingCacheDocument() }
+                    .setPositiveButton("关闭", null)
+                    .show()
+            }
+        }
+    }
+
+    private fun formatCachePreviewRow(record: TypingEventRecord, timeFmt: SimpleDateFormat): String {
+        val time = timeFmt.format(Date(record.occurredAtMs))
+        val source = record.appLabel?.takeIf { it.isNotBlank() } ?: record.scene
+        val preview = record.text.replace('\n', ' ').let {
+            if (it.length > 72) it.substring(0, 72) + "…" else it
+        }
+        return "$time · ${record.kind.displayLabel} · $source\n$preview"
+    }
+
+    @Suppress("DEPRECATION")
+    private fun launchExportTypingCacheDocument() {
+        val stamp = SimpleDateFormat("yyyyMMdd-HHmm", Locale.US).format(Date())
+        val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "application/json"
+            putExtra(Intent.EXTRA_TITLE, "silan-ime-typing-cache-$stamp.json")
+        }
+        runCatching {
+            startActivityForResult(intent, REQ_EXPORT_TYPING_CACHE)
+        }.onFailure {
+            typingFeedbackMessage = "无法打开系统文件保存器"
+            typingFeedbackIsError = true
+            syncTypingDataSettingsUi()
+        }
+    }
+
+    private fun exportTypingCacheToUri(uri: Uri) {
+        TypingDataRuntime.ioExecutor.execute {
+            val json = TypingDataRuntime.buffer(this).exportJson()
+            val saved = runCatching {
+                contentResolver.openOutputStream(uri)?.use { out ->
+                    out.write(json.toByteArray(StandardCharsets.UTF_8))
+                    out.flush()
+                } != null
+            }.getOrDefault(false)
+            runOnUiThread {
+                if (isDestroyedFlag || isFinishing) return@runOnUiThread
+                typingFeedbackMessage = if (saved) "已导出本机缓存为 JSON 文件" else "导出失败，请检查存储权限"
+                typingFeedbackIsError = !saved
+                syncTypingDataSettingsUi()
+            }
+        }
+    }
+
+    private fun confirmClearLocalTypingCache() {
+        AlertDialog.Builder(this, dialogThemeRes())
+            .setTitle("清空本机未上传缓存？")
+            .setMessage("将立即物理删除本机所有尚未上传的加密打字缓存，操作不可撤销。")
+            .setNegativeButton("取消", null)
+            .setPositiveButton("清空") { _, _ ->
+                TypingDataRuntime.ioExecutor.execute {
+                    TypingDataRuntime.buffer(this).clear()
+                    runOnUiThread {
+                        if (isDestroyedFlag || isFinishing) return@runOnUiThread
+                        typingBufferStats = TypingBufferStats()
+                        typingFeedbackMessage = "已清空本机未上传缓存"
+                        typingFeedbackIsError = false
+                        syncTypingDataSettingsUi()
+                    }
+                }
+            }
+            .show()
+    }
+
+    private fun confirmDeleteRemoteTypingRecords(range: RemoteDeleteRange) {
+        val title = when (range) {
+            RemoteDeleteRange.LAST_24H -> "删除本设备最近 24 小时记录？"
+            RemoteDeleteRange.ALL -> "删除本设备上传的全部记录？"
+        }
+        val message = when (range) {
+            RemoteDeleteRange.LAST_24H ->
+                "将从你的 Silan 原始打字收件箱中永久删除此设备最近 24 小时上传的记录，不影响其他设备或已确认的长期记忆。"
+            RemoteDeleteRange.ALL ->
+                "将从你的 Silan 原始打字收件箱中永久删除此设备上传的全部记录，操作不可撤销，不影响其他设备或已确认的长期记忆。"
+        }
+        AlertDialog.Builder(this, dialogThemeRes())
+            .setTitle(title)
+            .setMessage(message)
+            .setNegativeButton("取消", null)
+            .setPositiveButton("确认删除") { _, _ ->
+                executeRemoteTypingDelete(range)
+            }
+            .show()
+    }
+
+    private fun executeRemoteTypingDelete(range: RemoteDeleteRange) {
+        if (typingDeletingRemote) return
+        typingDeletingRemote = true
+        typingFeedbackMessage = "正在请求 Silan 删除本设备${range.label}…"
+        typingFeedbackIsError = false
+        syncTypingDataSettingsUi()
+
+        TypingDataRuntime.ioExecutor.execute {
+            val result = TypingDataRuntime.uploader(this).deleteRemoteRecords(range)
+            runOnUiThread {
+                if (isDestroyedFlag || isFinishing) return@runOnUiThread
+                typingDeletingRemote = false
+                when (result) {
+                    is TypingRemoteDeleteResult.Deleted -> {
+                        typingFeedbackMessage = if (result.deletedCount >= 0) {
+                            "已删除本设备${result.range.label}（共 ${result.deletedCount} 条）"
+                        } else {
+                            "已删除本设备${result.range.label}"
+                        }
+                        typingFeedbackIsError = false
+                    }
+                    TypingRemoteDeleteResult.NotPaired -> {
+                        typingFeedbackMessage = "尚未连接到 Silan"
+                        typingFeedbackIsError = true
+                    }
+                    TypingRemoteDeleteResult.MissingScope -> {
+                        typingFeedbackMessage = "缺少 ime:memory:write 权限，无法删除远端记录"
+                        typingFeedbackIsError = true
+                    }
+                    is TypingRemoteDeleteResult.Revoked -> {
+                        typingFeedbackMessage = result.userMessage
+                        typingFeedbackIsError = true
+                        syncPairingSettingsUi()
+                    }
+                    is TypingRemoteDeleteResult.Failed -> {
+                        typingFeedbackMessage = result.userMessage
+                        typingFeedbackIsError = true
+                    }
+                }
+                syncTypingDataSettingsUi()
+            }
+        }
+    }
+
+    private fun refreshTypingBufferStatsAndUi() {
+        syncTypingDataSettingsUi()
+        TypingDataRuntime.ioExecutor.execute {
+            val stats = TypingDataRuntime.buffer(this).stats()
+            runOnUiThread {
+                if (isDestroyedFlag || isFinishing) return@runOnUiThread
+                typingBufferStats = stats
+                syncTypingDataSettingsUi()
+            }
+        }
+    }
+
+    private fun syncTypingDataSettingsUi() {
+        val section = typingDataSection ?: return
+        val prefs = TypingDataRuntime.prefs(this)
+        val record = prefs.pairingRecord()
+        section.render(
+            TypingDataSettingsUiState(
+                pairingStatus = record.status,
+                hasMemoryWriteScope = prefs.hasMemoryWriteScope(record),
+                tier = prefs.effectiveTier(),
+                pauseRemainingLabel = prefs.formatPauseRemaining(),
+                includeAppName = prefs.isIncludeAppNameEnabled(),
+                wifiOnly = prefs.isWifiOnly(),
+                excludedAppCount = prefs.userExcludedPackages().size,
+                bufferCount = typingBufferStats.count,
+                bufferBytes = typingBufferStats.totalBytes,
+                lastSyncedLabel = TypingDataSettingsSectionView.formatLastSynced(prefs.lastSyncedAtMs()),
+                syncingNow = typingSyncingNow,
+                deletingRemote = typingDeletingRemote,
+                feedbackMessage = typingFeedbackMessage,
+                feedbackIsError = typingFeedbackIsError,
+            ),
+        )
     }
 
     @Suppress("DEPRECATION")
@@ -1038,6 +1511,7 @@ class SetupActivity : Activity() {
                     }
                 }
                 syncPairingSettingsUi()
+                refreshTypingBufferStatsAndUi()
             }
         }
     }
@@ -1065,31 +1539,47 @@ class SetupActivity : Activity() {
                     }
                 }
                 syncPairingSettingsUi()
+                refreshTypingBufferStatsAndUi()
             }
         }
     }
 
     private fun confirmDisconnectSilan() {
-        val themeRes = if (isDarkTheme) {
-            android.R.style.Theme_Material_Dialog_Alert
-        } else {
-            android.R.style.Theme_Material_Light_Dialog_Alert
+        val density = resources.displayMetrics.density
+        val padH = (20f * density).toInt()
+        val padTop = (6f * density).toInt()
+        val clearCacheCheck = CheckBox(this).apply {
+            text = "同时清空本机未上传的打字缓存"
+            isChecked = true
         }
-        AlertDialog.Builder(this, themeRes)
+        val checkWrapper = FrameLayout(this).apply {
+            setPadding(padH, padTop, padH, 0)
+            addView(clearCacheCheck)
+        }
+        AlertDialog.Builder(this, dialogThemeRes())
             .setTitle("断开与 Silan 的连接？")
             .setMessage("断开后将立即清除本机访问令牌与硬件密钥，并尝试通知 Silan 撤销此设备会话。本地打字不受影响。")
+            .setView(checkWrapper)
             .setNegativeButton("取消", null)
             .setPositiveButton("断开") { _, _ ->
+                val shouldClearCache = clearCacheCheck.isChecked
                 val client = pairingAuthClient ?: return@setPositiveButton
                 pairingExecutor.execute {
                     client.disconnect()
+                    if (shouldClearCache) {
+                        TypingDataRuntime.buffer(this).clear()
+                    }
+                    val updatedStats = TypingDataRuntime.buffer(this).stats()
                     runOnUiThread {
                         if (isDestroyedFlag || isFinishing) return@runOnUiThread
                         pairingInFlight = false
                         pairingTestingLatency = false
                         pairingErrorMessage = null
                         pairingStatusMessage = null
+                        typingBufferStats = updatedStats
+                        typingFeedbackMessage = null
                         syncPairingSettingsUi()
+                        syncTypingDataSettingsUi()
                     }
                 }
             }
@@ -1391,6 +1881,7 @@ class SetupActivity : Activity() {
     private companion object {
         const val REQ_MIC_PERMISSION = 4001
         const val REQ_SILAN_PAIRING = 4002
+        const val REQ_EXPORT_TYPING_CACHE = 4003
         const val MODEL_HINT = "点「获取模型列表」选择，或手动填写"
         const val MAX_CONTENT_WIDTH_DP = 520f
         const val FUZZY_PINYIN_DESC = "z/zh、c/ch、s/sh、n/l、前后鼻音"
