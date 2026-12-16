@@ -21,6 +21,7 @@ object FeelPrefs {
     const val KEY_SOUND_LEVEL = "sound_level"
     const val KEY_OPEN_COUNT = "keyboard_open_count"
     const val KEY_SPLIT_SIDE_MARGIN_DP = "split_side_margin_dp"
+    const val KEY_TOOLBAR_COLLAPSED = "idle_toolbar_collapsed"
     const val DEFAULT_SPLIT_SIDE_MARGIN_DP = 0f
 
     fun prefs(context: Context): SharedPreferences =
@@ -80,5 +81,17 @@ object FeelPrefs {
 
     fun dismissOnboardingHint(context: Context) {
         prefs(context).edit().putInt(KEY_OPEN_COUNT, FeelDimens.ONBOARDING_HINT_MAX_OPENS + 1).apply()
+    }
+
+    /** Idle toolbar starts expanded by default; collapse preference persists across sessions. */
+    fun isToolbarCollapsed(context: Context): Boolean =
+        prefs(context).getBoolean(KEY_TOOLBAR_COLLAPSED, false)
+
+    fun setToolbarCollapsed(context: Context, collapsed: Boolean) {
+        val sp = prefs(context)
+        if (sp.contains(KEY_TOOLBAR_COLLAPSED) && sp.getBoolean(KEY_TOOLBAR_COLLAPSED, false) == collapsed) {
+            return
+        }
+        sp.edit().putBoolean(KEY_TOOLBAR_COLLAPSED, collapsed).apply()
     }
 }

@@ -286,4 +286,52 @@ object FeelDimens {
     const val VOICE_PROGRESS_BAR_RADIUS_DP = 1.5f
     const val VOICE_PROGRESS_BAR_TOP_GAP_DP = 3f
     const val VOICE_PROGRESS_BAR_MIN_WIDTH_DP = 96f
+
+    // Idle toolbar (Direction A1 "静默线标") (dp)
+    const val TOOLBAR_ICON_SIZE_DP = 19f
+    const val TOOLBAR_ICON_TOUCH_WIDTH_DP = 44f
+    const val TOOLBAR_ICON_TOUCH_HEIGHT_DP = 44f
+    const val TOOLBAR_ICON_GAP_DP = 4f
+    const val TOOLBAR_COLLAPSE_ICON_SIZE_DP = 15f
+    const val TOOLBAR_COLLAPSE_TOUCH_WIDTH_DP = 36f
+    const val TOOLBAR_DIVIDER_MARGIN_START_DP = 6f
+    const val TOOLBAR_DIVIDER_MARGIN_END_DP = 6f
+
+    // Quick-paste chip & AI action pills (dp / sp)
+    const val QUICK_PASTE_GAP_DP = 6f
+    const val QUICK_PASTE_PILL_HEIGHT_DP = 30f
+    const val QUICK_PASTE_PILL_HEIGHT_COMPACT_DP = 26f
+    const val QUICK_PASTE_PILL_RADIUS_DP = 15f
+    const val QUICK_PASTE_PILL_PAD_X_DP = 10f
+    const val QUICK_PASTE_PILL_ICON_SIZE_DP = 14f
+    const val QUICK_PASTE_PILL_ICON_GAP_DP = 5f
+    const val QUICK_PASTE_PILL_TEXT_SIZE_SP = 12.5f
+    const val QUICK_PASTE_PILL_MAX_WIDTH_DP = 240f
+    const val QUICK_PASTE_AI_CHIP_HEIGHT_DP = 28f
+    const val QUICK_PASTE_AI_CHIP_HEIGHT_COMPACT_DP = 24f
+    const val QUICK_PASTE_AI_CHIP_RADIUS_DP = 14f
+    const val QUICK_PASTE_AI_CHIP_PAD_X_DP = 9f
+    const val QUICK_PASTE_AI_CHIP_TEXT_SIZE_SP = 12.5f
+
+    // Clipboard panel (board A1 frame 3) (dp / sp)
+    const val CLIPBOARD_HEADER_PAD_X_DP = 12f
+    const val CLIPBOARD_HEADER_BACK_TOUCH_DP = 36f
+    const val CLIPBOARD_HEADER_BACK_ICON_DP = 18f
+    const val CLIPBOARD_HEADER_TITLE_TEXT_SIZE_SP = 14f
+    const val CLIPBOARD_HEADER_SUB_TEXT_SIZE_SP = 12f
+    const val CLIPBOARD_HEADER_ACTION_TEXT_SIZE_SP = 13f
+    const val CLIPBOARD_BODY_PAD_X_DP = 10f
+    const val CLIPBOARD_BODY_PAD_TOP_DP = 8f
+    const val CLIPBOARD_BODY_PAD_BOTTOM_DP = 6f
+    const val CLIPBOARD_SECTION_TEXT_SIZE_SP = 11f
+    const val CLIPBOARD_ITEM_GAP_DP = 6f
+    const val CLIPBOARD_ITEM_PAD_X_DP = 11f
+    const val CLIPBOARD_ITEM_PAD_Y_DP = 8f
+    const val CLIPBOARD_ITEM_TEXT_SIZE_SP = 13.5f
+    const val CLIPBOARD_ITEM_PIN_ICON_DP = 14f
+    const val CLIPBOARD_ACTION_POP_HEIGHT_DP = 34f
+    const val CLIPBOARD_ACTION_POP_RADIUS_DP = 10f
+    const val CLIPBOARD_ACTION_POP_TEXT_SIZE_SP = 12.5f
+    const val CLIPBOARD_ACTION_POP_ICON_DP = 14f
+    const val CLIPBOARD_EMPTY_TEXT_SIZE_SP = 13f
 }

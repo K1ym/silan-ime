@@ -44,6 +44,15 @@ import io.silan.ime.ai.RewritePanelState
 import io.silan.ime.ai.RewritePreviewPanel
 import io.silan.ime.ai.RewriteScheduler
 import io.silan.ime.ai.RewriteUiState
+import io.silan.ime.clipboard.ClipboardCapture
+import io.silan.ime.clipboard.ClipboardEntry
+import io.silan.ime.clipboard.ClipboardPanel
+import io.silan.ime.clipboard.ClipboardPanelUiState
+import io.silan.ime.clipboard.ClipboardPrefs
+import io.silan.ime.clipboard.ClipboardRuntime
+import io.silan.ime.clipboard.EncryptedClipboardStore
+import io.silan.ime.clipboard.QuickPasteAiChip
+import io.silan.ime.clipboard.QuickPasteController
 import io.silan.ime.data.TypingDataRuntime
 import io.silan.ime.data.TypingEventKind
 import io.silan.ime.data.TypingSessionAccumulator
@@ -74,6 +83,7 @@ class SilanImeService : InputMethodService() {
     private var bar: CandidateBar? = null
     private var rewritePanel: RewritePreviewPanel? = null
     private var askSilanPanel: AskSilanPanel? = null
+    private var clipboardPanel: ClipboardPanel? = null
     private var candidateGrid: CandidateGridView? = null
     private var popupOverlay: KeyPopupOverlay? = null
     private var contentColumn: LinearLayout? = null
@@ -87,6 +97,10 @@ class SilanImeService : InputMethodService() {
     private lateinit var voiceController: VoiceController
     private lateinit var typingAccumulator: TypingSessionAccumulator
     private lateinit var pairingPrefs: SilanPairingPrefs
+    private lateinit var clipboardPrefs: ClipboardPrefs
+    private lateinit var clipboardStore: EncryptedClipboardStore
+    private lateinit var quickPasteController: QuickPasteController
+    private var clipboardManager: ClipboardManager? = null
     private var voicePermissionListener: ((VoicePermissionStatus) -> Unit)? = null
     private var voiceDownloadListener: ((VoiceDownloadState) -> Unit)? = null
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -119,6 +133,24 @@ class SilanImeService : InputMethodService() {
         if (key == null || key == FeelPrefs.KEY_SPLIT_SIDE_MARGIN_DP) {
             applySplitSideMargin()
         }
+        if (key == null || key == FeelPrefs.KEY_TOOLBAR_COLLAPSED) {
+            mainHandler.post(::syncIdleToolbarState)
+        }
+    }
+    private val clipboardPrefsListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+        if (key == null || key == ClipboardPrefs.KEY_ENABLED || key == ClipboardPrefs.KEY_DATA_REVISION) {
+            mainHandler.post {
+                if (!clipboardPrefs.isEnabled() || clipboardStore.totalCount() == 0) {
+                    quickPasteController.onHistoryWiped()
+                }
+                if (clipboardPanelOpen) {
+                    renderClipboardPanel(resetScroll = false)
+                }
+            }
+        }
+    }
+    private val primaryClipListener = ClipboardManager.OnPrimaryClipChangedListener {
+        capturePrimaryClip(isResync = false)
     }
 
     private var zh = true
@@ -126,12 +158,14 @@ class SilanImeService : InputMethodService() {
     private var caps = false
     private var composing = false
     private var gridExpanded = false
+    private var clipboardPanelOpen = false
     private var isPasswordField = false
     private var bottomRowVariant = BottomRowVariant.DEFAULT
     private var showOnboardingHint = false
     private var aiConfigured = false
     private var wasInstructionTyping = false
     private var lastVoicePhase: VoicePhase = VoicePhase.Idle
+    private var currentEditorSignal: EditorSignal? = null
 
     override fun onCreate() {
         super.onCreate()
@@ -141,6 +175,12 @@ class SilanImeService : InputMethodService() {
         voiceMetrics = VoiceMetricsLogger.forContext(this)
         val mainScheduler = MainHandlerScheduler(mainHandler)
         pairingPrefs = SilanPairingPrefs.create(this)
+        clipboardPrefs = ClipboardRuntime.prefs(this)
+        clipboardStore = ClipboardRuntime.store(this)
+        quickPasteController = QuickPasteController(
+            prefs = clipboardPrefs,
+            onStateChanged = { state -> bar?.setQuickPasteBarState(state) },
+        )
         typingAccumulator = TypingSessionAccumulator(
             onEventReady = { event -> TypingDataRuntime.submitEventAsync(this, event) },
         )
@@ -189,6 +229,7 @@ class SilanImeService : InputMethodService() {
             isSuppressed = {
                 composing ||
                     gridExpanded ||
+                    clipboardPanelOpen ||
                     askSilanController.isActive ||
                     rewriteController.isPanelVisible ||
                     rewriteController.state.bar != RewriteBarState.Hidden ||
@@ -248,10 +289,22 @@ class SilanImeService : InputMethodService() {
         voiceDownloadListener = dlListener
         voiceDownloader.addListener(dlListener)
         FeelPrefs.prefs(this).registerOnSharedPreferenceChangeListener(prefsListener)
+        ClipboardPrefs.sharedPreferences(this).registerOnSharedPreferenceChangeListener(clipboardPrefsListener)
+        clipboardManager = (getSystemService(CLIPBOARD_SERVICE) as? ClipboardManager)?.also { cm ->
+            runCatching { cm.addPrimaryClipChangedListener(primaryClipListener) }
+        }
         RimeEngine.start(this) { refresh() }
     }
 
     override fun onDestroy() {
+        clipboardManager?.let { cm ->
+            runCatching { cm.removePrimaryClipChangedListener(primaryClipListener) }
+        }
+        clipboardManager = null
+        ClipboardPrefs.sharedPreferences(this).unregisterOnSharedPreferenceChangeListener(clipboardPrefsListener)
+        if (::quickPasteController.isInitialized) {
+            quickPasteController.onKeyboardClosed()
+        }
         voicePermissionListener?.let(VoicePermissionBridge::clearListener)
         voicePermissionListener = null
         voiceDownloadListener?.let { VoiceRuntime.downloader(this).removeListener(it) }
@@ -289,6 +342,7 @@ class SilanImeService : InputMethodService() {
                         askSilanController.onHostTypingAction()
                         rewriteController.onUserTypingAction()
                         completionController.onUserKeyOrAction()
+                        quickPasteController.onUserTypingOrAction()
                     }
                     if (RimeEngine.ready) Rime.selectCandidate(i)
                     sync()
@@ -342,6 +396,11 @@ class SilanImeService : InputMethodService() {
             onVoiceUseRawDuringPolish = { voiceController.useRawDuringPolish() },
             onVoiceTogglePolishedAndRaw = { voiceController.togglePolishedAndRaw() },
             onVoiceUndoRawCommit = { voiceController.undoRawCommit() },
+            onToolbarItemClick = ::onIdleToolbarItemClick,
+            onToolbarToggleExpanded = ::onIdleToolbarToggleExpanded,
+            onQuickPasteTap = ::onQuickPasteTapped,
+            onQuickPasteDismiss = { quickPasteController.dismiss() },
+            onQuickPasteAiAction = ::onQuickPasteAiActionTapped,
         ).apply {
             isSplitLayout = spec.split != null
             maxWidthDp = spec.maxWidthDp
@@ -400,6 +459,18 @@ class SilanImeService : InputMethodService() {
             layoutSpec = spec
             visibility = View.GONE
         }
+        val clipboardPanel = ClipboardPanel(
+            context = this,
+            palette = palette,
+            onClose = ::closeClipboardPanel,
+            onPaste = ::pasteFromClipboardPanel,
+            onTogglePin = ::togglePinFromClipboardPanel,
+            onDelete = ::deleteFromClipboardPanel,
+            onClearUnpinned = ::clearUnpinnedFromClipboardPanel,
+        ).apply {
+            layoutSpec = spec
+            visibility = View.GONE
+        }
         val grid = CandidateGridView(
             this,
             palette,
@@ -411,17 +482,21 @@ class SilanImeService : InputMethodService() {
             visibility = View.GONE
         }
         gridExpanded = false
+        clipboardPanelOpen = false
         candidatePager.clear()
         this.bar = bar
         this.keyboard = keyboard
         this.rewritePanel = rewritePanel
         this.askSilanPanel = askSilanPanel
+        this.clipboardPanel = clipboardPanel
         this.candidateGrid = grid
         this.popupOverlay = overlay
         refresh()
         applyRewriteUiState(rewriteController.state)
         applyAskSilanUiState(askSilanController.state)
         bar.setCompletionBarState(completionController.state)
+        bar.setQuickPasteBarState(quickPasteController.state)
+        syncIdleToolbarState()
         syncVoiceViews(voiceController.state)
         val topBorder = View(this).apply {
             setBackgroundColor(palette.topBorder)
@@ -468,6 +543,13 @@ class SilanImeService : InputMethodService() {
             )
             addView(
                 askSilanPanel,
+                LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                ),
+            )
+            addView(
+                clipboardPanel,
                 LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT,
                     LinearLayout.LayoutParams.WRAP_CONTENT,
@@ -526,6 +608,7 @@ class SilanImeService : InputMethodService() {
         if (kb.layoutSpec == spec) return
         popupOverlay?.clearAll()
         kb.layoutSpec = spec
+        clipboardPanel?.layoutSpec = spec
     }
 
     private fun applyLayoutSpec(config: Configuration) {
@@ -536,6 +619,7 @@ class SilanImeService : InputMethodService() {
         keyboard?.layoutSpec = spec
         rewritePanel?.layoutSpec = spec
         askSilanPanel?.layoutSpec = spec
+        clipboardPanel?.layoutSpec = spec
         candidateGrid?.layoutSpec = spec
         bar?.let { b ->
             b.isSplitLayout = spec.split != null
@@ -618,6 +702,7 @@ class SilanImeService : InputMethodService() {
         hideSystemImeNavBar()
         watchImeNavBar()
         popupOverlay?.clearAll()
+        clipboardPanelOpen = false
         collapseCandidateGrid(rewindPage = false, refreshAfter = false)
         if (RimeEngine.ready) Rime.clearComposition()
         composing = false
@@ -629,6 +714,17 @@ class SilanImeService : InputMethodService() {
         caps = false
         aiConfigured = AiBackendProvider.isConfigured(this)
         val signal = EditorSignal.from(info)
+        currentEditorSignal = signal
+        capturePrimaryClip(isResync = true)
+        quickPasteController.onKeyboardOpened(
+            newestEntry = if (clipboardPrefs.isEnabled()) clipboardStore.newestEntry() else null,
+            aiConfigured = aiConfigured,
+            editorAllowsAi = RewriteController.isRewriteAllowed(signal),
+            uiIsZh = isUiChinese(),
+            restarting = restarting,
+        )
+        syncIdleToolbarState()
+        updateSurfaceVisibility()
         if (aiConfigured &&
             !EditorSensitivity.isAiBlocked(signal) &&
             pairingPrefs.isPaired() &&
@@ -733,6 +829,9 @@ class SilanImeService : InputMethodService() {
         super.onFinishInputView(finishingInput)
         perf.clearPending()
         popupOverlay?.clearAll()
+        clipboardPanelOpen = false
+        currentEditorSignal = null
+        quickPasteController.onKeyboardClosed()
         voiceController.onInputViewFinished()
         askSilanController.onInputViewFinished()
         rewriteController.onInputViewFinished()
@@ -741,6 +840,7 @@ class SilanImeService : InputMethodService() {
         typingAccumulator.onInputFinished()
         TypingDataRuntime.onInputViewFinishedAsync(this)
         collapseCandidateGrid(rewindPage = false, refreshAfter = false)
+        updateSurfaceVisibility()
         if (RimeEngine.ready) Rime.clearComposition()
         composing = false
         RimeEngine.syncUserData()
@@ -748,6 +848,7 @@ class SilanImeService : InputMethodService() {
 
     override fun onFinishInput() {
         super.onFinishInput()
+        currentEditorSignal = null
         mainHandler.removeCallbacks(typingIdleFlushRunnable)
         if (::typingAccumulator.isInitialized) {
             typingAccumulator.onInputFinished()
@@ -779,6 +880,10 @@ class SilanImeService : InputMethodService() {
             }
             if (rewriteController.isPanelVisible) {
                 rewriteController.cancelPanel()
+                return true
+            }
+            if (clipboardPanelOpen) {
+                closeClipboardPanel()
                 return true
             }
             if (completionController.state is CompletionBarState.QuickDisable) {
@@ -836,6 +941,8 @@ class SilanImeService : InputMethodService() {
 
         val panelState = state.panel
         if (panelState is AskSilanPanelState.Visible) {
+            clipboardPanelOpen = false
+            quickPasteController.dismiss()
             val phase = voiceController.state.phase
             if (phase is VoicePhase.Polishing ||
                 phase is VoicePhase.TidiedToggle ||
@@ -869,6 +976,10 @@ class SilanImeService : InputMethodService() {
     private fun applyRewriteUiState(state: RewriteUiState) {
         val panelState = state.panel
         if (state.bar != RewriteBarState.Hidden || panelState is RewritePanelState.Visible) {
+            quickPasteController.dismiss()
+            if (panelState is RewritePanelState.Visible) {
+                clipboardPanelOpen = false
+            }
             if (!voiceController.state.isCapturingOrFlushing) {
                 voiceController.onUserTypingAction()
             }
@@ -895,6 +1006,8 @@ class SilanImeService : InputMethodService() {
 
     private fun onVoiceStarting() {
         popupOverlay?.clearAll()
+        clipboardPanelOpen = false
+        quickPasteController.dismiss()
         if (gridExpanded) {
             collapseCandidateGrid(rewindPage = false, refreshAfter = false)
         }
@@ -1213,6 +1326,7 @@ class SilanImeService : InputMethodService() {
         if (!askSilanController.isInstructionTyping) {
             voiceController.onUserTypingAction()
             completionController.onUserKeyOrAction()
+            quickPasteController.onUserTypingOrAction()
         }
         gridExpanded = false
         candidatePager.select(rimePageSource, globalIndex)
@@ -1235,11 +1349,161 @@ class SilanImeService : InputMethodService() {
     private fun updateSurfaceVisibility() {
         val showAskPanel = !gridExpanded && askSilanController.isPanelVisible
         val showRewritePanel = !gridExpanded && !showAskPanel && rewriteController.isPanelVisible
-        bar?.visibility = if (gridExpanded || showAskPanel) View.GONE else View.VISIBLE
-        keyboard?.visibility = if (gridExpanded || showAskPanel || showRewritePanel) View.GONE else View.VISIBLE
+        val showClipboardPanel = !gridExpanded && !showAskPanel && !showRewritePanel && clipboardPanelOpen
+        bar?.visibility = if (gridExpanded || showAskPanel || showClipboardPanel) View.GONE else View.VISIBLE
+        keyboard?.visibility = if (gridExpanded || showAskPanel || showRewritePanel || showClipboardPanel) View.GONE else View.VISIBLE
         askSilanPanel?.visibility = if (showAskPanel) View.VISIBLE else View.GONE
         rewritePanel?.visibility = if (showRewritePanel) View.VISIBLE else View.GONE
+        clipboardPanel?.visibility = if (showClipboardPanel) View.VISIBLE else View.GONE
         candidateGrid?.visibility = if (gridExpanded) View.VISIBLE else View.GONE
+    }
+
+    private fun syncIdleToolbarState() {
+        bar?.setIdleToolbarState(
+            IdleToolbarState.Visible(
+                items = IdleToolbarItem.DEFAULT_ITEMS,
+                expanded = !FeelPrefs.isToolbarCollapsed(this),
+            ),
+        )
+    }
+
+    private fun onIdleToolbarItemClick(itemId: IdleToolbarItemId) {
+        if (voiceController.state.isCapturingOrFlushing) return
+        FeelPrefs.dismissOnboardingHint(this)
+        showOnboardingHint = false
+        bar?.setOnboardingHint(null)
+        when (itemId) {
+            IdleToolbarItemId.CLIPBOARD -> openClipboardPanel()
+            IdleToolbarItemId.SETTINGS -> openSettings()
+        }
+    }
+
+    private fun onIdleToolbarToggleExpanded(expanded: Boolean) {
+        if (voiceController.state.isCapturingOrFlushing) return
+        FeelPrefs.setToolbarCollapsed(this, !expanded)
+        syncIdleToolbarState()
+    }
+
+    private fun openClipboardPanel() {
+        if (voiceController.state.isCapturingOrFlushing) return
+        popupOverlay?.clearAll()
+        if (gridExpanded) {
+            collapseCandidateGrid(rewindPage = false, refreshAfter = false)
+        }
+        voiceController.onUserTypingAction()
+        completionController.onSuppressed()
+        rewriteController.onUserTypingAction()
+        quickPasteController.dismiss()
+        capturePrimaryClip(isResync = true)
+        clipboardPanelOpen = true
+        renderClipboardPanel(resetScroll = true)
+        updateSurfaceVisibility()
+    }
+
+    private fun closeClipboardPanel() {
+        if (!clipboardPanelOpen) return
+        clipboardPanelOpen = false
+        updateSurfaceVisibility()
+    }
+
+    private fun renderClipboardPanel(resetScroll: Boolean) {
+        clipboardPanel?.render(
+            ClipboardPanelUiState(
+                pinned = clipboardStore.pinnedEntries(),
+                recent = clipboardStore.recentEntries(),
+                maxUnpinned = EncryptedClipboardStore.MAX_UNPINNED,
+                maxPinned = EncryptedClipboardStore.MAX_PINNED,
+            ),
+            resetScroll = resetScroll,
+        )
+    }
+
+    private fun pasteFromClipboardPanel(entry: ClipboardEntry) {
+        val ic = currentInputConnection
+        if (ic != null) {
+            ic.beginBatchEdit()
+            try {
+                ic.commitText(entry.text, 1)
+            } finally {
+                ic.endBatchEdit()
+            }
+            onHostTextCommitted(entry.text)
+        }
+        quickPasteController.markClipConsumed(entry.id)
+        clipboardPanel?.let { feedback.play(it, KeyFeedbackKind.SPACE) }
+        closeClipboardPanel()
+    }
+
+    private fun togglePinFromClipboardPanel(entry: ClipboardEntry) {
+        clipboardStore.togglePin(entry.id)
+        renderClipboardPanel(resetScroll = false)
+    }
+
+    private fun deleteFromClipboardPanel(entry: ClipboardEntry) {
+        clipboardStore.delete(entry.id)
+        quickPasteController.markClipConsumed(entry.id)
+        renderClipboardPanel(resetScroll = false)
+    }
+
+    private fun clearUnpinnedFromClipboardPanel() {
+        clipboardStore.clearUnpinned()
+        renderClipboardPanel(resetScroll = false)
+    }
+
+    private fun onQuickPasteTapped() {
+        if (voiceController.state.isCapturingOrFlushing) return
+        val text = quickPasteController.consumeForPaste() ?: return
+        val ic = currentInputConnection
+        if (ic != null) {
+            ic.beginBatchEdit()
+            try {
+                ic.commitText(text, 1)
+            } finally {
+                ic.endBatchEdit()
+            }
+            onHostTextCommitted(text)
+        }
+        bar?.let { feedback.play(it, KeyFeedbackKind.SPACE) }
+    }
+
+    private fun onQuickPasteAiActionTapped(chip: QuickPasteAiChip) {
+        if (voiceController.state.isCapturingOrFlushing) return
+        val text = quickPasteController.consumeForAiAction() ?: return
+        aiConfigured = AiBackendProvider.isConfigured(this)
+        if (!aiConfigured) return
+        rewriteController.startClipboardAction(
+            clipText = text,
+            action = chip.rewriteAction,
+            targetLanguage = chip.targetLanguage,
+        )
+    }
+
+    private fun capturePrimaryClip(isResync: Boolean) {
+        if (!::clipboardPrefs.isInitialized || !clipboardPrefs.isEnabled()) return
+        val signal = currentEditorSignal
+        if (signal != null && EditorSensitivity.isAiBlocked(signal)) return
+        val snap = ClipboardCapture.readPrimaryClip(this) ?: return
+        val recorded = clipboardStore.record(
+            rawText = snap.text,
+            copiedAtMs = snap.timestampMs,
+            isSensitiveClip = snap.isSensitive,
+            isSensitiveEditor = false,
+            isResync = isResync,
+            hasExplicitTimestamp = snap.hasExplicitTimestamp,
+        )
+        if (recorded != null && clipboardPanelOpen) {
+            renderClipboardPanel(resetScroll = false)
+        }
+    }
+
+    private fun isUiChinese(): Boolean {
+        val lang = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            resources.configuration.locales.get(0)?.language
+        } else {
+            @Suppress("DEPRECATION")
+            resources.configuration.locale?.language
+        }
+        return lang.equals("zh", ignoreCase = true) || zh
     }
 
     private fun onKey(code: String) {
@@ -1253,6 +1517,7 @@ class SilanImeService : InputMethodService() {
         askSilanController.onHostTypingAction()
         rewriteController.onUserTypingAction()
         completionController.onUserKeyOrAction()
+        quickPasteController.onUserTypingOrAction()
         val ic = currentInputConnection ?: return
         val rime = zh && !isPasswordField && RimeEngine.ready
         var committedDirect = false
@@ -1374,6 +1639,7 @@ class SilanImeService : InputMethodService() {
         askSilanController.onHostTypingAction()
         rewriteController.onUserTypingAction()
         completionController.onUserKeyOrAction()
+        quickPasteController.onUserTypingOrAction()
         if (composing) {
             commitRaw()
             refresh()
@@ -1399,6 +1665,7 @@ class SilanImeService : InputMethodService() {
         askSilanController.onHostTypingAction()
         rewriteController.onUserTypingAction()
         completionController.onUserKeyOrAction()
+        quickPasteController.onUserTypingOrAction()
         val ic = currentInputConnection ?: return
         if (composing) {
             if (RimeEngine.ready) Rime.clearComposition()

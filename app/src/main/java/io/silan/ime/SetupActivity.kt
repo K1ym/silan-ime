@@ -40,6 +40,9 @@ import io.silan.ime.ai.AiPrefs
 import io.silan.ime.ai.AiProviderPreset
 import io.silan.ime.ai.OpenAiCompatBackend
 import io.silan.ime.ai.SecretStore
+import io.silan.ime.clipboard.ClipboardRuntime
+import io.silan.ime.clipboard.ClipboardSettingsSectionView
+import io.silan.ime.clipboard.ClipboardSettingsUiState
 import io.silan.ime.data.RemoteDeleteRange
 import io.silan.ime.data.TypingBufferStats
 import io.silan.ime.data.TypingDataRuntime
@@ -83,6 +86,7 @@ class SetupActivity : Activity() {
     private var fuzzySwitch: Switch? = null
     private var updatingFuzzySwitch = false
     private var splitMarginSection: SplitMarginSettingsSectionView? = null
+    private var clipboardSection: ClipboardSettingsSectionView? = null
 
     private var selectedPreset: AiProviderPreset = AiProviderPreset.DEFAULT
     private var aiStatusBadge: TextView? = null
@@ -333,6 +337,7 @@ class SetupActivity : Activity() {
             )
             addView(fuzzyContainer)
             addView(buildSplitMarginSection(palette, isDark))
+            addView(buildClipboardSettingsSection(palette, isDark))
             addView(
                 View(context).apply { setBackgroundColor(palette.candDivider) },
                 LinearLayout.LayoutParams(
@@ -409,6 +414,7 @@ class SetupActivity : Activity() {
 
         syncFuzzyPinyinUi(loadFailed = false)
         syncSplitMarginUi()
+        syncClipboardSettingsUi()
         syncPairingSettingsUi()
         refreshTypingBufferStatsAndUi()
         syncAiConfiguredUi()
@@ -426,6 +432,7 @@ class SetupActivity : Activity() {
             syncFuzzyPinyinUi(loadFailed = false)
         }
         syncSplitMarginUi()
+        syncClipboardSettingsUi()
         syncPairingSettingsUi()
         refreshTypingBufferStatsAndUi()
         syncAiConfiguredUi()
@@ -474,6 +481,42 @@ class SetupActivity : Activity() {
         if (requestCode == REQ_MIC_PERMISSION) {
             syncVoiceSettingsUi()
         }
+    }
+
+    private fun buildClipboardSettingsSection(palette: Palette, isDark: Boolean): ClipboardSettingsSectionView {
+        val section = ClipboardSettingsSectionView(
+            context = this,
+            palette = palette,
+            isDark = isDark,
+            onEnabledChanged = { enabled ->
+                ClipboardRuntime.setEnabled(this, enabled)
+                syncClipboardSettingsUi()
+            },
+            onClearAllClick = {
+                AlertDialog.Builder(this)
+                    .setTitle("清空全部剪贴板记录")
+                    .setMessage("将删除本机保存的所有剪贴板记录（包括已置顶条目）。")
+                    .setPositiveButton("清空全部") { _, _ ->
+                        ClipboardRuntime.clearAll(this)
+                        syncClipboardSettingsUi()
+                    }
+                    .setNegativeButton("取消", null)
+                    .show()
+            },
+        )
+        clipboardSection = section
+        return section
+    }
+
+    private fun syncClipboardSettingsUi() {
+        val enabled = ClipboardRuntime.prefs(this).isEnabled()
+        val count = if (enabled) ClipboardRuntime.store(this).totalCount() else 0
+        clipboardSection?.render(
+            ClipboardSettingsUiState(
+                enabled = enabled,
+                totalCount = count,
+            ),
+        )
     }
 
     private fun buildAiSettingsSection(palette: Palette, isDark: Boolean): LinearLayout {

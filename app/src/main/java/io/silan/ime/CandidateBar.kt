@@ -29,6 +29,8 @@ import io.silan.ime.ai.CompletionBarState
 import io.silan.ime.ai.RewriteAction
 import io.silan.ime.ai.RewriteBarState
 import io.silan.ime.ai.TonePreset
+import io.silan.ime.clipboard.QuickPasteAiChip
+import io.silan.ime.clipboard.QuickPasteBarState
 import io.silan.ime.voice.VoiceBarAction
 import io.silan.ime.voice.VoiceBarPresentation
 import io.silan.ime.voice.VoiceBarStripModel
@@ -79,6 +81,11 @@ class CandidateBar(
     private val onVoiceUseRawDuringPolish: () -> Unit = {},
     private val onVoiceTogglePolishedAndRaw: () -> Unit = {},
     private val onVoiceUndoRawCommit: () -> Unit = {},
+    private val onToolbarItemClick: (IdleToolbarItemId) -> Unit = {},
+    private val onToolbarToggleExpanded: (Boolean) -> Unit = {},
+    private val onQuickPasteTap: () -> Unit = {},
+    private val onQuickPasteDismiss: () -> Unit = {},
+    private val onQuickPasteAiAction: (QuickPasteAiChip) -> Unit = {},
 ) : LinearLayout(context) {
     private val density = resources.displayMetrics.density
     private fun dp(v: Float) = (v * density).toInt()
@@ -93,6 +100,10 @@ class CandidateBar(
     private var voiceUiState: VoiceUiState = VoiceUiState(micVisible = false)
     private var activeVoiceAction: VoiceBarAction? = null
     private var imeSwitcherVisible: Boolean = false
+    private var idleToolbarState: IdleToolbarState = IdleToolbarState.Hidden
+    private var quickPasteBarState: QuickPasteBarState = QuickPasteBarState.Hidden
+    private var renderedToolbarState: IdleToolbarState? = null
+    private var activeQuickPasteAiChips: List<QuickPasteAiChip> = emptyList()
 
     var isSplitLayout: Boolean = false
         set(value) {
@@ -136,8 +147,11 @@ class CandidateBar(
             if (askSilanBarState != AskSilanBarState.Hidden ||
                 rewriteBarState != RewriteBarState.Hidden ||
                 completionBarState != CompletionBarState.Hidden ||
-                voiceUiState.isActive
+                voiceUiState.isActive ||
+                quickPasteBarState != QuickPasteBarState.Hidden ||
+                idleToolbarState != IdleToolbarState.Hidden
             ) {
+                renderedToolbarState = null
                 renderIdleMiddle()
             }
             requestLayout()
@@ -559,6 +573,74 @@ class CandidateBar(
         addView(voiceDismissButton)
     }
 
+    private val idleToolbarRow = LinearLayout(context).apply {
+        orientation = HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+        visibility = View.GONE
+    }
+
+    private val quickPasteIcon = ImageView(context).apply {
+        setImageResource(R.drawable.ic_toolbar_clipboard)
+        imageTintList = android.content.res.ColorStateList.valueOf(palette.ink2)
+        scaleType = ImageView.ScaleType.FIT_CENTER
+    }
+    private val quickPasteText = TextView(context).apply {
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, FeelDimens.QUICK_PASTE_PILL_TEXT_SIZE_SP)
+        typeface = ImeTypefaces.regular
+        setTextColor(palette.ink)
+        gravity = Gravity.CENTER_VERTICAL
+        isSingleLine = true
+        ellipsize = TextUtils.TruncateAt.END
+    }
+    private val quickPastePill = LinearLayout(context).apply {
+        orientation = HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+        isClickable = true
+        isFocusable = false
+        contentDescription = "粘贴最近复制的内容"
+        val padX = dp(FeelDimens.QUICK_PASTE_PILL_PAD_X_DP)
+        setPadding(padX, 0, padX, 0)
+        background = chipBackground(
+            normalFill = palette.key,
+            pressedFill = palette.keyPressed,
+            borderColor = palette.keyBorder,
+            radiusDp = FeelDimens.QUICK_PASTE_PILL_RADIUS_DP,
+        )
+        val iconPx = dp(FeelDimens.QUICK_PASTE_PILL_ICON_SIZE_DP)
+        addView(
+            quickPasteIcon,
+            LayoutParams(iconPx, iconPx).apply {
+                marginEnd = dp(FeelDimens.QUICK_PASTE_PILL_ICON_GAP_DP)
+            },
+        )
+        addView(
+            quickPasteText,
+            LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT),
+        )
+        setOnClickListener { onQuickPasteTap() }
+    }
+    private val quickPasteAiChip1 = createQuickPasteAiChipView(isPrimary = true).apply {
+        visibility = View.GONE
+        setOnClickListener { activeQuickPasteAiChips.getOrNull(0)?.let(onQuickPasteAiAction) }
+    }
+    private val quickPasteAiChip2 = createQuickPasteAiChipView(isPrimary = false).apply {
+        visibility = View.GONE
+        setOnClickListener { activeQuickPasteAiChips.getOrNull(1)?.let(onQuickPasteAiAction) }
+    }
+    private val quickPasteDismissButton = CompletionDismissButton(context, palette).apply {
+        contentDescription = "关闭快捷粘贴"
+        setOnClickListener { onQuickPasteDismiss() }
+    }
+    private val quickPasteRow = QuickPasteRowLayout(context).apply {
+        visibility = View.GONE
+        val gapStart = (dp(FeelDimens.CANDIDATE_HINT_GAP_DP) - markPadPx).coerceAtLeast(0)
+        setPadding(gapStart, 0, dp(4f), 0)
+        addView(quickPastePill)
+        addView(quickPasteAiChip1)
+        addView(quickPasteAiChip2)
+        addView(quickPasteDismissButton)
+    }
+
     private val idleMiddle = FrameLayout(context).apply {
         addView(
             status,
@@ -566,6 +648,20 @@ class CandidateBar(
                 FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.WRAP_CONTENT,
                 Gravity.CENTER_VERTICAL,
+            ),
+        )
+        addView(
+            idleToolbarRow,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT,
+            ),
+        )
+        addView(
+            quickPasteRow,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT,
             ),
         )
         addView(
@@ -775,6 +871,18 @@ class CandidateBar(
     fun setCompletionBarState(state: CompletionBarState) {
         if (completionBarState == state) return
         completionBarState = state
+        renderIdleMiddle()
+    }
+
+    fun setIdleToolbarState(state: IdleToolbarState) {
+        if (idleToolbarState == state) return
+        idleToolbarState = state
+        renderIdleMiddle()
+    }
+
+    fun setQuickPasteBarState(state: QuickPasteBarState) {
+        if (quickPasteBarState == state) return
+        quickPasteBarState = state
         renderIdleMiddle()
     }
 
@@ -995,10 +1103,156 @@ class CandidateBar(
         voiceRow.visibility = View.GONE
     }
 
+    private fun hideToolbarAndQuickPaste() {
+        idleToolbarRow.visibility = View.GONE
+        quickPasteRow.visibility = View.GONE
+    }
+
+    private fun createQuickPasteAiChipView(isPrimary: Boolean): TextView = TextView(context).apply {
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, FeelDimens.QUICK_PASTE_AI_CHIP_TEXT_SIZE_SP)
+        typeface = if (isPrimary) ImeTypefaces.medium else ImeTypefaces.regular
+        setTextColor(palette.accent)
+        gravity = Gravity.CENTER
+        isSingleLine = true
+        val padX = dp(FeelDimens.QUICK_PASTE_AI_CHIP_PAD_X_DP)
+        setPadding(padX, 0, padX, 0)
+        background = chipBackground(
+            normalFill = if (isPrimary) palette.accentSoft else Color.TRANSPARENT,
+            pressedFill = if (isPrimary) palette.keyPressed else palette.accentSoft,
+            borderColor = palette.accentBorder,
+            radiusDp = FeelDimens.QUICK_PASTE_AI_CHIP_RADIUS_DP,
+        )
+    }
+
+    private fun bindIdleToolbar(state: IdleToolbarState.Visible) {
+        quickPasteRow.visibility = View.GONE
+        status.visibility = View.GONE
+        idleToolbarRow.visibility = View.VISIBLE
+        if (renderedToolbarState == state) return
+        renderedToolbarState = state
+        idleToolbarRow.removeAllViews()
+
+        val iconTint = android.content.res.ColorStateList(
+            arrayOf(intArrayOf(android.R.attr.state_pressed), intArrayOf()),
+            intArrayOf(palette.ink2, palette.hintInk),
+        )
+        val barH = dp(candidateRowHeightDp)
+        val iconSizePx = dp(FeelDimens.TOOLBAR_ICON_SIZE_DP)
+        val iconTouchW = dp(FeelDimens.TOOLBAR_ICON_TOUCH_WIDTH_DP)
+        val iconPadX = ((iconTouchW - iconSizePx) / 2).coerceAtLeast(0)
+        val iconPadY = ((barH - iconSizePx) / 2).coerceAtLeast(0)
+        val chevronSizePx = dp(FeelDimens.TOOLBAR_COLLAPSE_ICON_SIZE_DP)
+        val chevronTouchW = dp(FeelDimens.TOOLBAR_COLLAPSE_TOUCH_WIDTH_DP)
+        val chevronPadX = ((chevronTouchW - chevronSizePx) / 2).coerceAtLeast(0)
+        val chevronPadY = ((barH - chevronSizePx) / 2).coerceAtLeast(0)
+        val minTouchH = dp(FeelDimens.TOOLBAR_ICON_TOUCH_HEIGHT_DP).coerceAtMost(barH)
+
+        if (!state.expanded) {
+            val expandBtn = ImageView(context).apply {
+                setImageResource(R.drawable.ic_toolbar_expand)
+                imageTintList = iconTint
+                contentDescription = "展开工具栏"
+                scaleType = ImageView.ScaleType.FIT_CENTER
+                isClickable = true
+                isFocusable = false
+                minimumHeight = minTouchH
+                setPadding(chevronPadX, chevronPadY, chevronPadX, chevronPadY)
+                setOnClickListener { onToolbarToggleExpanded(true) }
+            }
+            idleToolbarRow.addView(expandBtn, LayoutParams(chevronTouchW, LayoutParams.MATCH_PARENT))
+            return
+        }
+
+        val dividerStart = (dp(FeelDimens.TOOLBAR_DIVIDER_MARGIN_START_DP) - markPadPx).coerceAtLeast(dp(2f))
+        val sep = View(context).apply {
+            setBackgroundColor(palette.candSep)
+        }
+        idleToolbarRow.addView(
+            sep,
+            LayoutParams(
+                dp(FeelDimens.CANDIDATE_SEP_WIDTH_DP).coerceAtLeast(1),
+                dp(FeelDimens.CANDIDATE_SEP_HEIGHT_DP),
+            ).apply {
+                gravity = Gravity.CENTER_VERTICAL
+                marginStart = dividerStart
+                marginEnd = dp(FeelDimens.TOOLBAR_DIVIDER_MARGIN_END_DP)
+            },
+        )
+
+        val itemGap = dp(FeelDimens.TOOLBAR_ICON_GAP_DP)
+        state.items.forEachIndexed { index, item ->
+            val drawableRes = when (item.id) {
+                IdleToolbarItemId.CLIPBOARD -> R.drawable.ic_toolbar_clipboard
+                IdleToolbarItemId.SETTINGS -> R.drawable.ic_toolbar_settings
+            }
+            val btn = ImageView(context).apply {
+                setImageResource(drawableRes)
+                imageTintList = iconTint
+                contentDescription = item.contentDescription
+                scaleType = ImageView.ScaleType.FIT_CENTER
+                isClickable = true
+                isFocusable = false
+                minimumHeight = minTouchH
+                setPadding(iconPadX, iconPadY, iconPadX, iconPadY)
+                setOnClickListener { onToolbarItemClick(item.id) }
+            }
+            idleToolbarRow.addView(
+                btn,
+                LayoutParams(iconTouchW, LayoutParams.MATCH_PARENT).apply {
+                    if (index > 0) marginStart = itemGap
+                },
+            )
+        }
+
+        val collapseBtn = ImageView(context).apply {
+            setImageResource(R.drawable.ic_toolbar_collapse)
+            imageTintList = iconTint
+            contentDescription = "收起工具栏"
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            isClickable = true
+            isFocusable = false
+            minimumHeight = minTouchH
+            setPadding(chevronPadX, chevronPadY, chevronPadX, chevronPadY)
+            setOnClickListener { onToolbarToggleExpanded(false) }
+        }
+        idleToolbarRow.addView(
+            collapseBtn,
+            LayoutParams(chevronTouchW, LayoutParams.MATCH_PARENT).apply {
+                marginStart = itemGap
+            },
+        )
+    }
+
+    private fun bindQuickPaste(state: QuickPasteBarState.Visible) {
+        idleToolbarRow.visibility = View.GONE
+        status.visibility = View.GONE
+        quickPasteRow.visibility = View.VISIBLE
+        quickPasteText.text = state.previewText
+        activeQuickPasteAiChips = state.aiChips.take(2)
+
+        val first = activeQuickPasteAiChips.getOrNull(0)
+        if (first != null) {
+            quickPasteAiChip1.text = first.label
+            quickPasteAiChip1.visibility = View.VISIBLE
+        } else {
+            quickPasteAiChip1.visibility = View.GONE
+        }
+
+        val second = activeQuickPasteAiChips.getOrNull(1)
+        if (second != null) {
+            quickPasteAiChip2.text = second.label
+            quickPasteAiChip2.visibility = View.VISIBLE
+        } else {
+            quickPasteAiChip2.visibility = View.GONE
+        }
+        quickPasteRow.requestLayout()
+    }
+
     private fun renderIdleMiddle() {
         val voiceStrip = VoiceBarPresentation.resolveStrip(voiceUiState.phase, isZh = zhMode)
         if (askSilanBarState is AskSilanBarState.InstructionTyping) {
             hideVoiceStrip()
+            hideToolbarAndQuickPaste()
             rewriteChipsScroller.visibility = View.GONE
             undoRow.visibility = View.GONE
             setupPromptRow.visibility = View.GONE
@@ -1011,6 +1265,7 @@ class CandidateBar(
         }
 
         if (voiceStrip != null && !voiceStrip.isBackgroundDownload) {
+            hideToolbarAndQuickPaste()
             status.visibility = View.GONE
             rewriteChipsScroller.visibility = View.GONE
             undoRow.visibility = View.GONE
@@ -1025,6 +1280,7 @@ class CandidateBar(
             is AskSilanBarState.InstructionTyping -> return
             AskSilanBarState.SetupPrompt -> {
                 hideVoiceStrip()
+                hideToolbarAndQuickPaste()
                 status.visibility = View.GONE
                 rewriteChipsScroller.visibility = View.GONE
                 undoRow.visibility = View.GONE
@@ -1042,6 +1298,7 @@ class CandidateBar(
             }
             is AskSilanBarState.UndoAvailable -> {
                 hideVoiceStrip()
+                hideToolbarAndQuickPaste()
                 status.visibility = View.GONE
                 rewriteChipsScroller.visibility = View.GONE
                 setupPromptRow.visibility = View.GONE
@@ -1059,6 +1316,7 @@ class CandidateBar(
             }
             is AskSilanBarState.Notice -> {
                 hideVoiceStrip()
+                hideToolbarAndQuickPaste()
                 status.visibility = View.VISIBLE
                 rewriteChipsScroller.visibility = View.GONE
                 undoRow.visibility = View.GONE
@@ -1083,17 +1341,40 @@ class CandidateBar(
                         completionRow.visibility = View.GONE
                         completionQuickDisableScroller.visibility = View.GONE
                         if (voiceStrip != null) {
+                            hideToolbarAndQuickPaste()
                             status.visibility = View.GONE
                             bindVoiceStrip(voiceStrip)
                         } else {
                             hideVoiceStrip()
-                            status.visibility = View.VISIBLE
-                            status.setTextColor(palette.hintInk)
-                            status.text = statusMessage.ifEmpty { onboardingHint.orEmpty() }
+                            val qp = quickPasteBarState as? QuickPasteBarState.Visible
+                            val tb = idleToolbarState as? IdleToolbarState.Visible
+                            when {
+                                statusMessage.isNotEmpty() || lastPreedit.isNotEmpty() -> {
+                                    hideToolbarAndQuickPaste()
+                                    status.visibility = View.VISIBLE
+                                    status.setTextColor(palette.hintInk)
+                                    status.text = statusMessage
+                                }
+                                qp != null -> bindQuickPaste(qp)
+                                !onboardingHint.isNullOrEmpty() -> {
+                                    hideToolbarAndQuickPaste()
+                                    status.visibility = View.VISIBLE
+                                    status.setTextColor(palette.hintInk)
+                                    status.text = onboardingHint.orEmpty()
+                                }
+                                tb != null -> bindIdleToolbar(tb)
+                                else -> {
+                                    hideToolbarAndQuickPaste()
+                                    status.visibility = View.VISIBLE
+                                    status.setTextColor(palette.hintInk)
+                                    status.text = ""
+                                }
+                            }
                         }
                     }
                     is CompletionBarState.Suggestion -> {
                         hideVoiceStrip()
+                        hideToolbarAndQuickPaste()
                         status.visibility = View.GONE
                         completionQuickDisableScroller.visibility = View.GONE
                         completionRow.visibility = View.VISIBLE
@@ -1102,6 +1383,7 @@ class CandidateBar(
                     }
                     is CompletionBarState.QuickDisable -> {
                         hideVoiceStrip()
+                        hideToolbarAndQuickPaste()
                         status.visibility = View.GONE
                         completionRow.visibility = View.GONE
                         completionQuickDisableScroller.visibility = View.VISIBLE
@@ -1111,6 +1393,7 @@ class CandidateBar(
             }
             is RewriteBarState.SelectionTooLong -> {
                 hideVoiceStrip()
+                hideToolbarAndQuickPaste()
                 status.visibility = View.VISIBLE
                 rewriteChipsScroller.visibility = View.GONE
                 undoRow.visibility = View.GONE
@@ -1121,6 +1404,7 @@ class CandidateBar(
             }
             is RewriteBarState.Notice -> {
                 hideVoiceStrip()
+                hideToolbarAndQuickPaste()
                 status.visibility = View.VISIBLE
                 rewriteChipsScroller.visibility = View.GONE
                 undoRow.visibility = View.GONE
@@ -1131,6 +1415,7 @@ class CandidateBar(
             }
             is RewriteBarState.UndoAvailable -> {
                 hideVoiceStrip()
+                hideToolbarAndQuickPaste()
                 status.visibility = View.GONE
                 rewriteChipsScroller.visibility = View.GONE
                 completionRow.visibility = View.GONE
@@ -1146,6 +1431,7 @@ class CandidateBar(
             }
             is RewriteBarState.Actions -> {
                 hideVoiceStrip()
+                hideToolbarAndQuickPaste()
                 status.visibility = View.GONE
                 undoRow.visibility = View.GONE
                 completionRow.visibility = View.GONE
@@ -1293,8 +1579,13 @@ class CandidateBar(
         rewriteChipsScroller.scrollTo(0, 0)
     }
 
-    private fun chipBackground(normalFill: Int, pressedFill: Int, borderColor: Int): StateListDrawable {
-        val radius = dpf(FeelDimens.REWRITE_CHIP_CORNER_RADIUS_DP)
+    private fun chipBackground(
+        normalFill: Int,
+        pressedFill: Int,
+        borderColor: Int,
+        radiusDp: Float = FeelDimens.REWRITE_CHIP_CORNER_RADIUS_DP,
+    ): StateListDrawable {
+        val radius = dpf(radiusDp)
         val strokePx = dp(FeelDimens.REWRITE_CHIP_BORDER_DP).coerceAtLeast(1)
         val normal = GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
@@ -1316,12 +1607,16 @@ class CandidateBar(
 
     fun show(candidates: Array<String>, preedit: String = "") {
         val composing = candidates.isNotEmpty()
+        val preeditEmptyChanged = lastPreedit.isEmpty() != preedit.isEmpty()
         lastPreedit = preedit
         preeditText.text = preedit
         val inInstructionTyping = askSilanBarState is AskSilanBarState.InstructionTyping
         preeditContainer.visibility = if (preedit.isNotEmpty() && !inInstructionTyping) View.VISIBLE else View.GONE
         idle.visibility = if (composing) View.GONE else View.VISIBLE
         composingRow.visibility = if (composing) View.VISIBLE else View.GONE
+        if (preeditEmptyChanged && !composing) {
+            renderIdleMiddle()
+        }
         updateVoiceHalo()
         list.removeAllViews()
         candidates.forEachIndexed { i, word ->
@@ -1383,6 +1678,125 @@ class CandidateBar(
                 val top = height - bottomMargin - barH
                 canvas.drawRoundRect(left, top, left + barW, top + barH, barR, barR, barPaint)
             }
+        }
+    }
+
+    /**
+     * Measures quick-paste pill + 0..2 AI action chips + trailing `[×]` dismiss button so AI chips
+     * and dismiss stay unclipped while the preview pill ellipsizes gracefully on narrow phones.
+     */
+    private inner class QuickPasteRowLayout(context: Context) : ViewGroup(context) {
+        private fun pillHeightPx(): Int = dp(
+            if (candidateRowHeightDp < 40f) {
+                FeelDimens.QUICK_PASTE_PILL_HEIGHT_COMPACT_DP
+            } else {
+                FeelDimens.QUICK_PASTE_PILL_HEIGHT_DP
+            },
+        )
+
+        private fun aiChipHeightPx(): Int = dp(
+            if (candidateRowHeightDp < 40f) {
+                FeelDimens.QUICK_PASTE_AI_CHIP_HEIGHT_COMPACT_DP
+            } else {
+                FeelDimens.QUICK_PASTE_AI_CHIP_HEIGHT_DP
+            },
+        )
+
+        override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+            val totalW = MeasureSpec.getSize(widthMeasureSpec)
+            val innerW = (totalW - paddingLeft - paddingRight).coerceAtLeast(0)
+            val pillH = pillHeightPx()
+            val aiH = aiChipHeightPx()
+            val gap = dp(FeelDimens.QUICK_PASTE_GAP_DP)
+            val dismissSize = dp(FeelDimens.COMPLETION_DISMISS_TOUCH_DP)
+
+            quickPasteDismissButton.measure(
+                MeasureSpec.makeMeasureSpec(dismissSize, MeasureSpec.EXACTLY),
+                MeasureSpec.makeMeasureSpec(pillH.coerceAtLeast(dismissSize), MeasureSpec.EXACTLY),
+            )
+            var reservedW = dismissSize + gap
+
+            if (quickPasteAiChip1.visibility != View.GONE) {
+                val maxAiW = (innerW - reservedW).coerceAtLeast(0)
+                quickPasteAiChip1.measure(
+                    MeasureSpec.makeMeasureSpec(maxAiW, MeasureSpec.AT_MOST),
+                    MeasureSpec.makeMeasureSpec(aiH, MeasureSpec.EXACTLY),
+                )
+                reservedW += quickPasteAiChip1.measuredWidth + gap
+            }
+            if (quickPasteAiChip2.visibility != View.GONE) {
+                val maxAiW = (innerW - reservedW).coerceAtLeast(0)
+                quickPasteAiChip2.measure(
+                    MeasureSpec.makeMeasureSpec(maxAiW, MeasureSpec.AT_MOST),
+                    MeasureSpec.makeMeasureSpec(aiH, MeasureSpec.EXACTLY),
+                )
+                reservedW += quickPasteAiChip2.measuredWidth + gap
+            }
+
+            val maxPillW = minOf(
+                (innerW - reservedW).coerceAtLeast(0),
+                dp(FeelDimens.QUICK_PASTE_PILL_MAX_WIDTH_DP),
+            )
+            val iconW = dp(FeelDimens.QUICK_PASTE_PILL_ICON_SIZE_DP)
+            val iconGap = dp(FeelDimens.QUICK_PASTE_PILL_ICON_GAP_DP)
+            val maxTextW = (
+                maxPillW -
+                    quickPastePill.paddingLeft -
+                    quickPastePill.paddingRight -
+                    iconW -
+                    iconGap
+                ).coerceAtLeast(0)
+            if (quickPasteText.maxWidth != maxTextW) {
+                quickPasteText.maxWidth = maxTextW
+            }
+
+            quickPastePill.measure(
+                MeasureSpec.makeMeasureSpec(maxPillW, MeasureSpec.AT_MOST),
+                MeasureSpec.makeMeasureSpec(pillH, MeasureSpec.EXACTLY),
+            )
+
+            setMeasuredDimension(totalW, resolveSize(pillH, heightMeasureSpec))
+        }
+
+        override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
+            val h = b - t
+            val w = r - l
+            val gap = dp(FeelDimens.QUICK_PASTE_GAP_DP)
+            var x = paddingLeft
+
+            val pillW = quickPastePill.measuredWidth
+            val pillH = quickPastePill.measuredHeight
+            val pillTop = (h - pillH) / 2
+            quickPastePill.layout(x, pillTop, x + pillW, pillTop + pillH)
+            x += pillW
+
+            if (quickPasteAiChip1.visibility != View.GONE) {
+                x += gap
+                val cw = quickPasteAiChip1.measuredWidth
+                val ch = quickPasteAiChip1.measuredHeight
+                val top = (h - ch) / 2
+                quickPasteAiChip1.layout(x, top, x + cw, top + ch)
+                x += cw
+            }
+            if (quickPasteAiChip2.visibility != View.GONE) {
+                x += gap
+                val cw = quickPasteAiChip2.measuredWidth
+                val ch = quickPasteAiChip2.measuredHeight
+                val top = (h - ch) / 2
+                quickPasteAiChip2.layout(x, top, x + cw, top + ch)
+                x += cw
+            }
+
+            val disW = quickPasteDismissButton.measuredWidth
+            val disH = quickPasteDismissButton.measuredHeight
+            val disTop = (h - disH) / 2
+            val innerW = (w - paddingLeft - paddingRight).coerceAtLeast(0)
+            val disLeft = if (innerW <= dp(FeelDimens.COMPLETION_CAPSULE_MAX_WIDTH_DP)) {
+                maxOf(x + gap, w - paddingRight - disW)
+            } else {
+                x + gap
+            }
+            quickPasteDismissButton.layout(disLeft, disTop, disLeft + disW, disTop + disH)
         }
     }
 
