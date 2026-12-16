@@ -200,6 +200,35 @@ class PromptBuilderTest {
     }
 
     @Test
+    fun secretStoreSupportsMultipleIndependentKeys() {
+        val storage = InMemorySecretStorage()
+        val cipher = JvmAesGcmCipher()
+        val store = SecretStore(storage, cipher)
+
+        assertTrue(store.writeApiKey("sk-openai-key"))
+        assertTrue(store.writeSilanAccessToken("dpop-tok-abc"))
+        assertTrue(store.writeSecret("custom_secret", "val-xyz"))
+
+        assertEquals("sk-openai-key", store.readApiKey())
+        assertEquals("dpop-tok-abc", store.readSilanAccessToken())
+        assertEquals("val-xyz", store.readSecret("custom_secret"))
+        assertFalse(store.toString().contains("sk-openai-key"))
+        assertFalse(store.toString().contains("dpop-tok-abc"))
+
+        // Corrupting one entry clears only that entry, preserving other keys.
+        storage.putString(SecretStore.KEY_SILAN_ACCESS_TOKEN, "corrupt-no-prefix")
+        assertNull(store.readSilanAccessToken())
+        assertTrue(store.lastOperationRecoveredFromCorruption)
+        assertFalse(store.hasSilanAccessToken())
+        assertEquals("sk-openai-key", store.readApiKey())
+        assertEquals("val-xyz", store.readSecret("custom_secret"))
+
+        store.clearSecret("custom_secret")
+        assertNull(store.readSecret("custom_secret"))
+        assertTrue(store.hasApiKey())
+    }
+
+    @Test
     fun metricsLoggerFormatsOnlyNonSensitiveFields() {
         val logged = mutableListOf<String>()
         val logger = AiMetricsLogger(enabled = true) { _, msg -> logged.add(msg) }

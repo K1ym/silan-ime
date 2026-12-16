@@ -13,11 +13,11 @@ import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
 /**
- * Hardware-backed API key storage built directly on Android Keystore (AES-256-GCM),
+ * Hardware-backed secret storage built directly on Android Keystore (AES-256-GCM),
  * avoiding the deprecated Jetpack EncryptedSharedPreferences library.
  *
  * Stored format in private SharedPreferences: `v1:<base64(12-byte IV || ciphertext+16-byte tag)>`.
- * Any Keystore or tag corruption clears the broken ciphertext and degrades cleanly to "unconfigured".
+ * Any Keystore or tag corruption clears the broken entry and degrades cleanly to "unconfigured".
  */
 class SecretStore internal constructor(
     private val storage: SecretStorage,
@@ -27,81 +27,100 @@ class SecretStore internal constructor(
     var lastOperationRecoveredFromCorruption: Boolean = false
         private set
 
-    fun hasApiKey(): Boolean = !storage.getString(KEY_API_KEY).isNullOrBlank()
+    fun hasSecret(name: String): Boolean = !storage.getString(name).isNullOrBlank()
 
-    fun writeApiKey(rawKey: String): Boolean {
-        val trimmed = rawKey.trim()
+    fun writeSecret(name: String, rawValue: String): Boolean {
+        val trimmed = rawValue.trim()
         if (trimmed.isEmpty()) {
-            clearApiKey()
+            clearSecret(name)
             return true
         }
         return try {
             val plaintext = trimmed.toByteArray(StandardCharsets.UTF_8)
             val envelope = cipher.encrypt(plaintext)
             val encoded = ENVELOPE_PREFIX + encodeBase64(envelope)
-            storage.putString(KEY_API_KEY, encoded)
+            storage.putString(name, encoded)
             lastOperationRecoveredFromCorruption = false
             true
         } catch (_: GeneralSecurityException) {
-            handleCorruptKeystore(clearKeyAlias = true)
+            handleCorruptKeystore(name = name, clearKeyAlias = true)
             false
         } catch (_: RuntimeException) {
-            handleCorruptKeystore(clearKeyAlias = false)
+            handleCorruptKeystore(name = name, clearKeyAlias = false)
             false
         }
     }
 
-    fun readApiKey(): String? {
-        val encoded = storage.getString(KEY_API_KEY)
+    fun readSecret(name: String): String? {
+        val encoded = storage.getString(name)
         if (encoded.isNullOrBlank()) return null
         if (!encoded.startsWith(ENVELOPE_PREFIX)) {
-            handleCorruptKeystore(clearKeyAlias = false)
+            handleCorruptKeystore(name = name, clearKeyAlias = false)
             return null
         }
         return try {
             val payload = decodeBase64(encoded.substring(ENVELOPE_PREFIX.length))
             if (payload.size <= GCM_IV_LENGTH_BYTES + GCM_TAG_LENGTH_BYTES) {
-                handleCorruptKeystore(clearKeyAlias = false)
+                handleCorruptKeystore(name = name, clearKeyAlias = false)
                 return null
             }
             val plaintext = cipher.decrypt(payload)
-            val key = String(plaintext, StandardCharsets.UTF_8).trim()
-            if (key.isEmpty()) {
-                storage.remove(KEY_API_KEY)
+            val value = String(plaintext, StandardCharsets.UTF_8).trim()
+            if (value.isEmpty()) {
+                storage.remove(name)
                 null
             } else {
-                key
+                value
             }
         } catch (_: GeneralSecurityException) {
-            handleCorruptKeystore(clearKeyAlias = true)
+            handleCorruptKeystore(name = name, clearKeyAlias = true)
             null
         } catch (_: IllegalArgumentException) {
-            handleCorruptKeystore(clearKeyAlias = false)
+            handleCorruptKeystore(name = name, clearKeyAlias = false)
             null
         } catch (_: RuntimeException) {
-            handleCorruptKeystore(clearKeyAlias = false)
+            handleCorruptKeystore(name = name, clearKeyAlias = false)
             null
         }
     }
 
-    fun clearApiKey() {
-        storage.remove(KEY_API_KEY)
+    fun clearSecret(name: String) {
+        storage.remove(name)
         lastOperationRecoveredFromCorruption = false
     }
 
-    private fun handleCorruptKeystore(clearKeyAlias: Boolean) {
-        storage.remove(KEY_API_KEY)
+    fun hasApiKey(): Boolean = hasSecret(KEY_API_KEY)
+
+    fun writeApiKey(rawKey: String): Boolean = writeSecret(KEY_API_KEY, rawKey)
+
+    fun readApiKey(): String? = readSecret(KEY_API_KEY)
+
+    fun clearApiKey() = clearSecret(KEY_API_KEY)
+
+    fun hasSilanAccessToken(): Boolean = hasSecret(KEY_SILAN_ACCESS_TOKEN)
+
+    fun writeSilanAccessToken(rawToken: String): Boolean =
+        writeSecret(KEY_SILAN_ACCESS_TOKEN, rawToken)
+
+    fun readSilanAccessToken(): String? = readSecret(KEY_SILAN_ACCESS_TOKEN)
+
+    fun clearSilanAccessToken() = clearSecret(KEY_SILAN_ACCESS_TOKEN)
+
+    private fun handleCorruptKeystore(name: String, clearKeyAlias: Boolean) {
+        storage.remove(name)
         if (clearKeyAlias) {
             runCatching { cipher.resetKey() }
         }
         lastOperationRecoveredFromCorruption = true
     }
 
-    override fun toString(): String = "SecretStore(hasKey=${hasApiKey()})"
+    override fun toString(): String =
+        "SecretStore(hasKey=${hasApiKey()}, hasSilanToken=${hasSilanAccessToken()})"
 
     companion object {
         internal const val PREFS_NAME = "silan_ime_secrets"
         internal const val KEY_API_KEY = "openai_api_key_v1"
+        internal const val KEY_SILAN_ACCESS_TOKEN = "silan_access_token_v1"
         internal const val KEY_ALIAS = "silan_ime_ai_master_key"
         internal const val ENVELOPE_PREFIX = "v1:"
         internal const val GCM_IV_LENGTH_BYTES = 12
