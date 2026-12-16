@@ -112,8 +112,13 @@ class SilanImeService : InputMethodService() {
     private var imeNavBarPx = 0
     private var watchedNavBar: View? = null
     private val insetLoc = IntArray(2)
-    private val prefsListener = SharedPreferences.OnSharedPreferenceChangeListener { _, _ ->
-        feedback.reload()
+    private val prefsListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+        if (key == null || key == FeelPrefs.KEY_HAPTIC_LEVEL || key == FeelPrefs.KEY_SOUND_LEVEL) {
+            feedback.reload()
+        }
+        if (key == null || key == FeelPrefs.KEY_SPLIT_SIDE_MARGIN_DP) {
+            applySplitSideMargin()
+        }
     }
 
     private var zh = true
@@ -508,7 +513,20 @@ class SilanImeService : InputMethodService() {
         resolveKeyboardLayoutSpec(
             smallestScreenWidthDp = config.smallestScreenWidthDp,
             isLandscape = config.orientation == Configuration.ORIENTATION_LANDSCAPE,
+            splitSideMarginDp = FeelPrefs.splitSideMarginDp(this),
         )
+
+    private fun applySplitSideMargin() {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            mainHandler.post(::applySplitSideMargin)
+            return
+        }
+        val kb = keyboard ?: return
+        val spec = currentLayoutSpec(resources.configuration)
+        if (kb.layoutSpec == spec) return
+        popupOverlay?.clearAll()
+        kb.layoutSpec = spec
+    }
 
     private fun applyLayoutSpec(config: Configuration) {
         val density = resources.displayMetrics.density

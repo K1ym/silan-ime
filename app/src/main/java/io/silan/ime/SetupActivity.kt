@@ -82,6 +82,7 @@ class SetupActivity : Activity() {
     private var fuzzySubtitle: TextView? = null
     private var fuzzySwitch: Switch? = null
     private var updatingFuzzySwitch = false
+    private var splitMarginSection: SplitMarginSettingsSectionView? = null
 
     private var selectedPreset: AiProviderPreset = AiProviderPreset.DEFAULT
     private var aiStatusBadge: TextView? = null
@@ -331,6 +332,7 @@ class SetupActivity : Activity() {
                 ),
             )
             addView(fuzzyContainer)
+            addView(buildSplitMarginSection(palette, isDark))
             addView(
                 View(context).apply { setBackgroundColor(palette.candDivider) },
                 LinearLayout.LayoutParams(
@@ -406,6 +408,7 @@ class SetupActivity : Activity() {
         )
 
         syncFuzzyPinyinUi(loadFailed = false)
+        syncSplitMarginUi()
         syncPairingSettingsUi()
         refreshTypingBufferStatsAndUi()
         syncAiConfiguredUi()
@@ -422,6 +425,7 @@ class SetupActivity : Activity() {
         if (RimeEngine.ready) {
             syncFuzzyPinyinUi(loadFailed = false)
         }
+        syncSplitMarginUi()
         syncPairingSettingsUi()
         refreshTypingBufferStatsAndUi()
         syncAiConfiguredUi()
@@ -1723,6 +1727,56 @@ class SetupActivity : Activity() {
             StatusTone.ERROR -> if (isDarkTheme) COLOR_ERROR_DARK else COLOR_ERROR_LIGHT
         }
         tv.setTextColor(color)
+    }
+
+    private fun buildSplitMarginSection(palette: Palette, isDark: Boolean): SplitMarginSettingsSectionView {
+        val section = SplitMarginSettingsSectionView(
+            context = this,
+            palette = palette,
+            isDark = isDark,
+            onMarginChanged = { marginDp ->
+                FeelPrefs.setSplitSideMarginDp(this, marginDp)
+            },
+            onResetClick = {
+                FeelPrefs.resetSplitSideMarginDp(this)
+                syncSplitMarginUi()
+            },
+        )
+        splitMarginSection = section
+        return section
+    }
+
+    private fun syncSplitMarginUi() {
+        val section = splitMarginSection ?: return
+        val swDp = resources.configuration.smallestScreenWidthDp
+        val isTablet = swDp >= FeelDimens.TABLET_MIN_SMALLEST_WIDTH_DP
+        val maxMarginDp = if (isTablet) {
+            computeMaxSplitSideMarginDp(
+                landscapeWidthDp = resolveTabletLandscapeWidthDp(),
+                smallestScreenWidthDp = swDp,
+            )
+        } else {
+            0f
+        }
+        section.render(
+            SplitMarginSettingsUiState(
+                isTablet = isTablet,
+                marginDp = FeelPrefs.splitSideMarginDp(this),
+                maxMarginDp = maxMarginDp,
+            ),
+        )
+    }
+
+    private fun resolveTabletLandscapeWidthDp(): Float {
+        val density = resources.displayMetrics.density
+        if (density <= 0f) return 0f
+        val (wPx, hPx) = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val bounds = windowManager.maximumWindowMetrics.bounds
+            bounds.width() to bounds.height()
+        } else {
+            resources.displayMetrics.widthPixels to resources.displayMetrics.heightPixels
+        }
+        return maxOf(wPx, hPx) / density
     }
 
     private fun syncFuzzyPinyinUi(loadFailed: Boolean) {

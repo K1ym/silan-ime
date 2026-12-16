@@ -46,10 +46,18 @@ class KeyboardView(
     var layoutSpec: KeyboardLayoutSpec = resolveKeyboardLayoutSpec(0, isLandscape = false)
         set(value) {
             if (field == value) return
+            val sizeChanged = field.maxWidthDp != value.maxWidthDp ||
+                field.rowHeightDp != value.rowHeightDp ||
+                field.gapYDp != value.gapYDp ||
+                field.padTopDp != value.padTopDp ||
+                field.padBottomDp != value.padBottomDp
             field = value
+            if (activePlaced != null || activePointerId != MotionEvent.INVALID_POINTER_ID) {
+                cancelActive()
+            }
             applyMetrics()
             layoutKeys()
-            requestLayout()
+            if (sizeChanged) requestLayout()
             invalidate()
         }
 
@@ -149,6 +157,7 @@ class KeyboardView(
             maxHalfWidth = dp(it.maxHalfWidthDp),
             minCenterGap = dp(it.minCenterGapDp),
             baseUnits = it.baseUnits,
+            sideMargin = dp(it.sideMarginDp),
         )
     }
 
@@ -171,8 +180,8 @@ class KeyboardView(
         val geom = splitGeom
         val innerTol = layoutSpec.split?.let { dp(it.innerEdgeToleranceDp) } ?: 0f
         return HitTestConfig(
-            keyboardLeft = padX,
-            keyboardRight = (width - padX).coerceAtLeast(padX),
+            keyboardLeft = geom?.leftStart ?: padX,
+            keyboardRight = geom?.rightEnd ?: (width - padX).coerceAtLeast(padX),
             maxVerticalGapReach = gapY,
             bottomRowTopAllowance = dp(FeelDimens.HIT_BOTTOM_ROW_TOP_ALLOWANCE_DP),
             topEdgeTolerance = dp(FeelDimens.HIT_TOP_EDGE_TOLERANCE_DP),

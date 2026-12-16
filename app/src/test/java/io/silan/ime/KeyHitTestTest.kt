@@ -447,4 +447,141 @@ class KeyHitTestTest {
         assertEquals("b", hitTestKey(splitLettersPlaced, b.rect.centerX, aboveRightAllowanceY, splitConfig)?.key?.code)
         assertTrue(hitTestKey(splitLettersPlaced, b.rect.centerX, rightSpace.rect.top - splitConfig.bottomRowTopAllowance * 0.5f, splitConfig) === rightSpace)
     }
+
+    @Test
+    fun splitLayoutWithNonZeroMarginMovesKeysAndPreservesHitTesting() {
+        val marginPx = 120f * density
+        val paramsWithMargin = splitParams.copy(sideMargin = marginPx)
+        val geom = computeSplitGeometry(splitWidth, splitPadX, paramsWithMargin)!!
+        assertEquals(marginPx, geom.sideMargin, 0.01f)
+        assertEquals(splitPadX + marginPx, geom.leftStart, 0.01f)
+        assertEquals(splitWidth - splitPadX - marginPx, geom.rightEnd, 0.01f)
+        assertEquals(splitGeom.halfWidth, geom.halfWidth, 0.01f)
+
+        val shiftedLetters = layoutKeyRows(
+            rows = Layouts.letters(zh = true, returnLabel = "换行"),
+            width = splitWidth,
+            rowHeight = splitRowH,
+            gapX = splitGapX,
+            gapY = splitGapY,
+            padX = splitPadX,
+            padTop = splitPadY,
+            split = paramsWithMargin,
+        )
+        val shiftedSymbols = layoutKeyRows(
+            rows = Layouts.symbols(zh = true, returnLabel = "换行"),
+            width = splitWidth,
+            rowHeight = splitRowH,
+            gapX = splitGapX,
+            gapY = splitGapY,
+            padX = splitPadX,
+            padTop = splitPadY,
+            split = paramsWithMargin,
+        )
+        val cfg = HitTestConfig(
+            keyboardLeft = geom.leftStart,
+            keyboardRight = geom.rightEnd,
+            maxVerticalGapReach = splitGapY,
+            bottomRowTopAllowance = FeelDimens.HIT_BOTTOM_ROW_TOP_ALLOWANCE_DP * density,
+            topEdgeTolerance = FeelDimens.HIT_TOP_EDGE_TOLERANCE_DP * density,
+            bottomEdgeTolerance = FeelDimens.HIT_BOTTOM_EDGE_TOLERANCE_DP * density,
+            outerHorizontalTolerance = FeelDimens.HIT_OUTER_HORIZONTAL_TOLERANCE_DP * density,
+            splitCenterGapLeft = geom.leftEnd,
+            splitCenterGapRight = geom.rightStart,
+            splitInnerTolerance = splitSpec.split!!.innerEdgeToleranceDp * density,
+        )
+
+        val q = shiftedLetters.byCode("q")
+        val p = shiftedLetters.byCode("p")
+        val t = shiftedLetters.byCode("t")
+        val g = shiftedLetters.byCode("g")
+        val v = shiftedLetters.byCode("v")
+        val y = shiftedLetters.byCode("y")
+        val h = shiftedLetters.byCode("h")
+        val b = shiftedLetters.byCode("b")
+        val del = shiftedLetters.byCode("del")
+        val spaces = shiftedLetters.filter { it.key.code == "space" }
+        val leftSpace = spaces[0]
+        val rightSpace = spaces[1]
+
+        // Keys shifted inward symmetrically without shrinking key width.
+        assertEquals(geom.leftStart, q.rect.left, 0.01f)
+        assertEquals(geom.rightEnd, p.rect.right, 0.01f)
+        assertEquals(splitLettersPlaced.byCode("q").rect.width, q.rect.width, 0.01f)
+        assertEquals(geom.leftEnd, leftSpace.rect.right, 0.01f)
+        assertEquals(geom.rightStart, rightSpace.rect.left, 0.01f)
+
+        // Every key center hits its exact PlacedKey on both letters and symbols.
+        for (placedKey in shiftedLetters) {
+            val hit = hitTestKey(shiftedLetters, placedKey.rect.centerX, placedKey.rect.centerY, cfg)
+            assertTrue("shifted letter ${placedKey.key.code}", hit === placedKey)
+        }
+        for (placedKey in shiftedSymbols) {
+            val hit = hitTestKey(shiftedSymbols, placedKey.rect.centerX, placedKey.rect.centerY, cfg)
+            if (placedKey.key.code == "none") {
+                assertNotEquals("none", hit?.key?.code)
+            } else {
+                assertEquals("shifted symbol ${placedKey.key.code}", placedKey.key.code, hit?.key?.code)
+            }
+        }
+
+        // Inner-edge tolerance tracks the shifted inner boundaries and center gap still rejects mistouch.
+        val innerTol = cfg.splitInnerTolerance
+        val midX = splitWidth * 0.5f
+        for (rowKey in listOf(t, g, v, leftSpace)) {
+            assertNull("center gap dead zone on row ${rowKey.rowIndex}", hitTestKey(shiftedLetters, midX, rowKey.rect.centerY, cfg))
+        }
+        assertEquals("t", hitTestKey(shiftedLetters, t.rect.right + innerTol - 1f, t.rect.centerY, cfg)?.key?.code)
+        assertEquals("g", hitTestKey(shiftedLetters, g.rect.right + innerTol - 1f, g.rect.centerY, cfg)?.key?.code)
+        assertEquals("v", hitTestKey(shiftedLetters, v.rect.right + innerTol - 1f, v.rect.centerY, cfg)?.key?.code)
+        assertTrue(hitTestKey(shiftedLetters, leftSpace.rect.right + innerTol - 1f, leftSpace.rect.centerY, cfg) === leftSpace)
+        assertEquals("y", hitTestKey(shiftedLetters, y.rect.left - innerTol + 1f, y.rect.centerY, cfg)?.key?.code)
+        assertEquals("h", hitTestKey(shiftedLetters, h.rect.left - innerTol + 1f, h.rect.centerY, cfg)?.key?.code)
+        assertEquals("b", hitTestKey(shiftedLetters, b.rect.left - innerTol + 1f, b.rect.centerY, cfg)?.key?.code)
+        assertTrue(hitTestKey(shiftedLetters, rightSpace.rect.left - innerTol + 1f, rightSpace.rect.centerY, cfg) === rightSpace)
+
+        assertNull(hitTestKey(shiftedLetters, t.rect.right + innerTol + 1f, t.rect.centerY, cfg))
+        assertNull(hitTestKey(shiftedLetters, g.rect.right + innerTol + 1f, g.rect.centerY, cfg))
+        assertNull(hitTestKey(shiftedLetters, y.rect.left - innerTol - 1f, y.rect.centerY, cfg))
+        assertNull(hitTestKey(shiftedLetters, h.rect.left - innerTol - 1f, h.rect.centerY, cfg))
+
+        // Outer-edge tolerance follows shifted outer bounds; far-outer empty margin rejects touches.
+        val leftOuterInside = geom.leftStart - cfg.outerHorizontalTolerance + 1f
+        val leftOuterOutside = geom.leftStart - cfg.outerHorizontalTolerance - 1f
+        assertEquals("q", hitTestKey(shiftedLetters, leftOuterInside, q.rect.centerY, cfg)?.key?.code)
+        assertNull(hitTestKey(shiftedLetters, leftOuterOutside, q.rect.centerY, cfg))
+        assertNull(hitTestKey(shiftedLetters, 1f, q.rect.centerY, cfg))
+
+        val rightOuterInside = geom.rightEnd + cfg.outerHorizontalTolerance - 1f
+        val rightOuterOutside = geom.rightEnd + cfg.outerHorizontalTolerance + 1f
+        assertEquals("p", hitTestKey(shiftedLetters, rightOuterInside, p.rect.centerY, cfg)?.key?.code)
+        assertEquals("del", hitTestKey(shiftedLetters, rightOuterInside, del.rect.centerY, cfg)?.key?.code)
+        assertNull(hitTestKey(shiftedLetters, rightOuterOutside, p.rect.centerY, cfg))
+        assertNull(hitTestKey(shiftedLetters, splitWidth - 1f, p.rect.centerY, cfg))
+
+        // At max clamped margin (centerGap == minCenterGap), center dead zone and inner tolerances stay clean.
+        val maxParams = splitParams.copy(sideMargin = 500f * density)
+        val maxGeom = computeSplitGeometry(splitWidth, splitPadX, maxParams)!!
+        val maxPlaced = layoutKeyRows(
+            rows = Layouts.letters(zh = true, returnLabel = "换行"),
+            width = splitWidth,
+            rowHeight = splitRowH,
+            gapX = splitGapX,
+            gapY = splitGapY,
+            padX = splitPadX,
+            padTop = splitPadY,
+            split = maxParams,
+        )
+        val maxCfg = cfg.copy(
+            keyboardLeft = maxGeom.leftStart,
+            keyboardRight = maxGeom.rightEnd,
+            splitCenterGapLeft = maxGeom.leftEnd,
+            splitCenterGapRight = maxGeom.rightStart,
+        )
+        val maxG = maxPlaced.byCode("g")
+        val maxH = maxPlaced.byCode("h")
+        assertNull(hitTestKey(maxPlaced, midX, maxG.rect.centerY, maxCfg))
+        assertEquals("g", hitTestKey(maxPlaced, maxG.rect.right + innerTol - 1f, maxG.rect.centerY, maxCfg)?.key?.code)
+        assertEquals("h", hitTestKey(maxPlaced, maxH.rect.left - innerTol + 1f, maxH.rect.centerY, maxCfg)?.key?.code)
+    }
 }

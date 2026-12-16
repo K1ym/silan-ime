@@ -75,12 +75,14 @@ internal fun buildKeyboardRig(
     zh: Boolean = true,
     bottomRowVariant: BottomRowVariant = BottomRowVariant.DEFAULT,
     returnLabelOverride: String? = null,
+    splitSideMarginDp: Float = 0f,
 ): ScreenshotKeyboardRig {
     val palette = Palette.of(context)
     val density = context.resources.displayMetrics.density
     val spec = resolveKeyboardLayoutSpec(
         smallestScreenWidthDp = formFactor.smallestWidthDp,
         isLandscape = formFactor.isLandscape,
+        splitSideMarginDp = splitSideMarginDp,
     )
     val screenWidthPx = (formFactor.widthDp * density).toInt()
     val topOverflowPx = (FeelDimens.PREVIEW_TOP_OVERFLOW_DP * density).toInt()

@@ -37,6 +37,7 @@ data class SplitLayoutParams(
     val maxHalfWidth: Float,
     val minCenterGap: Float,
     val baseUnits: Float = FeelDimens.TABLET_LANDSCAPE_SPLIT_BASE_UNITS,
+    val sideMargin: Float = 0f,
 )
 
 /** Resolved horizontal bounds (pixels) for a split keyboard's left and right halves. */
@@ -47,6 +48,8 @@ data class SplitGeometry(
     val rightEnd: Float,
     val halfWidth: Float,
     val centerGap: Float,
+    val sideMargin: Float = 0f,
+    val maxSideMargin: Float = 0f,
 )
 
 /** Pure geometry rectangle (pixels) so layout and hit-testing can run in plain JVM unit tests. */
@@ -301,20 +304,40 @@ object Layouts {
     }
 }
 
+/**
+ * Maximum symmetric inward side margin (same units as [width] and [padX]) that preserves each
+ * half's current width and keeps at least [SplitLayoutParams.minCenterGap] between halves.
+ */
+fun computeMaxSplitSideMargin(
+    width: Float,
+    padX: Float,
+    split: SplitLayoutParams,
+): Float {
+    val avail = width - padX * 2f
+    if (avail <= 0f) return 0f
+    val maxFittingHalf = ((avail - split.minCenterGap).coerceAtLeast(0f)) * 0.5f
+    val halfWidth = minOf(split.maxHalfWidth, maxFittingHalf)
+    if (halfWidth <= 0f) return 0f
+    return ((avail - halfWidth * 2f - split.minCenterGap) * 0.5f).coerceAtLeast(0f)
+}
+
 /** Pure split-geometry resolver computing left/right half bounds and adaptive center gap. */
 fun computeSplitGeometry(
     width: Float,
     padX: Float,
     split: SplitLayoutParams,
+    sideMargin: Float = split.sideMargin,
 ): SplitGeometry? {
     val avail = width - padX * 2f
     if (avail <= 0f) return null
     val maxFittingHalf = ((avail - split.minCenterGap).coerceAtLeast(0f)) * 0.5f
     val halfWidth = minOf(split.maxHalfWidth, maxFittingHalf)
     if (halfWidth <= 0f) return null
-    val leftStart = padX
-    val leftEnd = padX + halfWidth
-    val rightEnd = width - padX
+    val maxMargin = ((avail - halfWidth * 2f - split.minCenterGap) * 0.5f).coerceAtLeast(0f)
+    val clampedMargin = if (sideMargin.isNaN()) 0f else sideMargin.coerceIn(0f, maxMargin)
+    val leftStart = padX + clampedMargin
+    val leftEnd = leftStart + halfWidth
+    val rightEnd = width - padX - clampedMargin
     val rightStart = rightEnd - halfWidth
     return SplitGeometry(
         leftStart = leftStart,
@@ -323,6 +346,8 @@ fun computeSplitGeometry(
         rightEnd = rightEnd,
         halfWidth = halfWidth,
         centerGap = (rightStart - leftEnd).coerceAtLeast(0f),
+        sideMargin = clampedMargin,
+        maxSideMargin = maxMargin,
     )
 }
 

@@ -10,6 +10,7 @@ data class SplitLayoutSpec(
     val minCenterGapDp: Float,
     val baseUnits: Float,
     val innerEdgeToleranceDp: Float,
+    val sideMarginDp: Float = 0f,
 )
 
 data class KeyboardLayoutSpec(
@@ -28,8 +29,10 @@ data class KeyboardLayoutSpec(
 fun resolveKeyboardLayoutSpec(
     smallestScreenWidthDp: Int,
     isLandscape: Boolean,
+    splitSideMarginDp: Float = 0f,
 ): KeyboardLayoutSpec {
     val isTablet = smallestScreenWidthDp >= FeelDimens.TABLET_MIN_SMALLEST_WIDTH_DP
+    val safeSplitMarginDp = if (splitSideMarginDp.isFinite() && splitSideMarginDp > 0f) splitSideMarginDp else 0f
     return when {
         isTablet && isLandscape -> KeyboardLayoutSpec(
             maxWidthDp = null,
@@ -46,6 +49,7 @@ fun resolveKeyboardLayoutSpec(
                 minCenterGapDp = FeelDimens.TABLET_LANDSCAPE_SPLIT_MIN_CENTER_GAP_DP,
                 baseUnits = FeelDimens.TABLET_LANDSCAPE_SPLIT_BASE_UNITS,
                 innerEdgeToleranceDp = FeelDimens.HIT_SPLIT_INNER_TOLERANCE_DP,
+                sideMarginDp = safeSplitMarginDp,
             ),
         )
         isTablet -> KeyboardLayoutSpec(
@@ -82,4 +86,25 @@ fun resolveKeyboardLayoutSpec(
             bottomPadDp = FeelDimens.PHONE_PORTRAIT_BOTTOM_PAD_DP,
         )
     }
+}
+
+/** Maximum inward side margin (dp) for tablet-landscape split mode on a screen of [landscapeWidthDp]. */
+fun computeMaxSplitSideMarginDp(
+    landscapeWidthDp: Float,
+    smallestScreenWidthDp: Int,
+): Float {
+    val spec = resolveKeyboardLayoutSpec(
+        smallestScreenWidthDp = smallestScreenWidthDp,
+        isLandscape = true,
+    )
+    val split = spec.split ?: return 0f
+    return computeMaxSplitSideMargin(
+        width = landscapeWidthDp,
+        padX = spec.padXDp,
+        split = SplitLayoutParams(
+            maxHalfWidth = split.maxHalfWidthDp,
+            minCenterGap = split.minCenterGapDp,
+            baseUnits = split.baseUnits,
+        ),
+    )
 }

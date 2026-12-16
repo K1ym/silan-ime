@@ -20,6 +20,8 @@ object FeelPrefs {
     const val KEY_HAPTIC_LEVEL = "haptic_level"
     const val KEY_SOUND_LEVEL = "sound_level"
     const val KEY_OPEN_COUNT = "keyboard_open_count"
+    const val KEY_SPLIT_SIDE_MARGIN_DP = "split_side_margin_dp"
+    const val DEFAULT_SPLIT_SIDE_MARGIN_DP = 0f
 
     fun prefs(context: Context): SharedPreferences =
         context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -36,6 +38,27 @@ object FeelPrefs {
 
     fun setSoundLevel(context: Context, level: FeedbackLevel) {
         prefs(context).edit().putInt(KEY_SOUND_LEVEL, level.prefValue).apply()
+    }
+
+    fun sanitizeSplitSideMarginDp(marginDp: Float): Float =
+        if (marginDp.isFinite() && marginDp > 0f) marginDp else DEFAULT_SPLIT_SIDE_MARGIN_DP
+
+    fun splitSideMarginDp(context: Context): Float =
+        sanitizeSplitSideMarginDp(prefs(context).getFloat(KEY_SPLIT_SIDE_MARGIN_DP, DEFAULT_SPLIT_SIDE_MARGIN_DP))
+
+    fun setSplitSideMarginDp(context: Context, marginDp: Float) {
+        val clean = sanitizeSplitSideMarginDp(marginDp)
+        val sp = prefs(context)
+        if (sp.contains(KEY_SPLIT_SIDE_MARGIN_DP) &&
+            sp.getFloat(KEY_SPLIT_SIDE_MARGIN_DP, DEFAULT_SPLIT_SIDE_MARGIN_DP) == clean
+        ) {
+            return
+        }
+        sp.edit().putFloat(KEY_SPLIT_SIDE_MARGIN_DP, clean).apply()
+    }
+
+    fun resetSplitSideMarginDp(context: Context) {
+        setSplitSideMarginDp(context, DEFAULT_SPLIT_SIDE_MARGIN_DP)
     }
 
     /** True only for the first [FeelDimens.ONBOARDING_HINT_MAX_OPENS] keyboard opens after install. */

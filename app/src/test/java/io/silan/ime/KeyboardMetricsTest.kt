@@ -169,4 +169,126 @@ class KeyboardMetricsTest {
         assertFalse(FeelPrefs.shouldShowOnboardingHint(4))
         assertFalse(FeelPrefs.shouldShowOnboardingHint(10))
     }
+
+    @Test
+    fun splitMarginZeroMatchesDefaultLayoutAndIgnoresNonSplitModes() {
+        val tabletSpec = resolveKeyboardLayoutSpec(smallestScreenWidthDp = 800, isLandscape = true)
+        val split = tabletSpec.split!!
+        val baseParams = SplitLayoutParams(
+            maxHalfWidth = split.maxHalfWidthDp,
+            minCenterGap = split.minCenterGapDp,
+            baseUnits = split.baseUnits,
+        )
+
+        for (width in listOf(1280f, 960f, 600f)) {
+            val defaultGeom = computeSplitGeometry(width, tabletSpec.padXDp, baseParams)!!
+            val zeroGeom = computeSplitGeometry(width, tabletSpec.padXDp, baseParams, sideMargin = 0f)!!
+            assertEquals(defaultGeom, zeroGeom)
+            assertEquals(0f, zeroGeom.sideMargin, 0f)
+            assertEquals(tabletSpec.padXDp, zeroGeom.leftStart, 0f)
+            assertEquals(width - tabletSpec.padXDp, zeroGeom.rightEnd, 0f)
+        }
+
+        // 1280dp tablet landscape: avail = 1248, two 264dp halves = 528, minGap = 72 -> max margin = (1248 - 528 - 72) / 2 = 324dp.
+        assertEquals(324f, computeMaxSplitSideMarginDp(1280f, smallestScreenWidthDp = 800), 0.001f)
+        assertEquals(324f, computeSplitGeometry(1280f, tabletSpec.padXDp, baseParams)!!.maxSideMargin, 0.001f)
+
+        // Phone and tablet portrait remain unaffected by a non-zero split margin.
+        val phonePortrait = resolveKeyboardLayoutSpec(smallestScreenWidthDp = 412, isLandscape = false, splitSideMarginDp = 120f)
+        val phoneLandscape = resolveKeyboardLayoutSpec(smallestScreenWidthDp = 412, isLandscape = true, splitSideMarginDp = 120f)
+        val tabletPortrait = resolveKeyboardLayoutSpec(smallestScreenWidthDp = 800, isLandscape = false, splitSideMarginDp = 120f)
+        assertNull(phonePortrait.split)
+        assertNull(phoneLandscape.split)
+        assertNull(tabletPortrait.split)
+        assertEquals(0f, computeMaxSplitSideMarginDp(915f, smallestScreenWidthDp = 412), 0f)
+    }
+
+    @Test
+    fun splitMarginMidValueMovesHalvesInwardSymmetrically() {
+        val spec = resolveKeyboardLayoutSpec(smallestScreenWidthDp = 800, isLandscape = true, splitSideMarginDp = 123.5f)
+        val split = spec.split!!
+        assertEquals(123.5f, split.sideMarginDp, 0f)
+
+        val params = SplitLayoutParams(
+            maxHalfWidth = split.maxHalfWidthDp,
+            minCenterGap = split.minCenterGapDp,
+            baseUnits = split.baseUnits,
+            sideMargin = split.sideMarginDp,
+        )
+        val defaultGeom = computeSplitGeometry(1280f, spec.padXDp, params, sideMargin = 0f)!!
+        val midGeom = computeSplitGeometry(1280f, spec.padXDp, params)!!
+
+        assertEquals(123.5f, midGeom.sideMargin, 0.001f)
+        assertEquals(324f, midGeom.maxSideMargin, 0.001f)
+        assertEquals(defaultGeom.halfWidth, midGeom.halfWidth, 0.001f)
+        assertEquals(spec.padXDp + 123.5f, midGeom.leftStart, 0.001f)
+        assertEquals(midGeom.leftStart + midGeom.halfWidth, midGeom.leftEnd, 0.001f)
+        assertEquals(1280f - spec.padXDp - 123.5f, midGeom.rightEnd, 0.001f)
+        assertEquals(midGeom.rightEnd - midGeom.halfWidth, midGeom.rightStart, 0.001f)
+        assertEquals(midGeom.leftStart, 1280f - midGeom.rightEnd, 0.001f)
+        assertEquals(defaultGeom.centerGap - 2f * 123.5f, midGeom.centerGap, 0.001f)
+        assertTrue(midGeom.centerGap >= split.minCenterGapDp)
+    }
+
+    @Test
+    fun splitMarginClampsAtMaxAndSanitizesInvalidValues() {
+        val spec = resolveKeyboardLayoutSpec(smallestScreenWidthDp = 800, isLandscape = true)
+        val split = spec.split!!
+        val params = SplitLayoutParams(
+            maxHalfWidth = split.maxHalfWidthDp,
+            minCenterGap = split.minCenterGapDp,
+            baseUnits = split.baseUnits,
+        )
+
+        val clampedMax = computeSplitGeometry(1280f, spec.padXDp, params, sideMargin = 500f)!!
+        assertEquals(324f, clampedMax.sideMargin, 0.001f)
+        assertEquals(324f, clampedMax.maxSideMargin, 0.001f)
+        assertEquals(split.maxHalfWidthDp, clampedMax.halfWidth, 0.001f)
+        assertEquals(split.minCenterGapDp, clampedMax.centerGap, 0.001f)
+        assertEquals(340f, clampedMax.leftStart, 0.001f)
+        assertEquals(940f, clampedMax.rightEnd, 0.001f)
+
+        val clampedInf = computeSplitGeometry(1280f, spec.padXDp, params, sideMargin = Float.POSITIVE_INFINITY)!!
+        assertEquals(clampedMax, clampedInf)
+
+        val zeroGeom = computeSplitGeometry(1280f, spec.padXDp, params, sideMargin = 0f)!!
+        assertEquals(zeroGeom, computeSplitGeometry(1280f, spec.padXDp, params, sideMargin = -25f))
+        assertEquals(zeroGeom, computeSplitGeometry(1280f, spec.padXDp, params, sideMargin = Float.NaN))
+
+        assertEquals(0f, FeelPrefs.sanitizeSplitSideMarginDp(0f), 0f)
+        assertEquals(0f, FeelPrefs.sanitizeSplitSideMarginDp(-10f), 0f)
+        assertEquals(0f, FeelPrefs.sanitizeSplitSideMarginDp(Float.NaN), 0f)
+        assertEquals(0f, FeelPrefs.sanitizeSplitSideMarginDp(Float.POSITIVE_INFINITY), 0f)
+        assertEquals(42.75f, FeelPrefs.sanitizeSplitSideMarginDp(42.75f), 0f)
+    }
+
+    @Test
+    fun narrowScreenGivesMaxZeroAndNeverShrinksHalves() {
+        val spec = resolveKeyboardLayoutSpec(smallestScreenWidthDp = 600, isLandscape = true)
+        val split = spec.split!!
+        val params = SplitLayoutParams(
+            maxHalfWidth = split.maxHalfWidthDp,
+            minCenterGap = split.minCenterGapDp,
+            baseUnits = split.baseUnits,
+        )
+
+        // 600dp wide: avail = 568 < 2*264 + 72 = 600 -> halves already shrunk to 248dp, max margin = 0.
+        assertEquals(0f, computeMaxSplitSideMargin(600f, spec.padXDp, params), 0.001f)
+        assertEquals(0f, computeMaxSplitSideMarginDp(600f, smallestScreenWidthDp = 600), 0.001f)
+
+        val narrowDefault = computeSplitGeometry(600f, spec.padXDp, params, sideMargin = 0f)!!
+        val narrowWithMargin = computeSplitGeometry(600f, spec.padXDp, params, sideMargin = 100f)!!
+        assertEquals(narrowDefault, narrowWithMargin)
+        assertEquals(0f, narrowWithMargin.sideMargin, 0f)
+        assertEquals(0f, narrowWithMargin.maxSideMargin, 0f)
+        assertEquals(248f, narrowWithMargin.halfWidth, 0.001f)
+        assertEquals(split.minCenterGapDp, narrowWithMargin.centerGap, 0.001f)
+
+        // Exact threshold width = 2*16 + 2*264 + 72 = 632dp -> full halfWidth, 0 spare margin.
+        val thresholdGeom = computeSplitGeometry(632f, spec.padXDp, params, sideMargin = 50f)!!
+        assertEquals(0f, thresholdGeom.maxSideMargin, 0.001f)
+        assertEquals(0f, thresholdGeom.sideMargin, 0.001f)
+        assertEquals(split.maxHalfWidthDp, thresholdGeom.halfWidth, 0.001f)
+        assertEquals(split.minCenterGapDp, thresholdGeom.centerGap, 0.001f)
+    }
 }
