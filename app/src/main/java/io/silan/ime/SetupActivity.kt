@@ -1,13 +1,16 @@
 package io.silan.ime
 
+import android.Manifest
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.res.ColorStateList
 import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.StateListDrawable
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
@@ -36,6 +39,14 @@ import io.silan.ime.ai.AiProviderPreset
 import io.silan.ime.ai.OpenAiCompatBackend
 import io.silan.ime.ai.SecretStore
 import io.silan.ime.rime.RimeEngine
+import io.silan.ime.voice.MicPermissionUiState
+import io.silan.ime.voice.VoiceDownloadState
+import io.silan.ime.voice.VoiceModelDownloader
+import io.silan.ime.voice.VoiceModelManifest
+import io.silan.ime.voice.VoicePrefs
+import io.silan.ime.voice.VoiceRuntime
+import io.silan.ime.voice.VoiceSettingsSectionView
+import io.silan.ime.voice.VoiceSettingsUiState
 
 /** Launcher screen: enable the keyboard, switch to it, try it, adjust feel/engine/AI settings, and warm up the dictionary. */
 class SetupActivity : Activity() {
@@ -57,6 +68,9 @@ class SetupActivity : Activity() {
     private var aiCompletionSwitch: Switch? = null
     private var updatingCompletionSwitch: Boolean = false
     private var activeHealthCheck: AiCallHandle? = null
+    private var voiceSection: VoiceSettingsSectionView? = null
+    private var voiceDownloader: VoiceModelDownloader? = null
+    private var voiceDownloadListener: ((VoiceDownloadState) -> Unit)? = null
     private var isDarkTheme: Boolean = false
     private var currentPalette: Palette? = null
     private var isDestroyedFlag: Boolean = false
@@ -286,6 +300,17 @@ class SetupActivity : Activity() {
                 },
             )
             addView(buildAiSettingsSection(palette, isDark))
+            addView(
+                View(context).apply { setBackgroundColor(palette.candDivider) },
+                LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    dp(1f).coerceAtLeast(1),
+                ).apply {
+                    topMargin = dp(16f)
+                    bottomMargin = dp(16f)
+                },
+            )
+            addView(buildVoiceSettingsSection(palette, isDark))
         }
 
         val capped = CappedWidthFrameLayout(this).apply {
@@ -318,6 +343,7 @@ class SetupActivity : Activity() {
 
         syncFuzzyPinyinUi(loadFailed = false)
         syncAiConfiguredUi()
+        attachVoiceDownloader()
         RimeEngine.start(this) {
             val ready = RimeEngine.ready
             status.text = if (ready) "词库已就绪" else "词库准备失败，请重新打开应用"
@@ -331,6 +357,8 @@ class SetupActivity : Activity() {
             syncFuzzyPinyinUi(loadFailed = false)
         }
         syncAiConfiguredUi()
+        voiceDownloader?.refreshState()
+        syncVoiceSettingsUi()
     }
 
     override fun onPause() {
@@ -342,7 +370,23 @@ class SetupActivity : Activity() {
         isDestroyedFlag = true
         activeHealthCheck?.cancel()
         activeHealthCheck = null
+        val listener = voiceDownloadListener
+        if (listener != null) {
+            voiceDownloader?.removeListener(listener)
+        }
+        voiceDownloadListener = null
         super.onDestroy()
+    }
+
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray,
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == REQ_MIC_PERMISSION) {
+            syncVoiceSettingsUi()
+        }
     }
 
     private fun buildAiSettingsSection(palette: Palette, isDark: Boolean): LinearLayout {
@@ -887,6 +931,101 @@ class SetupActivity : Activity() {
             toggle.isChecked = AiPrefs.isCompletionEnabled(this)
             updatingCompletionSwitch = false
         }
+        syncVoiceSettingsUi()
+    }
+
+    private fun buildVoiceSettingsSection(palette: Palette, isDark: Boolean): VoiceSettingsSectionView {
+        val section = VoiceSettingsSectionView(
+            context = this,
+            palette = palette,
+            isDark = isDark,
+            onDownloadClick = { voiceDownloader?.startDownload() },
+            onCancelDownloadClick = { voiceDownloader?.cancel() },
+            onClearCacheClick = { voiceDownloader?.clearPartialCache() },
+            onDeleteModelClick = { confirmDeleteVoiceModel() },
+            onRequestMicPermissionClick = { handleMicPermissionAction() },
+            onAutoPolishChanged = { enabled -> VoicePrefs.setAutoPolishEnabled(this, enabled) },
+        )
+        voiceSection = section
+        return section
+    }
+
+    private fun attachVoiceDownloader() {
+        val dl = VoiceRuntime.downloader(this)
+        voiceDownloader = dl
+        val listener: (VoiceDownloadState) -> Unit = { dlState ->
+            runOnUiThread {
+                if (isDestroyedFlag || isFinishing) return@runOnUiThread
+                syncVoiceSettingsUi(dlState)
+            }
+        }
+        voiceDownloadListener = listener
+        dl.addListener(listener)
+    }
+
+    private fun syncVoiceSettingsUi(downloadState: VoiceDownloadState? = voiceDownloader?.state) {
+        val section = voiceSection ?: return
+        section.render(
+            VoiceSettingsUiState(
+                modelSpec = VoiceModelManifest.DEFAULT,
+                downloadState = downloadState ?: VoiceDownloadState.NotInstalled(),
+                micPermission = resolveMicPermissionUiState(),
+                aiConfigured = AiPrefs.isConfigured(this),
+                autoPolishEnabled = VoicePrefs.isAutoPolishEnabled(this),
+            ),
+        )
+    }
+
+    private fun resolveMicPermissionUiState(): MicPermissionUiState {
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+            return MicPermissionUiState.GRANTED
+        }
+        val askedBefore = VoicePrefs.hasRequestedMicPermission(this)
+        val canAskAgain = shouldShowRequestPermissionRationale(Manifest.permission.RECORD_AUDIO)
+        return if (askedBefore && !canAskAgain) {
+            MicPermissionUiState.PERMANENTLY_DENIED
+        } else {
+            MicPermissionUiState.NOT_GRANTED
+        }
+    }
+
+    private fun handleMicPermissionAction() {
+        val state = resolveMicPermissionUiState()
+        if (state == MicPermissionUiState.GRANTED) return
+        val declaredInManifest = runCatching {
+            val info = packageManager.getPackageInfo(packageName, PackageManager.GET_PERMISSIONS)
+            info.requestedPermissions?.contains(Manifest.permission.RECORD_AUDIO) == true
+        }.getOrDefault(false)
+
+        if (declaredInManifest && state != MicPermissionUiState.PERMANENTLY_DENIED) {
+            VoicePrefs.setHasRequestedMicPermission(this, true)
+            requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), REQ_MIC_PERMISSION)
+        } else {
+            val intent = Intent(
+                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                Uri.fromParts("package", packageName, null),
+            )
+            startActivity(intent)
+        }
+    }
+
+    private fun confirmDeleteVoiceModel() {
+        val themeRes = if (isDarkTheme) {
+            android.R.style.Theme_Material_Dialog_Alert
+        } else {
+            android.R.style.Theme_Material_Light_Dialog_Alert
+        }
+        val sizeMb = VoiceSettingsSectionView.formatMiB(VoiceModelManifest.DEFAULT.totalBytes)
+        AlertDialog.Builder(this, themeRes)
+            .setTitle("删除离线语音模型？")
+            .setMessage("删除后可立即释放约 $sizeMb MB 存储空间，下次使用语音输入时需重新下载。")
+            .setNegativeButton("取消", null)
+            .setPositiveButton("删除") { _, _ ->
+                voiceDownloader?.deleteModel(
+                    onBeforeDelete = { VoiceRuntime.engine(this).release() },
+                )
+            }
+            .show()
     }
 
     private enum class StatusTone { NEUTRAL, SUCCESS, ERROR }
@@ -1065,6 +1204,7 @@ class SetupActivity : Activity() {
     }
 
     private companion object {
+        const val REQ_MIC_PERMISSION = 4001
         const val MODEL_HINT = "点「获取模型列表」选择，或手动填写"
         const val MAX_CONTENT_WIDTH_DP = 520f
         const val FUZZY_PINYIN_DESC = "z/zh、c/ch、s/sh、n/l、前后鼻音"
