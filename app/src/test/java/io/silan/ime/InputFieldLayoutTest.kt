@@ -16,6 +16,7 @@ class InputFieldLayoutTest {
         assertEquals(InputType.TYPE_CLASS_TEXT, InputTypeMasks.CLASS_TEXT)
         assertEquals(InputType.TYPE_CLASS_NUMBER, InputTypeMasks.CLASS_NUMBER)
         assertEquals(InputType.TYPE_CLASS_PHONE, InputTypeMasks.CLASS_PHONE)
+        assertEquals(InputType.TYPE_CLASS_DATETIME, InputTypeMasks.CLASS_DATETIME)
         assertEquals(InputType.TYPE_TEXT_VARIATION_URI, InputTypeMasks.VARIATION_URI)
         assertEquals(InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS, InputTypeMasks.VARIATION_EMAIL_ADDRESS)
         assertEquals(InputType.TYPE_TEXT_VARIATION_PASSWORD, InputTypeMasks.VARIATION_PASSWORD)
@@ -23,6 +24,9 @@ class InputFieldLayoutTest {
         assertEquals(InputType.TYPE_TEXT_VARIATION_WEB_EMAIL_ADDRESS, InputTypeMasks.VARIATION_WEB_EMAIL_ADDRESS)
         assertEquals(InputType.TYPE_TEXT_VARIATION_WEB_PASSWORD, InputTypeMasks.VARIATION_WEB_PASSWORD)
         assertEquals(InputType.TYPE_NUMBER_VARIATION_PASSWORD, InputTypeMasks.VARIATION_NUMBER_PASSWORD)
+        assertEquals(InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS, InputTypeMasks.TEXT_FLAG_CAP_CHARACTERS)
+        assertEquals(InputType.TYPE_TEXT_FLAG_CAP_WORDS, InputTypeMasks.TEXT_FLAG_CAP_WORDS)
+        assertEquals(InputType.TYPE_TEXT_FLAG_CAP_SENTENCES, InputTypeMasks.TEXT_FLAG_CAP_SENTENCES)
     }
 
     @Test
@@ -63,17 +67,37 @@ class InputFieldLayoutTest {
             assertEquals(BottomRowVariant.DEFAULT, profile.bottomRowVariant)
         }
 
+        val number = resolveInputFieldProfile(InputType.TYPE_CLASS_NUMBER)
+        assertFalse(number.startInSymbols)
+        assertTrue(number.startInNumpad)
+        assertEquals(NumpadVariant.NUMBER, number.numpadVariant)
+        assertTrue(number.startInZh)
+        assertFalse(number.isPassword)
+        assertEquals(BottomRowVariant.DEFAULT, number.bottomRowVariant)
+
         val numberPwd = resolveInputFieldProfile(InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_VARIATION_PASSWORD)
-        assertTrue(numberPwd.startInSymbols)
+        assertFalse(numberPwd.startInSymbols)
+        assertTrue(numberPwd.startInNumpad)
+        assertEquals(NumpadVariant.NUMBER, numberPwd.numpadVariant)
         assertFalse(numberPwd.startInZh)
         assertTrue(numberPwd.isPassword)
         assertEquals(BottomRowVariant.DEFAULT, numberPwd.bottomRowVariant)
 
         val phone = resolveInputFieldProfile(InputType.TYPE_CLASS_PHONE)
-        assertTrue(phone.startInSymbols)
+        assertFalse(phone.startInSymbols)
+        assertTrue(phone.startInNumpad)
+        assertEquals(NumpadVariant.PHONE, phone.numpadVariant)
         assertTrue(phone.startInZh)
         assertFalse(phone.isPassword)
         assertEquals(BottomRowVariant.DEFAULT, phone.bottomRowVariant)
+
+        val datetime = resolveInputFieldProfile(InputType.TYPE_CLASS_DATETIME)
+        assertFalse(datetime.startInSymbols)
+        assertTrue(datetime.startInNumpad)
+        assertEquals(NumpadVariant.DATETIME, datetime.numpadVariant)
+        assertTrue(datetime.startInZh)
+        assertFalse(datetime.isPassword)
+        assertEquals(BottomRowVariant.DEFAULT, datetime.bottomRowVariant)
     }
 
     @Test

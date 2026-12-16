@@ -230,12 +230,31 @@ class KeyHitTestTest {
 
     @Test
     fun moveHysteresisDoesNotSwitchIntoSpacerNone() {
-        val period = symbolsPlaced.byCode("。")
-        val none = symbolsPlaced.byCode("none")
+        val spacerRows = listOf(
+            KeyRow(
+                keys = listOf(
+                    Key("none", "", 1.35f, fn = true),
+                    Key("。"),
+                    Key("，"),
+                    Key("del", "", 1.35f, fn = true),
+                ),
+            ),
+        )
+        val placedWithSpacer = layoutKeyRows(
+            rows = spacerRows,
+            width = width,
+            rowHeight = rowH,
+            gapX = gapX,
+            gapY = gapY,
+            padX = padX,
+            padTop = padY,
+        )
+        val period = placedWithSpacer.byCode("。")
+        val none = placedWithSpacer.byCode("none")
         val insideNoneNearPeriod = none.rect.right - 1f
         val largeHysteresis = gapX + 10f
 
-        val moved = resolveMovedKey(symbolsPlaced, period, insideNoneNearPeriod, period.rect.centerY, config, largeHysteresis)
+        val moved = resolveMovedKey(placedWithSpacer, period, insideNoneNearPeriod, period.rect.centerY, config, largeHysteresis)
         assertNotNull(moved)
         assertEquals("。", moved?.key?.code)
     }
@@ -583,5 +602,114 @@ class KeyHitTestTest {
         assertNull(hitTestKey(maxPlaced, midX, maxG.rect.centerY, maxCfg))
         assertEquals("g", hitTestKey(maxPlaced, maxG.rect.right + innerTol - 1f, maxG.rect.centerY, maxCfg)?.key?.code)
         assertEquals("h", hitTestKey(maxPlaced, maxH.rect.left - innerTol + 1f, maxH.rect.centerY, maxCfg)?.key?.code)
+    }
+
+    @Test
+    fun symbolPage2HitsEveryKeyOnPhoneAndSplitTablet() {
+        for (zh in listOf(true, false)) {
+            val phonePlaced = layoutKeyRows(
+                rows = Layouts.symbols(zh = zh, returnLabel = "换行", page = 1),
+                width = width,
+                rowHeight = rowH,
+                gapX = gapX,
+                gapY = gapY,
+                padX = padX,
+                padTop = padY,
+            )
+            for (p in phonePlaced) {
+                val hit = hitTestKey(phonePlaced, p.rect.centerX, p.rect.centerY, config)
+                assertTrue("phone symbol page 2 (zh=$zh) ${p.key.code}", hit === p)
+            }
+
+            val splitPage2 = layoutKeyRows(
+                rows = Layouts.symbols(zh = zh, returnLabel = "换行", page = 1),
+                width = splitWidth,
+                rowHeight = splitRowH,
+                gapX = splitGapX,
+                gapY = splitGapY,
+                padX = splitPadX,
+                padTop = splitPadY,
+                split = splitParams,
+            )
+            for (p in splitPage2) {
+                val hit = hitTestKey(splitPage2, p.rect.centerX, p.rect.centerY, splitConfig)
+                assertTrue("split symbol page 2 (zh=$zh) ${p.key.code}", hit === p)
+            }
+            assertNull(hitTestKey(splitPage2, splitWidth * 0.5f, splitPage2.first().rect.centerY, splitConfig))
+        }
+    }
+
+    @Test
+    fun numpadHitsEveryKeyOnPhoneAndRightSplitBlockOnTablet() {
+        for (variant in NumpadVariant.entries) {
+            val phoneNumpad = layoutKeyRows(
+                rows = Layouts.numpad(variant = variant, zh = true, returnLabel = "完成"),
+                width = width,
+                rowHeight = rowH,
+                gapX = gapX,
+                gapY = gapY,
+                padX = padX,
+                padTop = padY,
+            )
+            for (p in phoneNumpad) {
+                val hit = hitTestKey(phoneNumpad, p.rect.centerX, p.rect.centerY, config)
+                assertTrue("phone numpad ($variant) ${p.key.code}", hit === p)
+            }
+
+            // Horizontal gap between 1 and 2 snaps cleanly to nearest digit.
+            val k1 = phoneNumpad.byCode("1")
+            val k2 = phoneNumpad.byCode("2")
+            assertEquals("1", hitTestKey(phoneNumpad, k1.rect.right + 1f, k1.rect.centerY, config)?.key?.code)
+            assertEquals("2", hitTestKey(phoneNumpad, k2.rect.left - 1f, k2.rect.centerY, config)?.key?.code)
+        }
+
+        // Tablet split landscape places numpad in the right split block and respects split side margin.
+        val marginPx = 120f * density
+        val paramsWithMargin = splitParams.copy(sideMargin = marginPx)
+        val geom = computeSplitGeometry(splitWidth, splitPadX, paramsWithMargin)!!
+        val cfg = HitTestConfig(
+            keyboardLeft = geom.leftStart,
+            keyboardRight = geom.rightEnd,
+            maxVerticalGapReach = splitGapY,
+            bottomRowTopAllowance = FeelDimens.HIT_BOTTOM_ROW_TOP_ALLOWANCE_DP * density,
+            topEdgeTolerance = FeelDimens.HIT_TOP_EDGE_TOLERANCE_DP * density,
+            bottomEdgeTolerance = FeelDimens.HIT_BOTTOM_EDGE_TOLERANCE_DP * density,
+            outerHorizontalTolerance = FeelDimens.HIT_OUTER_HORIZONTAL_TOLERANCE_DP * density,
+            splitCenterGapLeft = geom.leftEnd,
+            splitCenterGapRight = geom.rightStart,
+            splitInnerTolerance = splitSpec.split!!.innerEdgeToleranceDp * density,
+        )
+
+        for (variant in listOf(NumpadVariant.NUMBER, NumpadVariant.PHONE)) {
+            val splitNumpad = layoutKeyRows(
+                rows = Layouts.numpad(variant = variant, zh = true, returnLabel = "完成"),
+                width = splitWidth,
+                rowHeight = splitRowH,
+                gapX = splitGapX,
+                gapY = splitGapY,
+                padX = splitPadX,
+                padTop = splitPadY,
+                split = paramsWithMargin,
+            )
+            val minLeft = splitNumpad.minOf { it.rect.left }
+            val maxRight = splitNumpad.maxOf { it.rect.right }
+            assertEquals(geom.rightStart, minLeft, 0.01f)
+            assertEquals(geom.rightEnd, maxRight, 0.01f)
+
+            for (p in splitNumpad) {
+                val hit = hitTestKey(splitNumpad, p.rect.centerX, p.rect.centerY, cfg)
+                assertTrue("split numpad ($variant) ${p.key.code}", hit === p)
+            }
+
+            // Empty left split half and center gap reject touches.
+            val row0Y = splitNumpad.byCode("1").rect.centerY
+            assertNull(hitTestKey(splitNumpad, (geom.leftStart + geom.leftEnd) * 0.5f, row0Y, cfg))
+            assertNull(hitTestKey(splitNumpad, splitWidth * 0.5f, row0Y, cfg))
+
+            // Right outer edge tolerance snaps to right column (del), beyond rejects.
+            val del = splitNumpad.byCode("del")
+            assertEquals("del", hitTestKey(splitNumpad, geom.rightEnd + cfg.outerHorizontalTolerance - 1f, del.rect.centerY, cfg)?.key?.code)
+            assertNull(hitTestKey(splitNumpad, geom.rightEnd + cfg.outerHorizontalTolerance + 1f, del.rect.centerY, cfg))
+        }
     }
 }
