@@ -2,8 +2,8 @@ package io.silan.ime
 
 /**
  * Pure Kotlin responsive layout sizing for phone/tablet and portrait/landscape.
- * Phone portrait preserves the original baseline proportions verbatim; tablets cap width
- * centered at 720dp with taller keys; landscape compresses height so the host input stays visible.
+ * Phone portrait matches Direction A's 412dp reference geometry (35x44dp keys, 5.5/9dp gaps,
+ * 7/6/5dp padding); tablets lock the key area centered at 580dp across full-width chrome.
  */
 data class KeyboardLayoutSpec(
     val maxWidthDp: Float?,
@@ -11,7 +11,8 @@ data class KeyboardLayoutSpec(
     val gapXDp: Float,
     val gapYDp: Float,
     val padXDp: Float,
-    val padYDp: Float,
+    val padTopDp: Float,
+    val padBottomDp: Float,
     val candidateBarHeightDp: Float,
     val bottomPadDp: Float,
 )
@@ -28,7 +29,8 @@ fun resolveKeyboardLayoutSpec(
             gapXDp = FeelDimens.TABLET_LANDSCAPE_GAP_X_DP,
             gapYDp = FeelDimens.TABLET_LANDSCAPE_GAP_Y_DP,
             padXDp = FeelDimens.TABLET_LANDSCAPE_PAD_X_DP,
-            padYDp = FeelDimens.TABLET_LANDSCAPE_PAD_Y_DP,
+            padTopDp = FeelDimens.TABLET_LANDSCAPE_PAD_TOP_DP,
+            padBottomDp = FeelDimens.TABLET_LANDSCAPE_PAD_BOTTOM_DP,
             candidateBarHeightDp = FeelDimens.TABLET_LANDSCAPE_CANDIDATE_BAR_HEIGHT_DP,
             bottomPadDp = FeelDimens.TABLET_LANDSCAPE_BOTTOM_PAD_DP,
         )
@@ -38,7 +40,8 @@ fun resolveKeyboardLayoutSpec(
             gapXDp = FeelDimens.TABLET_PORTRAIT_GAP_X_DP,
             gapYDp = FeelDimens.TABLET_PORTRAIT_GAP_Y_DP,
             padXDp = FeelDimens.TABLET_PORTRAIT_PAD_X_DP,
-            padYDp = FeelDimens.TABLET_PORTRAIT_PAD_Y_DP,
+            padTopDp = FeelDimens.TABLET_PORTRAIT_PAD_TOP_DP,
+            padBottomDp = FeelDimens.TABLET_PORTRAIT_PAD_BOTTOM_DP,
             candidateBarHeightDp = FeelDimens.TABLET_PORTRAIT_CANDIDATE_BAR_HEIGHT_DP,
             bottomPadDp = FeelDimens.TABLET_PORTRAIT_BOTTOM_PAD_DP,
         )
@@ -48,7 +51,8 @@ fun resolveKeyboardLayoutSpec(
             gapXDp = FeelDimens.PHONE_LANDSCAPE_GAP_X_DP,
             gapYDp = FeelDimens.PHONE_LANDSCAPE_GAP_Y_DP,
             padXDp = FeelDimens.PHONE_LANDSCAPE_PAD_X_DP,
-            padYDp = FeelDimens.PHONE_LANDSCAPE_PAD_Y_DP,
+            padTopDp = FeelDimens.PHONE_LANDSCAPE_PAD_TOP_DP,
+            padBottomDp = FeelDimens.PHONE_LANDSCAPE_PAD_BOTTOM_DP,
             candidateBarHeightDp = FeelDimens.PHONE_LANDSCAPE_CANDIDATE_BAR_HEIGHT_DP,
             bottomPadDp = FeelDimens.PHONE_LANDSCAPE_BOTTOM_PAD_DP,
         )
@@ -58,7 +62,8 @@ fun resolveKeyboardLayoutSpec(
             gapXDp = FeelDimens.PHONE_PORTRAIT_GAP_X_DP,
             gapYDp = FeelDimens.PHONE_PORTRAIT_GAP_Y_DP,
             padXDp = FeelDimens.PHONE_PORTRAIT_PAD_X_DP,
-            padYDp = FeelDimens.PHONE_PORTRAIT_PAD_Y_DP,
+            padTopDp = FeelDimens.PHONE_PORTRAIT_PAD_TOP_DP,
+            padBottomDp = FeelDimens.PHONE_PORTRAIT_PAD_BOTTOM_DP,
             candidateBarHeightDp = FeelDimens.PHONE_PORTRAIT_CANDIDATE_BAR_HEIGHT_DP,
             bottomPadDp = FeelDimens.PHONE_PORTRAIT_BOTTOM_PAD_DP,
         )

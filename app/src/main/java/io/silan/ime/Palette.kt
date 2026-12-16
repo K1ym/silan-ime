@@ -2,34 +2,171 @@ package io.silan.ime
 
 import android.content.Context
 import android.content.res.Configuration
+import android.graphics.Typeface
+import android.os.Build
 
-/** Colors from the approved reference board (prototype/web/index.html). */
+enum class KeyboardSkinId {
+    /** Direction A: Paper Elevated (素笺浮键). */
+    PAPER_ELEVATED,
+}
+
+enum class FirstCandidateStyle {
+    /** Deep ink 500 + centered 16x2dp cobalt bar underneath (Direction A). */
+    UNDERLINE_BAR,
+
+    /** Reserved for future Direction B (pill background behind the first candidate). */
+    PILL_BG,
+}
+
+/** Shape and surface rules owned by a replaceable keyboard skin. */
+data class SkinStyle(
+    val keyCornerRadiusDp: Float,
+    val keyBorderWidthDp: Float,
+    val keyShadowRadiusDp: Float,
+    val keyShadowOffsetYDp: Float,
+    val fnHasShadow: Boolean,
+    val firstCandidateStyle: FirstCandidateStyle,
+)
+
+/**
+ * Resolved color and surface tokens for one light/dark variant of a [KeyboardSkin].
+ * All visual colors come from this structure so future skins (e.g. Direction B) can be swapped
+ * in without modifying view drawing code.
+ */
 data class Palette(
     val kb: Int,
+    val candBg: Int,
+    val preeditBg: Int,
     val key: Int,
     val fn: Int,
-    val shadow: Int,
+    val fnInk: Int,
+    val keyPressed: Int,
+    val fnPressed: Int,
     val ink: Int,
     val ink2: Int,
+    val hintInk: Int,
     val btn: Int,
     val btnInk: Int,
     val accent: Int,
+    val keyBorder: Int,
+    val fnBorder: Int,
+    val keyShadow: Int,
+    val topBorder: Int,
+    val candDivider: Int,
+    val preeditDivider: Int,
+    val candSep: Int,
+    val spaceDash: Int,
+    val popupShadow: Int,
+    val style: SkinStyle,
 ) {
     companion object {
-        private val LIGHT = Palette(
-            kb = 0xFFD5D7DC.toInt(), key = 0xFFFFFFFF.toInt(), fn = 0xFFADB1B9.toInt(),
-            shadow = 0xFF8E9097.toInt(), ink = 0xFF18181B.toInt(), ink2 = 0xFF636369.toInt(),
-            btn = 0xFF18181B.toInt(), btnInk = 0xFFFFFFFF.toInt(), accent = 0xFF2F5FA8.toInt(),
-        )
-        private val DARK = Palette(
-            kb = 0xFF1E1E21.toInt(), key = 0xFF46464C.toInt(), fn = 0xFF2E2E33.toInt(),
-            shadow = 0xFF0E0E10.toInt(), ink = 0xFFF2F2F4.toInt(), ink2 = 0xFF9C9CA4.toInt(),
-            btn = 0xFFF4F4F5.toInt(), btnInk = 0xFF161618.toInt(), accent = 0xFF7AA7EB.toInt(),
+        fun of(context: Context, skin: KeyboardSkin = KeyboardSkin.DEFAULT): Palette {
+            val night = context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK
+            return skin.resolve(isDark = night == Configuration.UI_MODE_NIGHT_YES)
+        }
+    }
+}
+
+/** Complete replaceable visual skin (light + dark palettes plus surface style). */
+data class KeyboardSkin(
+    val id: KeyboardSkinId,
+    val style: SkinStyle,
+    val light: Palette,
+    val dark: Palette,
+) {
+    fun resolve(isDark: Boolean): Palette = if (isDark) dark else light
+
+    companion object {
+        private val PAPER_STYLE = SkinStyle(
+            keyCornerRadiusDp = FeelDimens.KEY_CORNER_RADIUS_DP,
+            keyBorderWidthDp = FeelDimens.KEY_BORDER_WIDTH_DP,
+            keyShadowRadiusDp = FeelDimens.KEY_SHADOW_RADIUS_DP,
+            keyShadowOffsetYDp = FeelDimens.KEY_SHADOW_OFFSET_Y_DP,
+            fnHasShadow = false,
+            firstCandidateStyle = FirstCandidateStyle.UNDERLINE_BAR,
         )
 
-        fun of(context: Context): Palette {
-            val night = context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK
-            return if (night == Configuration.UI_MODE_NIGHT_YES) DARK else LIGHT
+        /** Approved default skin: Direction A (素笺浮键). */
+        val PAPER_ELEVATED = KeyboardSkin(
+            id = KeyboardSkinId.PAPER_ELEVATED,
+            style = PAPER_STYLE,
+            light = Palette(
+                kb = 0xFFF1F1F4.toInt(),
+                candBg = 0xFFF1F1F4.toInt(),
+                preeditBg = 0xFFF7F7F8.toInt(),
+                key = 0xFFFFFFFF.toInt(),
+                fn = 0xFFE6E6EA.toInt(),
+                fnInk = 0xFF18181B.toInt(),
+                keyPressed = 0xFFE4E4E8.toInt(),
+                fnPressed = 0xFFD8D8DE.toInt(),
+                ink = 0xFF18181B.toInt(),
+                ink2 = 0xFF636369.toInt(),
+                hintInk = 0xFF8E8E95.toInt(),
+                btn = 0xFF18181B.toInt(),
+                btnInk = 0xFFFFFFFF.toInt(),
+                accent = 0xFF2F5FA8.toInt(),
+                keyBorder = 0x1418181B, // rgba(24, 24, 27, 0.08)
+                fnBorder = 0x0F18181B, // rgba(24, 24, 27, 0.06)
+                keyShadow = 0x0F18181B, // subtle diffuse lift
+                topBorder = 0x1418181B, // rgba(24, 24, 27, 0.08)
+                candDivider = 0x0F18181B, // rgba(24, 24, 27, 0.06)
+                preeditDivider = 0x0F18181B, // rgba(24, 24, 27, 0.06)
+                candSep = 0x1A18181B, // rgba(24, 24, 27, 0.10)
+                spaceDash = 0x2E18181B, // rgba(24, 24, 27, 0.18)
+                popupShadow = 0x1F18181B, // rgba(24, 24, 27, 0.12)
+                style = PAPER_STYLE,
+            ),
+            dark = Palette(
+                kb = 0xFF161618.toInt(),
+                candBg = 0xFF161618.toInt(),
+                preeditBg = 0xFF1B1B1F.toInt(),
+                key = 0xFF242428.toInt(),
+                fn = 0xFF1D1D21.toInt(),
+                fnInk = 0xFFC8C8CE.toInt(),
+                keyPressed = 0xFF313138.toInt(),
+                fnPressed = 0xFF2A2A31.toInt(),
+                ink = 0xFFF2F2F4.toInt(),
+                ink2 = 0xFF9C9CA4.toInt(),
+                hintInk = 0xFF71717A.toInt(),
+                btn = 0xFFF4F4F5.toInt(),
+                btnInk = 0xFF161618.toInt(),
+                accent = 0xFF7AA7EB.toInt(),
+                keyBorder = 0x0FFFFFFF, // rgba(255, 255, 255, 0.06)
+                fnBorder = 0x0AFFFFFF, // rgba(255, 255, 255, 0.04)
+                keyShadow = 0x00000000,
+                topBorder = 0x12FFFFFF, // rgba(255, 255, 255, 0.07)
+                candDivider = 0x0FFFFFFF, // rgba(255, 255, 255, 0.06)
+                preeditDivider = 0x0DFFFFFF, // rgba(255, 255, 255, 0.05)
+                candSep = 0x1AFFFFFF, // rgba(255, 255, 255, 0.10)
+                spaceDash = 0x38FFFFFF, // rgba(255, 255, 255, 0.22)
+                popupShadow = 0x66000000, // rgba(0, 0, 0, 0.40)
+                style = PAPER_STYLE,
+            ),
+        )
+
+        val DEFAULT: KeyboardSkin = PAPER_ELEVATED
+
+        fun byId(id: KeyboardSkinId): KeyboardSkin = when (id) {
+            KeyboardSkinId.PAPER_ELEVATED -> PAPER_ELEVATED
+        }
+    }
+}
+
+/** System font weights strictly limited to 400 (regular) and 500 (medium). */
+object ImeTypefaces {
+    val regular: Typeface by lazy {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            Typeface.create(Typeface.DEFAULT, 400, false)
+        } else {
+            Typeface.create("sans-serif", Typeface.NORMAL)
+        }
+    }
+
+    val medium: Typeface by lazy {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            Typeface.create(Typeface.DEFAULT, 500, false)
+        } else {
+            Typeface.create("sans-serif-medium", Typeface.NORMAL)
         }
     }
 }

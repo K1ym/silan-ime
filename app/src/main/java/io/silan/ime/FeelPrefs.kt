@@ -19,6 +19,7 @@ object FeelPrefs {
     private const val PREFS_NAME = "silan_ime_prefs"
     const val KEY_HAPTIC_LEVEL = "haptic_level"
     const val KEY_SOUND_LEVEL = "sound_level"
+    const val KEY_OPEN_COUNT = "keyboard_open_count"
 
     fun prefs(context: Context): SharedPreferences =
         context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -35,5 +36,26 @@ object FeelPrefs {
 
     fun setSoundLevel(context: Context, level: FeedbackLevel) {
         prefs(context).edit().putInt(KEY_SOUND_LEVEL, level.prefValue).apply()
+    }
+
+    /** True only for the first [FeelDimens.ONBOARDING_HINT_MAX_OPENS] keyboard opens after install. */
+    fun shouldShowOnboardingHint(openCount: Int): Boolean =
+        openCount in 1..FeelDimens.ONBOARDING_HINT_MAX_OPENS
+
+    /** Records one keyboard presentation and reports whether the idle onboarding hint should show. */
+    fun recordKeyboardOpen(context: Context): Boolean {
+        val sp = prefs(context)
+        val current = sp.getInt(KEY_OPEN_COUNT, 0)
+        if (current > FeelDimens.ONBOARDING_HINT_MAX_OPENS) return false
+        val next = current + 1
+        sp.edit().putInt(KEY_OPEN_COUNT, next).apply()
+        return shouldShowOnboardingHint(next)
+    }
+
+    fun isOnboardingHintActive(context: Context): Boolean =
+        shouldShowOnboardingHint(prefs(context).getInt(KEY_OPEN_COUNT, 0))
+
+    fun dismissOnboardingHint(context: Context) {
+        prefs(context).edit().putInt(KEY_OPEN_COUNT, FeelDimens.ONBOARDING_HINT_MAX_OPENS + 1).apply()
     }
 }

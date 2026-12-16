@@ -1,9 +1,8 @@
 package io.silan.ime
 
 /**
- * Centralized dimension, timing, and threshold constants for keyboard feel and new overlay elements.
- * Existing visual tokens (colors in Palette.kt, key corner radius, key text sizes, phone portrait
- * base key sizes) remain untouched so visual reskinning stays cleanly separated.
+ * Centralized dimension, typography, timing, and threshold constants for keyboard feel and
+ * Direction A ("素笺浮键") visual tokens.
  */
 object FeelDimens {
     // Hit-testing & bottom-row anti-mistouch (dp)
@@ -12,6 +11,44 @@ object FeelDimens {
     const val HIT_BOTTOM_ROW_TOP_ALLOWANCE_DP = 2f
     const val HIT_OUTER_HORIZONTAL_TOLERANCE_DP = 16f
     const val HIT_MOVE_HYSTERESIS_DP = 4f
+
+    // Keycap surface, typography, icons & spacebar dash (dp / sp)
+    const val KEY_CORNER_RADIUS_DP = 8f
+    const val KEY_BORDER_WIDTH_DP = 1f
+    const val KEY_SHADOW_RADIUS_DP = 1.5f
+    const val KEY_SHADOW_OFFSET_Y_DP = 0.5f
+    const val KEY_LETTER_TEXT_SIZE_SP = 20f
+    const val KEY_FN_TEXT_SIZE_SP = 13.5f
+    const val KEY_RETURN_TEXT_SIZE_SP = 14f
+    const val KEY_ICON_SIZE_DP = 19f
+    const val KEY_ICON_STROKE_WIDTH = 1.7f
+    const val SPACE_DASH_WIDTH_DP = 28f
+    const val SPACE_DASH_HEIGHT_DP = 2f
+    const val SPACE_DASH_RADIUS_DP = 2f
+    const val KEYBOARD_TOP_BORDER_DP = 1f
+
+    // Candidate bar & preedit strip (dp / sp)
+    const val CANDIDATE_BAR_DIVIDER_DP = 1f
+    const val CANDIDATE_BAR_PAD_X_DP = 12f
+    const val CANDIDATE_MARK_SIZE_DP = 22f
+    const val CANDIDATE_MARK_TOUCH_DP = 34f
+    const val CANDIDATE_HINT_TEXT_SIZE_SP = 13f
+    const val CANDIDATE_HINT_GAP_DP = 9f
+    const val CANDIDATE_TEXT_SIZE_SP = 17.5f
+    const val CANDIDATE_ITEM_PAD_X_DP = 11f
+    const val CANDIDATE_ITEM_MIN_WIDTH_DP = 36f
+    const val CANDIDATE_LIST_PAD_X_DP = 4f
+    const val CANDIDATE_FIRST_BAR_WIDTH_DP = 16f
+    const val CANDIDATE_FIRST_BAR_HEIGHT_DP = 2f
+    const val CANDIDATE_FIRST_BAR_RADIUS_DP = 2f
+    const val CANDIDATE_FIRST_BAR_BOTTOM_MARGIN_DP = 6f
+    const val CANDIDATE_FIRST_BAR_MIN_BOTTOM_MARGIN_DP = 2.5f
+    const val CANDIDATE_SEP_WIDTH_DP = 1f
+    const val CANDIDATE_SEP_HEIGHT_DP = 14f
+    const val PREEDIT_BAR_HEIGHT_DP = 22f
+    const val PREEDIT_TEXT_SIZE_SP = 12.5f
+    const val PREEDIT_PAD_X_DP = 14f
+    const val ONBOARDING_HINT_MAX_OPENS = 3
 
     // Key preview bubble & unclipped top overflow (dp / ms)
     const val PREVIEW_TOP_OVERFLOW_DP = 28f
@@ -23,7 +60,8 @@ object FeelDimens {
     const val PREVIEW_CORNER_RADIUS_DP = 8f
     const val PREVIEW_TEXT_SIZE_DP = 30f
     const val PREVIEW_EDGE_MARGIN_DP = 4f
-    const val PREVIEW_SHADOW_OFFSET_DP = 1.5f
+    const val PREVIEW_SHADOW_RADIUS_DP = 6f
+    const val PREVIEW_SHADOW_OFFSET_Y_DP = 2f
     const val PREVIEW_BORDER_WIDTH_DP = 1f
     const val PREVIEW_DISMISS_DELAY_MS = 50L
 
@@ -33,13 +71,14 @@ object FeelDimens {
     const val HINT_MARGIN_TOP_DP = 3f
     const val HINT_MARGIN_END_DP = 4f
     const val LONG_PRESS_ITEM_WIDTH_DP = 42f
-    const val LONG_PRESS_ITEM_HEIGHT_DP = 48f
-    const val LONG_PRESS_STRIP_PAD_DP = 4f
+    const val LONG_PRESS_ITEM_HEIGHT_DP = 44f
+    const val LONG_PRESS_STRIP_PAD_DP = 5f
     const val LONG_PRESS_STRIP_OFFSET_Y_DP = 6f
     const val LONG_PRESS_STRIP_CORNER_RADIUS_DP = 8f
-    const val LONG_PRESS_ITEM_CORNER_RADIUS_DP = 6f
+    const val LONG_PRESS_ITEM_CORNER_RADIUS_DP = 5f
     const val LONG_PRESS_TEXT_SIZE_DP = 20f
-    const val LONG_PRESS_SHADOW_OFFSET_DP = 1.5f
+    const val LONG_PRESS_SHADOW_RADIUS_DP = 6f
+    const val LONG_PRESS_SHADOW_OFFSET_Y_DP = 2f
     const val LONG_PRESS_BORDER_WIDTH_DP = 1f
 
     // Spacebar cursor scrub gesture (dp)
@@ -63,38 +102,43 @@ object FeelDimens {
 
     // Responsive tablet & landscape layout metrics (dp)
     const val TABLET_MIN_SMALLEST_WIDTH_DP = 600
-    const val TABLET_MAX_WIDTH_DP = 720f
+    const val TABLET_MAX_WIDTH_DP = 580f
     const val PHONE_LANDSCAPE_MAX_WIDTH_DP = 680f
 
     const val PHONE_PORTRAIT_ROW_HEIGHT_DP = 44f
-    const val PHONE_PORTRAIT_GAP_X_DP = 6f
-    const val PHONE_PORTRAIT_GAP_Y_DP = 10f
-    const val PHONE_PORTRAIT_PAD_X_DP = 4f
-    const val PHONE_PORTRAIT_PAD_Y_DP = 4f
-    const val PHONE_PORTRAIT_CANDIDATE_BAR_HEIGHT_DP = 46f
+    const val PHONE_PORTRAIT_GAP_X_DP = 5.5f
+    const val PHONE_PORTRAIT_GAP_Y_DP = 9f
+    const val PHONE_PORTRAIT_PAD_X_DP = 6f
+    const val PHONE_PORTRAIT_PAD_TOP_DP = 7f
+    const val PHONE_PORTRAIT_PAD_BOTTOM_DP = 5f
+    const val PHONE_PORTRAIT_CANDIDATE_BAR_HEIGHT_DP = 44f
     const val PHONE_PORTRAIT_BOTTOM_PAD_DP = 8f
 
     const val PHONE_LANDSCAPE_ROW_HEIGHT_DP = 32f
     const val PHONE_LANDSCAPE_GAP_X_DP = 5f
     const val PHONE_LANDSCAPE_GAP_Y_DP = 6f
-    const val PHONE_LANDSCAPE_PAD_X_DP = 4f
-    const val PHONE_LANDSCAPE_PAD_Y_DP = 3f
+    const val PHONE_LANDSCAPE_PAD_X_DP = 5f
+    const val PHONE_LANDSCAPE_PAD_TOP_DP = 4f
+    const val PHONE_LANDSCAPE_PAD_BOTTOM_DP = 3f
     const val PHONE_LANDSCAPE_CANDIDATE_BAR_HEIGHT_DP = 36f
     const val PHONE_LANDSCAPE_BOTTOM_PAD_DP = 4f
 
     const val TABLET_PORTRAIT_ROW_HEIGHT_DP = 54f
-    const val TABLET_PORTRAIT_GAP_X_DP = 7f
-    const val TABLET_PORTRAIT_GAP_Y_DP = 10f
+    const val TABLET_PORTRAIT_GAP_X_DP = 6.5f
+    const val TABLET_PORTRAIT_GAP_Y_DP = 9f
     const val TABLET_PORTRAIT_PAD_X_DP = 6f
-    const val TABLET_PORTRAIT_PAD_Y_DP = 6f
-    const val TABLET_PORTRAIT_CANDIDATE_BAR_HEIGHT_DP = 48f
+    const val TABLET_PORTRAIT_PAD_TOP_DP = 7f
+    const val TABLET_PORTRAIT_PAD_BOTTOM_DP = 5f
+    const val TABLET_PORTRAIT_CANDIDATE_BAR_HEIGHT_DP = 44f
     const val TABLET_PORTRAIT_BOTTOM_PAD_DP = 8f
 
-    const val TABLET_LANDSCAPE_ROW_HEIGHT_DP = 44f
-    const val TABLET_LANDSCAPE_GAP_X_DP = 7f
-    const val TABLET_LANDSCAPE_GAP_Y_DP = 8f
+    // 52dp keys inside 580dp centered width (~51x52dp square keys, 297dp total = 37% of 800dp)
+    const val TABLET_LANDSCAPE_ROW_HEIGHT_DP = 52f
+    const val TABLET_LANDSCAPE_GAP_X_DP = 6.5f
+    const val TABLET_LANDSCAPE_GAP_Y_DP = 9f
     const val TABLET_LANDSCAPE_PAD_X_DP = 6f
-    const val TABLET_LANDSCAPE_PAD_Y_DP = 4f
-    const val TABLET_LANDSCAPE_CANDIDATE_BAR_HEIGHT_DP = 40f
+    const val TABLET_LANDSCAPE_PAD_TOP_DP = 7f
+    const val TABLET_LANDSCAPE_PAD_BOTTOM_DP = 5f
+    const val TABLET_LANDSCAPE_CANDIDATE_BAR_HEIGHT_DP = 44f
     const val TABLET_LANDSCAPE_BOTTOM_PAD_DP = 6f
 }

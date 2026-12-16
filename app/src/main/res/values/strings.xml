@@ -2,4 +2,5 @@
 <resources>
     <string name="app_name">Silan 输入法</string>
     <string name="subtype_zh">中文（拼音）</string>
+    <string name="idle_hint_open_settings">点左边的花打开设置</string>
 </resources>
