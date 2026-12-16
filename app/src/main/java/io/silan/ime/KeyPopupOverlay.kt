@@ -4,14 +4,15 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Paint
+import android.graphics.Rect
 import android.os.Handler
 import android.os.Looper
 import android.view.View
 
 /**
  * In-window Canvas overlay drawn above both CandidateBar and the transparent top overflow strip.
- * Renders both single-key preview bubbles and long-press symbol strips without PopupWindow IPC.
- * Strictly uses existing [Palette] colors and [FeelDimens] sizing constants.
+ * Renders both single-key preview bubbles and long-press symbol strips without PopupWindow IPC,
+ * styled with the active [Palette] skin tokens and [FeelDimens] sizing constants.
  */
 @SuppressLint("ViewConstructor")
 class KeyPopupOverlay(
@@ -24,13 +25,13 @@ class KeyPopupOverlay(
     private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     private val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
-        strokeWidth = dp(FeelDimens.PREVIEW_BORDER_WIDTH_DP)
-        color = palette.shadow
+        color = palette.keyBorder
     }
     private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         textAlign = Paint.Align.CENTER
         color = palette.ink
     }
+    private val textBounds = Rect()
 
     private val handler = Handler(Looper.getMainLooper())
     private val hidePreviewRunnable = Runnable {
@@ -128,13 +129,49 @@ class KeyPopupOverlay(
         drawKeyPreview(canvas, label, anchor)
     }
 
+    private fun drawPopupCard(
+        canvas: Canvas,
+        left: Float,
+        top: Float,
+        right: Float,
+        bottom: Float,
+        radius: Float,
+        borderWidth: Float,
+        shadowRadius: Float,
+        shadowOffsetY: Float,
+    ) {
+        if (palette.popupShadow != 0 && shadowRadius > 0f) {
+            fillPaint.setShadowLayer(shadowRadius, 0f, shadowOffsetY, palette.popupShadow)
+        } else {
+            fillPaint.clearShadowLayer()
+        }
+        fillPaint.color = palette.key
+        canvas.drawRoundRect(left, top, right, bottom, radius, radius, fillPaint)
+        fillPaint.clearShadowLayer()
+
+        if (palette.keyBorder != 0 && borderWidth > 0f) {
+            val inset = borderWidth * 0.5f
+            val br = (radius - inset).coerceAtLeast(0f)
+            borderPaint.color = palette.keyBorder
+            borderPaint.strokeWidth = borderWidth
+            canvas.drawRoundRect(
+                left + inset,
+                top + inset,
+                right - inset,
+                bottom - inset,
+                br,
+                br,
+                borderPaint,
+            )
+        }
+    }
+
     private fun drawKeyPreview(canvas: Canvas, label: String, anchor: KeyRect) {
         val edgeMargin = dp(FeelDimens.PREVIEW_EDGE_MARGIN_DP)
         val bubbleW = (anchor.width * FeelDimens.PREVIEW_WIDTH_SCALE)
             .coerceIn(dp(FeelDimens.PREVIEW_MIN_WIDTH_DP), dp(FeelDimens.PREVIEW_MAX_WIDTH_DP))
         val bubbleH = dp(FeelDimens.PREVIEW_HEIGHT_DP)
         val radius = dp(FeelDimens.PREVIEW_CORNER_RADIUS_DP)
-        val shadowOffset = dp(FeelDimens.PREVIEW_SHADOW_OFFSET_DP)
 
         val maxLeft = (width - bubbleW - edgeMargin).coerceAtLeast(edgeMargin)
         val left = (anchor.centerX - bubbleW * 0.5f).coerceIn(edgeMargin, maxLeft)
@@ -142,14 +179,20 @@ class KeyPopupOverlay(
         val top = (bottom - bubbleH).coerceAtLeast(edgeMargin)
         val right = left + bubbleW
 
-        fillPaint.color = palette.shadow
-        canvas.drawRoundRect(left, top + shadowOffset, right, bottom + shadowOffset, radius, radius, fillPaint)
+        drawPopupCard(
+            canvas = canvas,
+            left = left,
+            top = top,
+            right = right,
+            bottom = bottom,
+            radius = radius,
+            borderWidth = dp(FeelDimens.PREVIEW_BORDER_WIDTH_DP),
+            shadowRadius = dp(FeelDimens.PREVIEW_SHADOW_RADIUS_DP),
+            shadowOffsetY = dp(FeelDimens.PREVIEW_SHADOW_OFFSET_Y_DP),
+        )
 
-        fillPaint.color = palette.key
-        canvas.drawRoundRect(left, top, right, bottom, radius, radius, fillPaint)
-        borderPaint.strokeWidth = dp(FeelDimens.PREVIEW_BORDER_WIDTH_DP)
-        canvas.drawRoundRect(left, top, right, bottom, radius, radius, borderPaint)
-
+        textPaint.typeface = ImeTypefaces.regular
+        textPaint.textAlign = Paint.Align.CENTER
         textPaint.color = palette.ink
         textPaint.textSize = dp(FeelDimens.PREVIEW_TEXT_SIZE_DP)
         val fm = textPaint.fontMetrics
@@ -161,30 +204,46 @@ class KeyPopupOverlay(
         val r = strip.stripRect
         val outerRadius = dp(FeelDimens.LONG_PRESS_STRIP_CORNER_RADIUS_DP)
         val itemRadius = dp(FeelDimens.LONG_PRESS_ITEM_CORNER_RADIUS_DP)
-        val shadowOffset = dp(FeelDimens.LONG_PRESS_SHADOW_OFFSET_DP)
 
-        fillPaint.color = palette.shadow
-        canvas.drawRoundRect(r.left, r.top + shadowOffset, r.right, r.bottom + shadowOffset, outerRadius, outerRadius, fillPaint)
-
-        fillPaint.color = palette.key
-        canvas.drawRoundRect(r.left, r.top, r.right, r.bottom, outerRadius, outerRadius, fillPaint)
-        borderPaint.strokeWidth = dp(FeelDimens.LONG_PRESS_BORDER_WIDTH_DP)
-        canvas.drawRoundRect(r.left, r.top, r.right, r.bottom, outerRadius, outerRadius, borderPaint)
+        drawPopupCard(
+            canvas = canvas,
+            left = r.left,
+            top = r.top,
+            right = r.right,
+            bottom = r.bottom,
+            radius = outerRadius,
+            borderWidth = dp(FeelDimens.LONG_PRESS_BORDER_WIDTH_DP),
+            shadowRadius = dp(FeelDimens.LONG_PRESS_SHADOW_RADIUS_DP),
+            shadowOffsetY = dp(FeelDimens.LONG_PRESS_SHADOW_OFFSET_Y_DP),
+        )
 
         textPaint.textSize = dp(FeelDimens.LONG_PRESS_TEXT_SIZE_DP)
-        val fm = textPaint.fontMetrics
 
         for (i in strip.options.indices) {
             val cell = strip.cellRects[i]
             val selected = i == stripSelectedIndex
             if (selected) {
-                fillPaint.color = palette.accent
+                fillPaint.clearShadowLayer()
+                fillPaint.color = palette.btn
                 canvas.drawRoundRect(cell.left, cell.top, cell.right, cell.bottom, itemRadius, itemRadius, fillPaint)
             }
+            val option = strip.options[i]
+            textPaint.typeface = if (selected) ImeTypefaces.medium else ImeTypefaces.regular
             textPaint.color = if (selected) palette.btnInk else palette.ink
+            val fm = textPaint.fontMetrics
             val baseline = cell.centerY - (fm.ascent + fm.descent) * 0.5f
-            canvas.drawText(strip.options[i], cell.centerX, baseline, textPaint)
+            // Optically center each symbol via ink bounds so fullwidth CJK brackets (e.g. （ ） 【 】)
+            // don't drift toward a cell edge due to asymmetric font sidebearings.
+            textPaint.textAlign = Paint.Align.LEFT
+            textPaint.getTextBounds(option, 0, option.length, textBounds)
+            val drawX = if (textBounds.width() > 0) {
+                cell.centerX - textBounds.exactCenterX()
+            } else {
+                cell.centerX
+            }
+            canvas.drawText(option, drawX, baseline, textPaint)
         }
+        textPaint.textAlign = Paint.Align.CENTER
     }
 
     override fun onDetachedFromWindow() {

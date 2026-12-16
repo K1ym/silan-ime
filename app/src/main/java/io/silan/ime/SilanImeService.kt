@@ -36,6 +36,7 @@ class SilanImeService : InputMethodService() {
     private var symbols = false
     private var caps = false
     private var composing = false
+    private var showOnboardingHint = false
 
     override fun onCreate() {
         super.onCreate()
@@ -61,9 +62,15 @@ class SilanImeService : InputMethodService() {
             this, palette,
             onPick = { i -> if (RimeEngine.ready) Rime.selectCandidate(i); sync() },
             onNextPage = { if (RimeEngine.ready) Rime.changePage(false); sync() },
-            onMark = { startActivity(Intent(this, SetupActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) },
+            onMark = {
+                FeelPrefs.dismissOnboardingHint(this)
+                showOnboardingHint = false
+                this.bar?.setOnboardingHint(null)
+                startActivity(Intent(this, SetupActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            },
         ).apply {
             maxWidthDp = spec.maxWidthDp
+            candidateRowHeightDp = spec.candidateBarHeightDp
         }
         val overlay = KeyPopupOverlay(this, palette)
         val keyboard = KeyboardView(
@@ -82,6 +89,9 @@ class SilanImeService : InputMethodService() {
         this.keyboard = keyboard
         this.popupOverlay = overlay
         refresh()
+        val topBorder = View(this).apply {
+            setBackgroundColor(palette.topBorder)
+        }
         val column = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
@@ -95,10 +105,17 @@ class SilanImeService : InputMethodService() {
                 insets
             }
             addView(
+                topBorder,
+                LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    (FeelDimens.KEYBOARD_TOP_BORDER_DP * density).toInt().coerceAtLeast(1),
+                ),
+            )
+            addView(
                 bar,
                 LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT,
-                    (spec.candidateBarHeightDp * density).toInt(),
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
                 ),
             )
             addView(
@@ -151,12 +168,7 @@ class SilanImeService : InputMethodService() {
         keyboard?.layoutSpec = spec
         bar?.let { b ->
             b.maxWidthDp = spec.maxWidthDp
-            val lp = b.layoutParams
-            val targetH = (spec.candidateBarHeightDp * density).toInt()
-            if (lp != null && lp.height != targetH) {
-                lp.height = targetH
-                b.layoutParams = lp
-            }
+            b.candidateRowHeightDp = spec.candidateBarHeightDp
             b.requestLayout()
         }
         contentColumn?.setPadding(0, 0, 0, bottomPadPx + navInsetBottomPx)
@@ -182,6 +194,11 @@ class SilanImeService : InputMethodService() {
         super.onStartInputView(info, restarting)
         feedback.reload()
         perf.clearPending()
+        showOnboardingHint = if (restarting) {
+            FeelPrefs.isOnboardingHintActive(this)
+        } else {
+            FeelPrefs.recordKeyboardOpen(this)
+        }
         applyLayoutSpec(resources.configuration)
         popupOverlay?.clearAll()
         if (RimeEngine.ready) Rime.clearComposition()
@@ -304,7 +321,7 @@ class SilanImeService : InputMethodService() {
         val keyboard = keyboard ?: return
         val label = returnLabel()
         keyboard.rows = if (symbols) Layouts.symbols(zh, label) else Layouts.letters(zh, label)
-        keyboard.upperCaseLabels = zh
+        keyboard.upperCaseLabels = false
         keyboard.zhMode = zh
         keyboard.capsOn = caps
         keyboard.returnActive = !composing && label != "换行" &&
@@ -313,7 +330,9 @@ class SilanImeService : InputMethodService() {
 
         val bar = bar ?: return
         val candidates = if (composing && RimeEngine.ready) Rime.candidates() else emptyArray()
-        bar.show(candidates, hasMore = candidates.size >= PAGE_SIZE)
+        val preedit = if (composing && RimeEngine.ready) Rime.preedit() else ""
+        bar.show(candidates, hasMore = candidates.size >= PAGE_SIZE, preedit = preedit)
+        bar.setOnboardingHint(if (showOnboardingHint) getString(R.string.idle_hint_open_settings) else null)
         bar.setStatus(if (RimeEngine.ready || !zh) "" else "正在准备词库…")
         perf.markCandidatesUpdated()
     }

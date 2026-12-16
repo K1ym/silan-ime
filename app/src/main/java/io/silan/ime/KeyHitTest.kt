@@ -49,8 +49,8 @@ object Layouts {
         listOf(
             Key("sym", symbolLabel, 1.35f, fn = true),
             Key("，", if (zh) "，" else ","),
-            Key("space", "Silan 输入法", 4.2f),
-            Key("lang", if (zh) "中" else "英"),
+            Key("space", "", 4.2f),
+            Key("lang", if (zh) "中" else "英", fn = true),
             Key("ret", returnLabel, 1.6f, fn = true),
         ),
     )

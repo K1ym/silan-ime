@@ -5,6 +5,7 @@ import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Path
+import android.graphics.Rect
 import android.os.Handler
 import android.os.Looper
 import android.view.MotionEvent
@@ -28,7 +29,7 @@ class KeyboardView(
             layoutKeys()
             invalidate()
         }
-    var upperCaseLabels = true
+    var upperCaseLabels = false
     var zhMode = true
     var capsOn = false
     var returnActive = false
@@ -45,6 +46,7 @@ class KeyboardView(
 
     private val density = resources.displayMetrics.density
     private fun dp(v: Float) = v * density
+    private fun sp(v: Float) = v * density * resources.configuration.fontScale.coerceIn(0.85f, 1.15f)
     private val selfLoc = IntArray(2)
     private val overlayLoc = IntArray(2)
 
@@ -52,14 +54,17 @@ class KeyboardView(
     private var gapX = dp(FeelDimens.PHONE_PORTRAIT_GAP_X_DP)
     private var gapY = dp(FeelDimens.PHONE_PORTRAIT_GAP_Y_DP)
     private var padX = dp(FeelDimens.PHONE_PORTRAIT_PAD_X_DP)
-    private var padY = dp(FeelDimens.PHONE_PORTRAIT_PAD_Y_DP)
+    private var padTop = dp(FeelDimens.PHONE_PORTRAIT_PAD_TOP_DP)
+    private var padBottom = dp(FeelDimens.PHONE_PORTRAIT_PAD_BOTTOM_DP)
 
     private var placed: List<PlacedKey> = emptyList()
     private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val keyBorder = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
     private val text = Paint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.CENTER }
+    private val glyphBounds = Rect()
     private val hintPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         textAlign = Paint.Align.RIGHT
-        color = palette.ink2
+        color = palette.hintInk
     }
     private val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
@@ -115,14 +120,15 @@ class KeyboardView(
         gapX = dp(layoutSpec.gapXDp)
         gapY = dp(layoutSpec.gapYDp)
         padX = dp(layoutSpec.padXDp)
-        padY = dp(layoutSpec.padYDp)
+        padTop = dp(layoutSpec.padTopDp)
+        padBottom = dp(layoutSpec.padBottomDp)
     }
 
     override fun onMeasure(widthSpec: Int, heightSpec: Int) {
         val availW = MeasureSpec.getSize(widthSpec)
         val maxW = layoutSpec.maxWidthDp?.let { dp(it).toInt() } ?: availW
         val measuredW = if (availW > 0) minOf(availW, maxW) else maxW
-        val height = padY + rowH * 4 + gapY * 3 + padY
+        val height = padTop + rowH * 4 + gapY * 3 + padBottom
         setMeasuredDimension(measuredW, height.toInt())
     }
 
@@ -136,7 +142,7 @@ class KeyboardView(
             gapX = gapX,
             gapY = gapY,
             padX = padX,
-            padTop = padY,
+            padTop = padTop,
         )
     }
 
@@ -151,39 +157,96 @@ class KeyboardView(
     )
 
     override fun onDraw(canvas: Canvas) {
-        val r = dp(6f)
+        val skinStyle = palette.style
+        val r = dp(skinStyle.keyCornerRadiusDp)
+        val borderW = dp(skinStyle.keyBorderWidthDp)
+        val shadowRadius = dp(skinStyle.keyShadowRadiusDp)
+        val shadowDy = dp(skinStyle.keyShadowOffsetYDp)
         val pressedKey = activePlaced?.key
+
+        hintPaint.typeface = ImeTypefaces.regular
         hintPaint.textSize = dp(FeelDimens.HINT_TEXT_SIZE_DP)
-        hintPaint.color = palette.ink2
+        hintPaint.color = palette.hintInk
         val hintTopInset = dp(FeelDimens.HINT_MARGIN_TOP_DP) - hintPaint.fontMetrics.ascent
         val hintEndInset = dp(FeelDimens.HINT_MARGIN_END_DP)
 
         for (p in placed) {
-            val rect = p.rect
             val k = p.key
+            if (k.code == "none") continue
+
+            val rect = p.rect
             val isReturnOn = k.code == "ret" && returnActive
+            val isPressed = k === pressedKey
             val bg = when {
                 isReturnOn -> palette.btn
-                k === pressedKey -> if (k.fn) palette.key else palette.fn
+                isPressed -> if (k.fn) palette.fnPressed else palette.keyPressed
                 k.fn -> palette.fn
                 else -> palette.key
             }
-            fill.color = palette.shadow
-            canvas.drawRoundRect(rect.left, rect.top + dp(1f), rect.right, rect.bottom + dp(1f), r, r, fill)
+
+            val drawShadow = !isReturnOn && !isPressed && (!k.fn || skinStyle.fnHasShadow) &&
+                palette.keyShadow != 0 && shadowRadius > 0f
+            if (drawShadow) {
+                fill.setShadowLayer(shadowRadius, 0f, shadowDy, palette.keyShadow)
+            } else {
+                fill.clearShadowLayer()
+            }
             fill.color = bg
             canvas.drawRoundRect(rect.left, rect.top, rect.right, rect.bottom, r, r, fill)
+            if (drawShadow) fill.clearShadowLayer()
 
-            val ink = if (isReturnOn) palette.btnInk else palette.ink
+            val borderColor = when {
+                isReturnOn -> palette.btn
+                k.fn -> palette.fnBorder
+                else -> palette.keyBorder
+            }
+            if (borderColor != 0 && borderW > 0f) {
+                val inset = borderW * 0.5f
+                val br = (r - inset).coerceAtLeast(0f)
+                keyBorder.color = borderColor
+                keyBorder.strokeWidth = borderW
+                canvas.drawRoundRect(
+                    rect.left + inset,
+                    rect.top + inset,
+                    rect.right - inset,
+                    rect.bottom - inset,
+                    br,
+                    br,
+                    keyBorder,
+                )
+            }
+
             when (k.code) {
-                "shift" -> drawIcon(canvas, rect, ink, shiftPath, filled = capsOn)
-                "del" -> drawIcon(canvas, rect, ink, deletePath, filled = false)
+                "shift" -> drawIcon(canvas, rect, if (capsOn) palette.ink else palette.fnInk, shiftPath, filled = capsOn)
+                "del" -> drawIcon(canvas, rect, palette.fnInk, deletePath, filled = false)
+                "space" -> drawSpaceKey(canvas, rect)
                 else -> {
-                    val label = if (k.code == "space" && inSpaceCursorDrag) "◀  ▶" else labelOf(k)
-                    val single = label.length == 1 && !k.fn
-                    text.textSize = dp(if (single) 21f else if (k.code == "space") 13f else 15f)
-                    text.color = if (k.code == "space") palette.ink2 else ink
+                    val label = labelOf(k)
+                    val isReturn = k.code == "ret"
+                    val isFnText = k.fn || isReturn
+                    text.typeface = if (isFnText) ImeTypefaces.medium else ImeTypefaces.regular
+                    text.textSize = sp(
+                        when {
+                            isReturn -> FeelDimens.KEY_RETURN_TEXT_SIZE_SP
+                            k.fn -> FeelDimens.KEY_FN_TEXT_SIZE_SP
+                            else -> FeelDimens.KEY_LETTER_TEXT_SIZE_SP
+                        },
+                    )
+                    text.color = when {
+                        isReturnOn -> palette.btnInk
+                        isFnText -> palette.fnInk
+                        else -> palette.ink
+                    }
                     val fm = text.fontMetrics
-                    canvas.drawText(label, rect.centerX, rect.centerY - (fm.ascent + fm.descent) / 2, text)
+                    val baseline = rect.centerY - (fm.ascent + fm.descent) * 0.5f
+                    if (label.length == 1 && label[0] in FULLWIDTH_PUNCTUATION) {
+                        text.textAlign = Paint.Align.LEFT
+                        text.getTextBounds(label, 0, 1, glyphBounds)
+                        canvas.drawText(label, rect.centerX - glyphBounds.exactCenterX(), baseline, text)
+                        text.textAlign = Paint.Align.CENTER
+                    } else {
+                        canvas.drawText(label, rect.centerX, baseline, text)
+                    }
 
                     val hint = LongPressMap.hintFor(k.code, zhMode)
                     if (hint != null) {
@@ -194,28 +257,47 @@ class KeyboardView(
         }
     }
 
+    private fun drawSpaceKey(canvas: Canvas, rect: KeyRect) {
+        if (inSpaceCursorDrag) {
+            text.typeface = ImeTypefaces.medium
+            text.textSize = sp(FeelDimens.KEY_FN_TEXT_SIZE_SP)
+            text.color = palette.hintInk
+            val fm = text.fontMetrics
+            canvas.drawText("◀  ▶", rect.centerX, rect.centerY - (fm.ascent + fm.descent) * 0.5f, text)
+            return
+        }
+        val dashW = dp(FeelDimens.SPACE_DASH_WIDTH_DP)
+        val dashH = dp(FeelDimens.SPACE_DASH_HEIGHT_DP)
+        val dashR = dp(FeelDimens.SPACE_DASH_RADIUS_DP)
+        val left = rect.centerX - dashW * 0.5f
+        val top = rect.centerY - dashH * 0.5f
+        fill.clearShadowLayer()
+        fill.color = palette.spaceDash
+        canvas.drawRoundRect(left, top, left + dashW, top + dashH, dashR, dashR, fill)
+    }
+
     private fun labelOf(k: Key): String {
         if (k.label.length != 1 || k.label[0] !in 'a'..'z') return k.label
         return if (upperCaseLabels || capsOn) k.label.uppercase() else k.label
     }
 
-    // Icons drawn in a 24-unit box, matching the prototype's SVGs.
+    // Icons drawn in a 24-unit box, matching the reference board SVGs.
     private val shiftPath = Path().apply {
-        moveTo(12f, 4f); lineTo(20f, 12f); lineTo(15.5f, 12f); lineTo(15.5f, 19f)
-        lineTo(8.5f, 19f); lineTo(8.5f, 12f); lineTo(4f, 12f); close()
+        moveTo(12f, 4.5f); lineTo(19.5f, 12f); lineTo(15.2f, 12f); lineTo(15.2f, 19f)
+        lineTo(8.8f, 19f); lineTo(8.8f, 12f); lineTo(4.5f, 12f); close()
     }
     private val deletePath = Path().apply {
-        moveTo(9f, 5f); lineTo(20f, 5f); lineTo(20f, 19f); lineTo(9f, 19f); lineTo(3f, 12f); close()
-        moveTo(12.5f, 9.5f); lineTo(17.5f, 14.5f); moveTo(17.5f, 9.5f); lineTo(12.5f, 14.5f)
+        moveTo(9f, 5.5f); lineTo(20f, 5.5f); lineTo(20f, 18.5f); lineTo(9f, 18.5f); lineTo(3.5f, 12f); close()
+        moveTo(12.5f, 9.5f); lineTo(17f, 14.5f); moveTo(17f, 9.5f); lineTo(12.5f, 14.5f)
     }
 
     private fun drawIcon(canvas: Canvas, rect: KeyRect, color: Int, path: Path, filled: Boolean) {
-        val size = dp(22f)
+        val size = dp(FeelDimens.KEY_ICON_SIZE_DP)
         canvas.save()
         canvas.translate(rect.centerX - size / 2, rect.centerY - size / 2)
         canvas.scale(size / 24f, size / 24f)
         stroke.color = color
-        stroke.strokeWidth = 1.7f
+        stroke.strokeWidth = FeelDimens.KEY_ICON_STROKE_WIDTH
         stroke.style = if (filled) Paint.Style.FILL_AND_STROKE else Paint.Style.STROKE
         canvas.drawPath(path, stroke)
         canvas.restore()
@@ -476,5 +558,9 @@ class KeyboardView(
     internal fun setPressedKeyForTest(code: String?) {
         activePlaced = code?.let(::placedKeyForTest)
         invalidate()
+    }
+
+    private companion object {
+        const val FULLWIDTH_PUNCTUATION = "。，、？！“”‘’（）：；【】《》"
     }
 }
