@@ -27,6 +27,8 @@ class SilanImeService : InputMethodService() {
     private var topOverflowPx = 0
     private var bottomPadPx = 0
     private var navInsetBottomPx = 0
+    private var imeNavBarPx = 0
+    private var watchedNavBar: View? = null
     private val insetLoc = IntArray(2)
     private val prefsListener = SharedPreferences.OnSharedPreferenceChangeListener { _, _ ->
         feedback.reload()
@@ -96,12 +98,12 @@ class SilanImeService : InputMethodService() {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
             setBackgroundColor(palette.kb)
-            setPadding(0, 0, 0, bottomPadPx + navInsetBottomPx)
+            setPadding(0, 0, 0, bottomInsetPx())
             // Since Android 15 the keyboard draws behind the navigation bar, whose back and switcher buttons would cover the bottom row.
-            setOnApplyWindowInsetsListener { v, insets ->
+            setOnApplyWindowInsetsListener { _, insets ->
                 navInsetBottomPx = if (Build.VERSION.SDK_INT >= 30) insets.getInsets(WindowInsets.Type.navigationBars()).bottom
                 else @Suppress("DEPRECATION") insets.systemWindowInsetBottom
-                v.setPadding(0, 0, 0, bottomPadPx + navInsetBottomPx)
+                applyBottomPadding()
                 insets
             }
             addView(
@@ -171,7 +173,38 @@ class SilanImeService : InputMethodService() {
             b.candidateRowHeightDp = spec.candidateBarHeightDp
             b.requestLayout()
         }
-        contentColumn?.setPadding(0, 0, 0, bottomPadPx + navInsetBottomPx)
+        applyBottomPadding()
+    }
+
+    private fun bottomInsetPx() = bottomPadPx + maxOf(navInsetBottomPx, imeNavBarPx)
+
+    private fun applyBottomPadding() {
+        contentColumn?.let { if (it.paddingBottom != bottomInsetPx()) it.setPadding(0, 0, 0, bottomInsetPx()) }
+    }
+
+    // With gesture navigation (API 33+) the framework draws the IME's back and switcher buttons inside this
+    // window, in a ~48dp strip, while the navigationBars inset only covers the ~12dp gesture handle.
+    private fun watchImeNavBar() {
+        val decor = window?.window?.decorView ?: return
+        decor.post {
+            if (watchedNavBar?.isAttachedToWindow == false) watchedNavBar = null
+            val frame = watchedNavBar ?: findViewByClassName(decor, "NavigationBarFrame")?.also { f ->
+                watchedNavBar = f
+                f.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> updateImeNavBar(f) }
+            } ?: return@post
+            updateImeNavBar(frame)
+        }
+    }
+
+    private fun updateImeNavBar(frame: View) {
+        imeNavBarPx = if (frame.isShown) frame.height else 0
+        applyBottomPadding()
+    }
+
+    private fun findViewByClassName(v: View, name: String): View? {
+        if (v.javaClass.simpleName == name) return v
+        if (v is android.view.ViewGroup) for (i in 0 until v.childCount) findViewByClassName(v.getChildAt(i), name)?.let { return it }
+        return null
     }
 
     override fun onComputeInsets(outInsets: Insets) {
@@ -200,6 +233,7 @@ class SilanImeService : InputMethodService() {
             FeelPrefs.recordKeyboardOpen(this)
         }
         applyLayoutSpec(resources.configuration)
+        watchImeNavBar()
         popupOverlay?.clearAll()
         if (RimeEngine.ready) Rime.clearComposition()
         composing = false
