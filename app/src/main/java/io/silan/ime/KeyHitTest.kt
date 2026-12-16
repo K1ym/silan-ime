@@ -4,8 +4,50 @@ import kotlin.math.max
 
 data class Key(val code: String, val label: String = code, val weight: Float = 1f, val fn: Boolean = false)
 
+enum class SplitHalfAlign {
+    /** Flush to the outer edge of the half (left edge for left half, right edge for right half). */
+    OUTER,
+
+    /** Flush to the inner edge of the half (toward the center gap). */
+    INNER,
+
+    /** Centered under a 5-key outer-aligned top row (classic 0.5-key QWERTY stagger for h j k l). */
+    QWERTY_ROW2_RIGHT,
+
+    /** Stretches keys to fill the entire half width. */
+    STRETCH,
+}
+
+data class SplitRowSpec(
+    val leftKeys: List<Key>,
+    val rightKeys: List<Key>,
+    val leftAlign: SplitHalfAlign = SplitHalfAlign.OUTER,
+    val rightAlign: SplitHalfAlign = SplitHalfAlign.OUTER,
+)
+
 /** A row either stretches edge to edge or is centered at the width of a ten-key row's keys. */
-data class KeyRow(val keys: List<Key>, val stretch: Boolean = true)
+data class KeyRow(
+    val keys: List<Key>,
+    val stretch: Boolean = true,
+    val split: SplitRowSpec? = null,
+)
+
+/** Pixel-space parameters for split thumb keyboard layout. */
+data class SplitLayoutParams(
+    val maxHalfWidth: Float,
+    val minCenterGap: Float,
+    val baseUnits: Float = FeelDimens.TABLET_LANDSCAPE_SPLIT_BASE_UNITS,
+)
+
+/** Resolved horizontal bounds (pixels) for a split keyboard's left and right halves. */
+data class SplitGeometry(
+    val leftStart: Float,
+    val leftEnd: Float,
+    val rightStart: Float,
+    val rightEnd: Float,
+    val halfWidth: Float,
+    val centerGap: Float,
+)
 
 /** Pure geometry rectangle (pixels) so layout and hit-testing can run in plain JVM unit tests. */
 data class KeyRect(
@@ -40,38 +82,180 @@ data class HitTestConfig(
     val topEdgeTolerance: Float,
     val bottomEdgeTolerance: Float,
     val outerHorizontalTolerance: Float,
+    val splitCenterGapLeft: Float? = null,
+    val splitCenterGapRight: Float? = null,
+    val splitInnerTolerance: Float = 0f,
 )
 
 object Layouts {
+    private const val FN_WEIGHT = 1.35f
+    private const val RETURN_WEIGHT = 1.6f
+    private const val SPLIT_DEL_WEIGHT = 1.65f
+    private const val SPLIT_LEFT_SPACE_WEIGHT = 3.0f
+    private const val SPLIT_RIGHT_SPACE_WEIGHT = 2.75f
+
     private fun letters(s: String) = s.map { Key(it.toString()) }
 
-    private fun bottom(symbolLabel: String, zh: Boolean, returnLabel: String) = KeyRow(
-        listOf(
-            Key("sym", symbolLabel, 1.35f, fn = true),
-            Key("，", if (zh) "，" else ","),
-            Key("space", "", 4.2f),
-            Key("lang", if (zh) "中" else "英", fn = true),
-            Key("ret", returnLabel, 1.6f, fn = true),
-        ),
-    )
+    private fun bottom(symbolLabel: String, zh: Boolean, returnLabel: String): KeyRow {
+        val commaLabel = if (zh) "，" else ","
+        val langLabel = if (zh) "中" else "英"
+        return KeyRow(
+            keys = listOf(
+                Key("sym", symbolLabel, FN_WEIGHT, fn = true),
+                Key("，", commaLabel),
+                Key("space", "", 4.2f),
+                Key("lang", langLabel, fn = true),
+                Key("ret", returnLabel, RETURN_WEIGHT, fn = true),
+            ),
+            split = SplitRowSpec(
+                leftKeys = listOf(
+                    Key("sym", symbolLabel, FN_WEIGHT, fn = true),
+                    Key("，", commaLabel),
+                    Key("space", "", SPLIT_LEFT_SPACE_WEIGHT),
+                ),
+                rightKeys = listOf(
+                    Key("space", "", SPLIT_RIGHT_SPACE_WEIGHT),
+                    Key("lang", langLabel, fn = true),
+                    Key("ret", returnLabel, RETURN_WEIGHT, fn = true),
+                ),
+                leftAlign = SplitHalfAlign.STRETCH,
+                rightAlign = SplitHalfAlign.STRETCH,
+            ),
+        )
+    }
 
     fun letters(zh: Boolean, returnLabel: String) = listOf(
-        KeyRow(letters("qwertyuiop")),
-        KeyRow(letters("asdfghjkl"), stretch = false),
-        KeyRow(listOf(Key("shift", "", 1.35f, fn = true)) + letters("zxcvbnm") + Key("del", "", 1.35f, fn = true)),
+        KeyRow(
+            keys = letters("qwertyuiop"),
+            split = SplitRowSpec(
+                leftKeys = letters("qwert"),
+                rightKeys = letters("yuiop"),
+                leftAlign = SplitHalfAlign.OUTER,
+                rightAlign = SplitHalfAlign.OUTER,
+            ),
+        ),
+        KeyRow(
+            keys = letters("asdfghjkl"),
+            stretch = false,
+            split = SplitRowSpec(
+                leftKeys = letters("asdfg"),
+                rightKeys = letters("hjkl"),
+                leftAlign = SplitHalfAlign.INNER,
+                rightAlign = SplitHalfAlign.QWERTY_ROW2_RIGHT,
+            ),
+        ),
+        KeyRow(
+            keys = listOf(Key("shift", "", FN_WEIGHT, fn = true)) +
+                letters("zxcvbnm") +
+                Key("del", "", FN_WEIGHT, fn = true),
+            split = SplitRowSpec(
+                leftKeys = listOf(Key("shift", "", FN_WEIGHT, fn = true)) + letters("zxcv"),
+                rightKeys = letters("bnm") + Key("del", "", SPLIT_DEL_WEIGHT, fn = true),
+                leftAlign = SplitHalfAlign.OUTER,
+                rightAlign = SplitHalfAlign.OUTER,
+            ),
+        ),
         bottom("123", zh, returnLabel),
     )
 
-    fun symbols(zh: Boolean, returnLabel: String) = listOf(
-        KeyRow(letters("1234567890")),
-        KeyRow("-/:;()¥@“”".map { Key(it.toString()) }),
-        KeyRow(
-            listOf(Key("none", "", 1.35f, fn = true)) +
-                (if (zh) "。，、？！." else ".,?!'\"").map { Key(it.toString()) } +
-                Key("del", "", 1.35f, fn = true),
-        ),
-        bottom(if (zh) "拼音" else "ABC", zh, returnLabel),
+    fun symbols(zh: Boolean, returnLabel: String): List<KeyRow> {
+        val row3Left = if (zh) "。，、" else ".,?"
+        val row3Right = if (zh) "？！." else "!'\""
+        return listOf(
+            KeyRow(
+                keys = letters("1234567890"),
+                split = SplitRowSpec(
+                    leftKeys = letters("12345"),
+                    rightKeys = letters("67890"),
+                    leftAlign = SplitHalfAlign.OUTER,
+                    rightAlign = SplitHalfAlign.OUTER,
+                ),
+            ),
+            KeyRow(
+                keys = letters("-/:;()¥@“”"),
+                split = SplitRowSpec(
+                    leftKeys = letters("-/:;("),
+                    rightKeys = letters(")¥@“”"),
+                    leftAlign = SplitHalfAlign.OUTER,
+                    rightAlign = SplitHalfAlign.OUTER,
+                ),
+            ),
+            KeyRow(
+                keys = listOf(Key("none", "", FN_WEIGHT, fn = true)) +
+                    letters(row3Left + row3Right) +
+                    Key("del", "", FN_WEIGHT, fn = true),
+                split = SplitRowSpec(
+                    leftKeys = listOf(Key("none", "", FN_WEIGHT, fn = true)) + letters(row3Left),
+                    rightKeys = letters(row3Right) + Key("del", "", SPLIT_DEL_WEIGHT, fn = true),
+                    leftAlign = SplitHalfAlign.OUTER,
+                    rightAlign = SplitHalfAlign.OUTER,
+                ),
+            ),
+            bottom(if (zh) "拼音" else "ABC", zh, returnLabel),
+        )
+    }
+}
+
+/** Pure split-geometry resolver computing left/right half bounds and adaptive center gap. */
+fun computeSplitGeometry(
+    width: Float,
+    padX: Float,
+    split: SplitLayoutParams,
+): SplitGeometry? {
+    val avail = width - padX * 2f
+    if (avail <= 0f) return null
+    val maxFittingHalf = ((avail - split.minCenterGap).coerceAtLeast(0f)) * 0.5f
+    val halfWidth = minOf(split.maxHalfWidth, maxFittingHalf)
+    if (halfWidth <= 0f) return null
+    val leftStart = padX
+    val leftEnd = padX + halfWidth
+    val rightEnd = width - padX
+    val rightStart = rightEnd - halfWidth
+    return SplitGeometry(
+        leftStart = leftStart,
+        leftEnd = leftEnd,
+        rightStart = rightStart,
+        rightEnd = rightEnd,
+        halfWidth = halfWidth,
+        centerGap = (rightStart - leftEnd).coerceAtLeast(0f),
     )
+}
+
+private fun layoutSplitHalf(
+    keys: List<Key>,
+    align: SplitHalfAlign,
+    isLeft: Boolean,
+    halfStart: Float,
+    halfEnd: Float,
+    unit: Float,
+    gapX: Float,
+    y: Float,
+    rowHeight: Float,
+    rowIndex: Int,
+    out: MutableList<PlacedKey>,
+) {
+    if (keys.isEmpty()) return
+    val halfWidth = halfEnd - halfStart
+    val totalWeight = keys.sumOf { it.weight.toDouble() }.toFloat()
+    val gaps = gapX * (keys.size - 1)
+    val maxScale = ((halfWidth - gaps) / totalWeight).coerceAtLeast(0f)
+    val scale = if (align == SplitHalfAlign.STRETCH) maxScale else minOf(unit, maxScale)
+    val rowWidth = scale * totalWeight + gaps
+    val startX = when (align) {
+        SplitHalfAlign.STRETCH -> halfStart
+        SplitHalfAlign.OUTER -> if (isLeft) halfStart else halfEnd - rowWidth
+        SplitHalfAlign.INNER -> if (isLeft) halfEnd - rowWidth else halfStart
+        SplitHalfAlign.QWERTY_ROW2_RIGHT -> {
+            val inset = (scale + gapX) * 0.5f
+            (halfEnd - inset - rowWidth).coerceAtLeast(halfStart)
+        }
+    }
+    var x = startX
+    for (k in keys) {
+        val w = scale * k.weight
+        out.add(PlacedKey(KeyRect(x, y, x + w, y + rowHeight), k, rowIndex))
+        x += w + gapX
+    }
 }
 
 /** Pure layout computation mapping [KeyRow] specs to pixel [PlacedKey] boxes. */
@@ -83,8 +267,53 @@ fun layoutKeyRows(
     gapY: Float,
     padX: Float,
     padTop: Float,
+    split: SplitLayoutParams? = null,
 ): List<PlacedKey> {
     if (width <= 0f || rows.isEmpty()) return emptyList()
+    if (split != null) {
+        val geom = computeSplitGeometry(width, padX, split) ?: return emptyList()
+        val unit = ((geom.halfWidth - gapX * 4f) / split.baseUnits).coerceAtLeast(0f)
+        val result = ArrayList<PlacedKey>(38)
+        var y = padTop
+        for ((rowIndex, row) in rows.withIndex()) {
+            val rowSplit = row.split ?: run {
+                val mid = (row.keys.size + 1) / 2
+                SplitRowSpec(
+                    leftKeys = row.keys.subList(0, mid),
+                    rightKeys = row.keys.subList(mid, row.keys.size),
+                )
+            }
+            layoutSplitHalf(
+                keys = rowSplit.leftKeys,
+                align = rowSplit.leftAlign,
+                isLeft = true,
+                halfStart = geom.leftStart,
+                halfEnd = geom.leftEnd,
+                unit = unit,
+                gapX = gapX,
+                y = y,
+                rowHeight = rowHeight,
+                rowIndex = rowIndex,
+                out = result,
+            )
+            layoutSplitHalf(
+                keys = rowSplit.rightKeys,
+                align = rowSplit.rightAlign,
+                isLeft = false,
+                halfStart = geom.rightStart,
+                halfEnd = geom.rightEnd,
+                unit = unit,
+                gapX = gapX,
+                y = y,
+                rowHeight = rowHeight,
+                rowIndex = rowIndex,
+                out = result,
+            )
+            y += rowHeight + gapY
+        }
+        return result
+    }
+
     val avail = width - padX * 2f
     val unit = (avail - gapX * 9f) / 10f
     val result = ArrayList<PlacedKey>(36)
@@ -138,6 +367,17 @@ fun hitTestKey(
         x > config.keyboardRight + config.outerHorizontalTolerance
     ) return null
 
+    val gapLeft = config.splitCenterGapLeft
+    val gapRight = config.splitCenterGapRight
+    val isSplit = gapLeft != null && gapRight != null && gapRight > gapLeft
+    if (isSplit &&
+        x > gapLeft!! + config.splitInnerTolerance &&
+        x < gapRight!! - config.splitInnerTolerance
+    ) {
+        return null
+    }
+    val splitMidX = if (isSplit) (gapLeft!! + gapRight!!) * 0.5f else 0f
+
     // Pass 1: exact hit inside a valid key rect.
     for (p in placed) {
         if (p.key.code != "none" && p.rect.contains(x, y)) return p
@@ -155,6 +395,17 @@ fun hitTestKey(
         // Bottom-row anti-mistouch: only allow bottom row to claim a narrow strip of the gap above it.
         if (p.rowIndex == lastRowIndex && y < r.top && (r.top - y) > config.bottomRowTopAllowance) {
             continue
+        }
+
+        // Split center-gap anti-mistouch: cap inward reach past each half's inner key edge.
+        if (isSplit) {
+            val inLeftHalf = r.centerX < splitMidX
+            if (inLeftHalf && x > r.right && (x - r.right) > config.splitInnerTolerance) {
+                continue
+            }
+            if (!inLeftHalf && x < r.left && (r.left - x) > config.splitInnerTolerance) {
+                continue
+            }
         }
 
         val dx = max(0f, max(r.left - x, x - r.right))

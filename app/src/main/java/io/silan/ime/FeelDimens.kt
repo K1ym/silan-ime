@@ -10,6 +10,7 @@ object FeelDimens {
     const val HIT_BOTTOM_EDGE_TOLERANCE_DP = 2f
     const val HIT_BOTTOM_ROW_TOP_ALLOWANCE_DP = 2f
     const val HIT_OUTER_HORIZONTAL_TOLERANCE_DP = 16f
+    const val HIT_SPLIT_INNER_TOLERANCE_DP = 8f
     const val HIT_MOVE_HYSTERESIS_DP = 4f
 
     // Keycap surface, typography, icons & spacebar dash (dp / sp)
@@ -132,13 +133,17 @@ object FeelDimens {
     const val TABLET_PORTRAIT_CANDIDATE_BAR_HEIGHT_DP = 44f
     const val TABLET_PORTRAIT_BOTTOM_PAD_DP = 8f
 
-    // 52dp keys inside 580dp centered width (~51x52dp square keys, 297dp total = 37% of 800dp)
+    // Split thumb keyboard on tablet landscape (~44.5x52dp letter keys per 264dp half,
+    // anchored 16dp from screen edges with an adaptive center gap).
     const val TABLET_LANDSCAPE_ROW_HEIGHT_DP = 52f
     const val TABLET_LANDSCAPE_GAP_X_DP = 6.5f
     const val TABLET_LANDSCAPE_GAP_Y_DP = 9f
-    const val TABLET_LANDSCAPE_PAD_X_DP = 6f
+    const val TABLET_LANDSCAPE_PAD_X_DP = 16f
     const val TABLET_LANDSCAPE_PAD_TOP_DP = 7f
     const val TABLET_LANDSCAPE_PAD_BOTTOM_DP = 5f
     const val TABLET_LANDSCAPE_CANDIDATE_BAR_HEIGHT_DP = 44f
     const val TABLET_LANDSCAPE_BOTTOM_PAD_DP = 6f
+    const val TABLET_LANDSCAPE_SPLIT_HALF_MAX_WIDTH_DP = 264f
+    const val TABLET_LANDSCAPE_SPLIT_MIN_CENTER_GAP_DP = 72f
+    const val TABLET_LANDSCAPE_SPLIT_BASE_UNITS = 5.35f
 }

@@ -3,8 +3,15 @@ package io.silan.ime
 /**
  * Pure Kotlin responsive layout sizing for phone/tablet and portrait/landscape.
  * Phone portrait matches Direction A's 412dp reference geometry (35x44dp keys, 5.5/9dp gaps,
- * 7/6/5dp padding); tablets lock the key area centered at 580dp across full-width chrome.
+ * 7/6/5dp padding); tablet landscape switches to a full-width split thumb keyboard.
  */
+data class SplitLayoutSpec(
+    val maxHalfWidthDp: Float,
+    val minCenterGapDp: Float,
+    val baseUnits: Float,
+    val innerEdgeToleranceDp: Float,
+)
+
 data class KeyboardLayoutSpec(
     val maxWidthDp: Float?,
     val rowHeightDp: Float,
@@ -15,6 +22,7 @@ data class KeyboardLayoutSpec(
     val padBottomDp: Float,
     val candidateBarHeightDp: Float,
     val bottomPadDp: Float,
+    val split: SplitLayoutSpec? = null,
 )
 
 fun resolveKeyboardLayoutSpec(
@@ -24,7 +32,7 @@ fun resolveKeyboardLayoutSpec(
     val isTablet = smallestScreenWidthDp >= FeelDimens.TABLET_MIN_SMALLEST_WIDTH_DP
     return when {
         isTablet && isLandscape -> KeyboardLayoutSpec(
-            maxWidthDp = FeelDimens.TABLET_MAX_WIDTH_DP,
+            maxWidthDp = null,
             rowHeightDp = FeelDimens.TABLET_LANDSCAPE_ROW_HEIGHT_DP,
             gapXDp = FeelDimens.TABLET_LANDSCAPE_GAP_X_DP,
             gapYDp = FeelDimens.TABLET_LANDSCAPE_GAP_Y_DP,
@@ -33,6 +41,12 @@ fun resolveKeyboardLayoutSpec(
             padBottomDp = FeelDimens.TABLET_LANDSCAPE_PAD_BOTTOM_DP,
             candidateBarHeightDp = FeelDimens.TABLET_LANDSCAPE_CANDIDATE_BAR_HEIGHT_DP,
             bottomPadDp = FeelDimens.TABLET_LANDSCAPE_BOTTOM_PAD_DP,
+            split = SplitLayoutSpec(
+                maxHalfWidthDp = FeelDimens.TABLET_LANDSCAPE_SPLIT_HALF_MAX_WIDTH_DP,
+                minCenterGapDp = FeelDimens.TABLET_LANDSCAPE_SPLIT_MIN_CENTER_GAP_DP,
+                baseUnits = FeelDimens.TABLET_LANDSCAPE_SPLIT_BASE_UNITS,
+                innerEdgeToleranceDp = FeelDimens.HIT_SPLIT_INNER_TOLERANCE_DP,
+            ),
         )
         isTablet -> KeyboardLayoutSpec(
             maxWidthDp = null,
