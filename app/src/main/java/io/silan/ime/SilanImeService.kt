@@ -7,6 +7,7 @@ import android.content.Intent
 import android.content.SharedPreferences
 import android.content.res.Configuration
 import android.inputmethodservice.InputMethodService
+import android.net.ConnectivityManager
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -46,6 +47,7 @@ import io.silan.ime.rime.Keysym
 import io.silan.ime.rime.Rime
 import io.silan.ime.rime.RimeEngine
 import io.silan.ime.voice.AndroidAudioCapture
+import io.silan.ime.voice.VoiceBarPresentation
 import io.silan.ime.voice.VoiceController
 import io.silan.ime.voice.VoiceDownloadState
 import io.silan.ime.voice.VoiceEditorBridge
@@ -54,9 +56,13 @@ import io.silan.ime.voice.VoicePermissionActivity
 import io.silan.ime.voice.VoicePermissionBridge
 import io.silan.ime.voice.VoicePermissionState
 import io.silan.ime.voice.VoicePermissionStatus
+import io.silan.ime.voice.VoicePhase
 import io.silan.ime.voice.VoicePrefs
 import io.silan.ime.voice.VoiceRuntime
 import io.silan.ime.voice.VoiceScheduler
+import io.silan.ime.voice.VoiceSelectionReaction
+import io.silan.ime.voice.VoiceTarget
+import io.silan.ime.voice.VoiceUiState
 
 class SilanImeService : InputMethodService() {
     private var keyboard: KeyboardView? = null
@@ -108,6 +114,7 @@ class SilanImeService : InputMethodService() {
     private var showOnboardingHint = false
     private var aiConfigured = false
     private var wasInstructionTyping = false
+    private var lastVoicePhase: VoicePhase = VoicePhase.Idle
 
     override fun onCreate() {
         super.onCreate()
@@ -143,7 +150,8 @@ class SilanImeService : InputMethodService() {
                     gridExpanded ||
                     askSilanController.isActive ||
                     rewriteController.isPanelVisible ||
-                    rewriteController.state.bar != RewriteBarState.Hidden
+                    rewriteController.state.bar != RewriteBarState.Hidden ||
+                    (voiceController.state.isActive && voiceController.state.phase !is VoicePhase.ModelDownloading)
             },
             onDisableCompletionPermanently = { AiPrefs.setCompletionEnabled(this, false) },
             metricsLogger = aiMetrics,
@@ -158,6 +166,7 @@ class SilanImeService : InputMethodService() {
             scheduler = mainScheduler,
             permissionStatusProvider = { VoicePermissionState.currentForService(this) },
             modelDownloadStateProvider = { voiceDownloader.state },
+            isMeteredNetworkProvider = ::isActiveNetworkMetered,
             isInputViewShownProvider = { isInputViewShown },
             aiConfiguredProvider = { AiPrefs.isConfigured(this) },
             autoPolishEnabledProvider = { VoicePrefs.isAutoPolishEnabled(this) },
@@ -167,10 +176,10 @@ class SilanImeService : InputMethodService() {
             },
             onStartModelDownload = { voiceDownloader.startDownload() },
             onCancelModelDownload = { voiceDownloader.cancel() },
+            onVoiceStarting = ::onVoiceStarting,
             voiceMetricsLogger = voiceMetrics,
             aiMetricsLogger = aiMetrics,
-            // Task 3 will render CandidateBar mic/download/toggle UI from VoiceUiState.
-            onStateChanged = {},
+            onStateChanged = ::applyVoiceUiState,
         )
         val permListener: (VoicePermissionStatus) -> Unit = { status ->
             mainScheduler.postMain { voiceController.onPermissionResult(status) }
@@ -214,27 +223,39 @@ class SilanImeService : InputMethodService() {
         val bar = CandidateBar(
             this, palette,
             onPick = { i ->
-                if (!askSilanController.isInstructionTyping) {
-                    askSilanController.onHostTypingAction()
-                    rewriteController.onUserTypingAction()
-                    completionController.onUserKeyOrAction()
+                if (!voiceController.state.blocksKeyboardTouch) {
+                    if (!askSilanController.isInstructionTyping) {
+                        voiceController.onUserTypingAction()
+                        askSilanController.onHostTypingAction()
+                        rewriteController.onUserTypingAction()
+                        completionController.onUserKeyOrAction()
+                    }
+                    if (RimeEngine.ready) Rime.selectCandidate(i)
+                    sync()
                 }
-                if (RimeEngine.ready) Rime.selectCandidate(i)
-                sync()
             },
             onExpand = ::expandCandidateGrid,
             onMark = ::onSilanMarkTapped,
             onMarkLongPress = {
-                this.bar?.let { feedback.play(it, KeyFeedbackKind.LONG_PRESS) }
-                openSettings()
+                if (!voiceController.state.blocksKeyboardTouch) {
+                    this.bar?.let { feedback.play(it, KeyFeedbackKind.LONG_PRESS) }
+                    openSettings()
+                }
             },
-            onRewriteAction = { action, tone -> rewriteController.startRewrite(action, tone) },
+            onRewriteAction = { action, tone ->
+                if (!voiceController.state.blocksKeyboardTouch) {
+                    rewriteController.startRewrite(action, tone)
+                }
+            },
             onRewriteToneBack = { rewriteController.setToneExpanded(false) },
             onRewriteUndo = { rewriteController.undoReplacement() },
             onCompletionAccept = {
-                if (completionController.acceptSuggestion()) {
-                    this.bar?.let { feedback.play(it, KeyFeedbackKind.SPACE) }
-                    refresh()
+                if (!voiceController.state.blocksKeyboardTouch) {
+                    voiceController.onUserTypingAction()
+                    if (completionController.acceptSuggestion()) {
+                        this.bar?.let { feedback.play(it, KeyFeedbackKind.SPACE) }
+                        refresh()
+                    }
                 }
             },
             onCompletionDismiss = { completionController.dismissSuggestion() },
@@ -250,7 +271,19 @@ class SilanImeService : InputMethodService() {
             onAskInstructionBack = { askSilanController.exitInstructionTyping(returnToMenu = true) },
             onAskInstructionClose = { askSilanController.closePanel() },
             onAskUndo = { askSilanController.undoBackfill() },
+            onVoiceMicPressDown = { voiceController.onMicPressDown(VoiceTarget.EDITOR) },
+            onVoiceMicDrag = { dyDp -> voiceController.onMicDrag(dyDp) },
+            onVoiceMicRelease = { voiceController.onMicRelease() },
+            onVoiceMicCancel = { voiceController.cancelActiveVoice() },
+            onVoiceRequestPermission = { voiceController.onRequestPermissionClicked() },
+            onVoiceConfirmModelDownload = { voiceController.onConfirmModelDownload() },
+            onVoiceCancelModelDownload = { voiceController.onCancelModelDownload() },
+            onVoiceDismissPrompt = { voiceController.onDismissPrompt() },
+            onVoiceUseRawDuringPolish = { voiceController.useRawDuringPolish() },
+            onVoiceTogglePolishedAndRaw = { voiceController.togglePolishedAndRaw() },
+            onVoiceUndoRawCommit = { voiceController.undoRawCommit() },
         ).apply {
+            isSplitLayout = spec.split != null
             maxWidthDp = spec.maxWidthDp
             candidateRowHeightDp = spec.candidateBarHeightDp
         }
@@ -321,6 +354,7 @@ class SilanImeService : InputMethodService() {
         applyRewriteUiState(rewriteController.state)
         applyAskSilanUiState(askSilanController.state)
         bar.setCompletionBarState(completionController.state)
+        syncVoiceViews(voiceController.state)
         val topBorder = View(this).apply {
             setBackgroundColor(palette.topBorder)
         }
@@ -423,6 +457,7 @@ class SilanImeService : InputMethodService() {
         askSilanPanel?.layoutSpec = spec
         candidateGrid?.layoutSpec = spec
         bar?.let { b ->
+            b.isSplitLayout = spec.split != null
             b.maxWidthDp = spec.maxWidthDp
             b.candidateRowHeightDp = spec.candidateBarHeightDp
             b.requestLayout()
@@ -530,6 +565,7 @@ class SilanImeService : InputMethodService() {
             aiConfigured = aiConfigured,
             autoPolishEnabled = VoicePrefs.isAutoPolishEnabled(this),
         )
+        syncVoiceViews(voiceController.state)
         refresh()
         if (aiConfigured &&
             info.initialSelStart >= 0 &&
@@ -551,6 +587,27 @@ class SilanImeService : InputMethodService() {
     ) {
         super.onUpdateSelection(oldSelStart, oldSelEnd, newSelStart, newSelEnd, candidatesStart, candidatesEnd)
         if (composing || gridExpanded) return
+        when (
+            VoiceBarPresentation.resolveSelectionReaction(
+                phase = voiceController.state.phase,
+                oldSelStart = oldSelStart,
+                oldSelEnd = oldSelEnd,
+                newSelStart = newSelStart,
+                newSelEnd = newSelEnd,
+                candidatesStart = candidatesStart,
+                candidatesEnd = candidatesEnd,
+            )
+        ) {
+            VoiceSelectionReaction.CANCEL_CAPTURE -> {
+                voiceController.cancelActiveVoice()
+                return
+            }
+            VoiceSelectionReaction.FINALIZE_POLISH -> voiceController.onUserTypingAction()
+            VoiceSelectionReaction.FORWARD_TO_CONTROLLER ->
+                voiceController.onSelectionChanged(oldSelStart, oldSelEnd, newSelStart, newSelEnd)
+            VoiceSelectionReaction.NONE -> Unit
+        }
+        if (voiceController.state.blocksKeyboardTouch) return
         val hasSelection = newSelStart != newSelEnd && newSelStart >= 0 && newSelEnd >= 0
         val selectedText = if (hasSelection && (aiConfigured || rewriteController.isPanelVisible || askSilanController.isActive)) {
             currentInputConnection?.getSelectedText(0)?.toString()
@@ -563,7 +620,6 @@ class SilanImeService : InputMethodService() {
         }
         completionController.onSelectionChanged(oldSelStart, oldSelEnd, newSelStart, newSelEnd)
         rewriteController.onSelectionChanged(newSelStart, newSelEnd, selectedText)
-        voiceController.onSelectionChanged(oldSelStart, oldSelEnd, newSelStart, newSelEnd)
     }
 
     override fun onFinishInputView(finishingInput: Boolean) {
@@ -587,6 +643,10 @@ class SilanImeService : InputMethodService() {
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
         if (keyCode == KeyEvent.KEYCODE_BACK && event.repeatCount == 0) {
+            if (voiceController.state.isActive && voiceController.state.phase !is VoicePhase.ModelDownloading) {
+                voiceController.cancelActiveVoice()
+                return true
+            }
             if (askSilanController.isInstructionTyping) {
                 askSilanController.exitInstructionTyping(returnToMenu = true)
                 return true
@@ -616,6 +676,8 @@ class SilanImeService : InputMethodService() {
     }
 
     private fun onSilanMarkTapped() {
+        if (voiceController.state.blocksKeyboardTouch) return
+        voiceController.onUserTypingAction()
         FeelPrefs.dismissOnboardingHint(this)
         showOnboardingHint = false
         bar?.setOnboardingHint(null)
@@ -644,6 +706,9 @@ class SilanImeService : InputMethodService() {
 
         val panelState = state.panel
         if (state.bar != AskSilanBarState.Hidden || panelState is AskSilanPanelState.Visible) {
+            if (!voiceController.state.blocksKeyboardTouch) {
+                voiceController.onUserTypingAction()
+            }
             completionController.onSuppressed()
             rewriteController.onUserTypingAction()
         }
@@ -664,6 +729,9 @@ class SilanImeService : InputMethodService() {
     private fun applyRewriteUiState(state: RewriteUiState) {
         val panelState = state.panel
         if (state.bar != RewriteBarState.Hidden || panelState is RewritePanelState.Visible) {
+            if (!voiceController.state.blocksKeyboardTouch) {
+                voiceController.onUserTypingAction()
+            }
             completionController.onSuppressed()
             if (!askSilanController.isPanelVisible && !askSilanController.isInstructionTyping) {
                 askSilanController.onHostTypingAction()
@@ -678,6 +746,66 @@ class SilanImeService : InputMethodService() {
         }
         bar?.setRewriteBarState(state.bar)
         updateSurfaceVisibility()
+    }
+
+    private fun isActiveNetworkMetered(): Boolean = runCatching {
+        val cm = getSystemService(ConnectivityManager::class.java) ?: return false
+        cm.isActiveNetworkMetered
+    }.getOrDefault(false)
+
+    private fun onVoiceStarting() {
+        popupOverlay?.clearAll()
+        if (gridExpanded) {
+            collapseCandidateGrid(rewindPage = false, refreshAfter = false)
+        }
+        if (composing) {
+            commitRaw()
+        }
+        completionController.onSuppressed()
+        rewriteController.onUserTypingAction()
+        if (rewriteController.isPanelVisible) {
+            rewriteController.cancelPanel()
+        }
+        if (!askSilanController.isPanelVisible && !askSilanController.isInstructionTyping) {
+            askSilanController.onHostTypingAction()
+        }
+        refresh()
+    }
+
+    private fun applyVoiceUiState(state: VoiceUiState) {
+        val prevPhase = lastVoicePhase
+        lastVoicePhase = state.phase
+        when {
+            prevPhase !is VoicePhase.Listening && state.phase is VoicePhase.Listening -> {
+                val haptic = if (prevPhase is VoicePhase.CancelPending) {
+                    KeyFeedbackKind.CURSOR_STEP
+                } else {
+                    KeyFeedbackKind.SPACE
+                }
+                bar?.let { feedback.play(it, haptic) }
+            }
+            prevPhase is VoicePhase.Listening && state.phase is VoicePhase.CancelPending -> {
+                bar?.let { feedback.play(it, KeyFeedbackKind.DELETE) }
+            }
+        }
+        if (state.isActive && state.phase !is VoicePhase.ModelDownloading) {
+            completionController.onSuppressed()
+            if (state.blocksKeyboardTouch ||
+                state.phase is VoicePhase.PermissionRequired ||
+                state.phase is VoicePhase.ModelDownloadConfirm
+            ) {
+                rewriteController.onUserTypingAction()
+                if (!askSilanController.isPanelVisible && !askSilanController.isInstructionTyping) {
+                    askSilanController.onHostTypingAction()
+                }
+            }
+        }
+        syncVoiceViews(state)
+    }
+
+    private fun syncVoiceViews(state: VoiceUiState) {
+        keyboard?.inputBlocked = state.blocksKeyboardTouch
+        bar?.setVoiceUiState(state)
     }
 
     private fun createAskSilanEditorBridge(): AskSilanEditorBridge = object : AskSilanEditorBridge {
@@ -907,8 +1035,10 @@ class SilanImeService : InputMethodService() {
     }
 
     private fun expandCandidateGrid() {
+        if (voiceController.state.blocksKeyboardTouch) return
         if (!composing || !RimeEngine.ready || gridExpanded) return
         if (!askSilanController.isInstructionTyping) {
+            voiceController.onUserTypingAction()
             rewriteController.onUserTypingAction()
             completionController.onSuppressed()
         }
@@ -928,8 +1058,10 @@ class SilanImeService : InputMethodService() {
     }
 
     private fun onPickGridCandidate(globalIndex: Int) {
+        if (voiceController.state.blocksKeyboardTouch) return
         if (!RimeEngine.ready) return
         if (!askSilanController.isInstructionTyping) {
+            voiceController.onUserTypingAction()
             completionController.onUserKeyOrAction()
         }
         gridExpanded = false
@@ -961,10 +1093,12 @@ class SilanImeService : InputMethodService() {
     }
 
     private fun onKey(code: String) {
+        if (voiceController.state.blocksKeyboardTouch) return
         if (askSilanController.isInstructionTyping) {
             onInstructionKey(code)
             return
         }
+        voiceController.onUserTypingAction()
         askSilanController.onHostTypingAction()
         rewriteController.onUserTypingAction()
         completionController.onUserKeyOrAction()
@@ -1063,12 +1197,17 @@ class SilanImeService : InputMethodService() {
 
     private fun onMoveCursor(delta: Int) {
         if (delta == 0) return
+        if (voiceController.state.blocksKeyboardTouch) {
+            voiceController.cancelActiveVoice()
+            return
+        }
         if (askSilanController.isInstructionTyping) {
             if (composing) commitRaw()
             askSilanController.moveInstructionCursor(delta)
             refresh()
             return
         }
+        voiceController.onUserTypingAction()
         askSilanController.onHostTypingAction()
         rewriteController.onUserTypingAction()
         completionController.onUserKeyOrAction()
@@ -1080,6 +1219,7 @@ class SilanImeService : InputMethodService() {
     }
 
     private fun onClearSwipe() {
+        if (voiceController.state.blocksKeyboardTouch) return
         if (askSilanController.isInstructionTyping) {
             if (composing) {
                 if (RimeEngine.ready) Rime.clearComposition()
@@ -1091,6 +1231,7 @@ class SilanImeService : InputMethodService() {
             refresh()
             return
         }
+        voiceController.onUserTypingAction()
         askSilanController.onHostTypingAction()
         rewriteController.onUserTypingAction()
         completionController.onUserKeyOrAction()
