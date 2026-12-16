@@ -42,6 +42,7 @@ engine:
     - script_translator
     - table_translator@english
   filters:
+    - lua_filter@mixed_en_filter
     - uniquifier
 
 speller:
@@ -86,6 +87,19 @@ english:
   enable_sentence: false
   enable_user_dict: false
   initial_quality: 1.0
+
+# Read-only translator config used by mixed_en_filter (no userdb handle, avoids sync lock).
+mixed_zh:
+  dictionary: silan_pinyin
+  prism: silan_pinyin
+  enable_user_dict: false
+  enable_sentence: true
+  enable_encoder: false
+  max_phrase_length: 7
+  preedit_format:
+    - xform/([nl])v/$1ü/
+    - xform/([nl])ue/$1üe/
+    - xform/([jqxy])v/$1u/
 
 punctuator:
   import_preset: default
