@@ -492,4 +492,148 @@ class OpenAiCompatBackendTest {
         assertEquals(listOf("a-model", "b-model"), OpenAiCompatBackend.parseModelIds(body))
         assertEquals(emptyList<String>(), OpenAiCompatBackend.parseModelIds("not json"))
     }
+
+    private fun voicePolishRequest(
+        transcript: String = "嗯那个周四下午四点吧不对四点半以后都行",
+    ): AiTaskRequest.VoicePolish = AiTaskRequest.VoicePolish(
+        context = AiEditorContext(
+            scene = AppScene.CHAT,
+            textBeforeCursor = "你好",
+            textAfterCursor = "",
+        ),
+        clientRequestId = "vp-test",
+        rawTranscript = transcript,
+    )
+
+    @Test
+    fun voicePolishPolicyMatchesSpecAndRedactsMetrics() {
+        assertEquals(2_000L, AiTimeoutPolicy.VOICE_POLISH.connectMs)
+        assertEquals(2_200L, AiTimeoutPolicy.VOICE_POLISH.ttftMs)
+        assertEquals(2_000L, AiTimeoutPolicy.VOICE_POLISH.chunkReadMs)
+        assertEquals(4_500L, AiTimeoutPolicy.VOICE_POLISH.totalMs)
+
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .addHeader("Content-Type", "text/event-stream")
+                .setBody(
+                    sseBody(
+                        """{"choices":[{"index":0,"delta":{"content":"<think>思考</think>整理如下：周四下午四点半以后都行。"}}]}""",
+                        """{"choices":[],"usage":{"prompt_tokens":120,"completion_tokens":15}}""",
+                        "[DONE]",
+                    ),
+                ),
+        )
+
+        val logs = CopyOnWriteArrayList<String>()
+        val backend = OpenAiCompatBackend(
+            config = testConfig(apiKey = "sk-voice-secret-key"),
+            metricsLogger = AiMetricsLogger(enabled = true) { _, msg -> logs.add(msg) },
+            thinkingUnsupportedCache = ConcurrentHashMap.newKeySet(),
+        )
+
+        val (result, err) = awaitStream(backend, voicePolishRequest("秘密语音原话ABC"))
+        assertEquals(null, err)
+        assertEquals("周四下午四点半以后都行。", result?.fullText)
+
+        assertEquals(1, logs.size)
+        val line = logs.single()
+        assertTrue(line.contains("task=voice_polish"))
+        assertTrue(line.contains("scene=chat"))
+        assertFalse(line.contains("sk-voice-secret-key"))
+        assertFalse(line.contains("秘密语音原话ABC"))
+        assertFalse(line.contains("周四下午四点半"))
+    }
+
+    @Test
+    fun voicePolishDoesNotRetryTransientErrorsOrTtftTimeout() {
+        val backend = OpenAiCompatBackend(
+            config = testConfig(preset = AiProviderPreset.CUSTOM),
+            thinkingUnsupportedCache = ConcurrentHashMap.newKeySet(),
+            timeoutOverrides = { kind ->
+                assertEquals(OpenAiCompatBackend.TaskKind.VOICE_POLISH, kind)
+                AiTimeoutPolicy(connectMs = 2_000, ttftMs = 150, chunkReadMs = 2_000, totalMs = 3_000)
+            },
+            transientRetryDelayMs = 0,
+        )
+
+        // 503 must fail immediately without retry (0 transient retries for VoicePolish).
+        server.enqueue(MockResponse().setResponseCode(503).setBody("service unavailable"))
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .addHeader("Content-Type", "text/event-stream")
+                .setBody(sseBody("""{"choices":[{"index":0,"delta":{"content":"不应重试"}}]}""", "[DONE]")),
+        )
+        val (res503, err503) = awaitStream(backend, voicePolishRequest())
+        assertEquals(null, res503)
+        assertTrue("Expected ServerError(503), got $err503", err503 is AiError.ServerError && err503.httpCode == 503)
+        assertEquals(1, server.requestCount)
+    }
+
+    @Test
+    fun voicePolishTriggersTtftTimeoutWithoutRetry() {
+        val backend = OpenAiCompatBackend(
+            config = testConfig(preset = AiProviderPreset.CUSTOM),
+            thinkingUnsupportedCache = ConcurrentHashMap.newKeySet(),
+            timeoutOverrides = {
+                AiTimeoutPolicy(connectMs = 2_000, ttftMs = 150, chunkReadMs = 2_000, totalMs = 3_000)
+            },
+            transientRetryDelayMs = 0,
+        )
+
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .addHeader("Content-Type", "text/event-stream")
+                .setHeadersDelay(600, TimeUnit.MILLISECONDS)
+                .setBody(sseBody("""{"choices":[{"index":0,"delta":{"content":"太慢"}}]}""", "[DONE]")),
+        )
+        val (_, timeoutErr) = awaitStream(backend, voicePolishRequest())
+        assertTrue("Expected Timeout(ttft), got $timeoutErr", timeoutErr is AiError.Timeout && timeoutErr.stage == "ttft")
+        assertEquals(1, server.requestCount)
+    }
+
+    @Test
+    fun voicePolishDowngradesThinkingOn400AndCaches() {
+        val cache = ConcurrentHashMap.newKeySet<String>()
+        val backend = OpenAiCompatBackend(
+            config = testConfig(preset = AiProviderPreset.DASHSCOPE),
+            thinkingUnsupportedCache = cache,
+            transientRetryDelayMs = 0,
+        )
+
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(400)
+                .setBody("""{"error":{"message":"Unknown field: enable_thinking"}}"""),
+        )
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .addHeader("Content-Type", "text/event-stream")
+                .setBody(sseBody("""{"choices":[{"index":0,"delta":{"content":"整理完成"}}]}""", "[DONE]")),
+        )
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .addHeader("Content-Type", "text/event-stream")
+                .setBody(sseBody("""{"choices":[{"index":0,"delta":{"content":"第二次直接成功"}}]}""", "[DONE]")),
+        )
+
+        val (downgradedRes, downgradedErr) = awaitStream(backend, voicePolishRequest())
+        assertEquals(null, downgradedErr)
+        assertEquals("整理完成", downgradedRes?.fullText)
+
+        val r1 = server.takeRequest(1, TimeUnit.SECONDS)!!.body.readUtf8()
+        val r2 = server.takeRequest(1, TimeUnit.SECONDS)!!.body.readUtf8()
+        assertTrue(r1.contains("\"enable_thinking\":false"))
+        assertFalse(r2.contains("enable_thinking"))
+
+        val (secondRes, secondErr) = awaitStream(backend, voicePolishRequest())
+        assertEquals(null, secondErr)
+        assertEquals("第二次直接成功", secondRes?.fullText)
+        val r3 = server.takeRequest(1, TimeUnit.SECONDS)!!.body.readUtf8()
+        assertFalse(r3.contains("enable_thinking"))
+    }
 }

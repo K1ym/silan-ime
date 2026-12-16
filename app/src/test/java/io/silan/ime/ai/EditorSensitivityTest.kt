@@ -13,8 +13,11 @@ class EditorSensitivityTest {
     fun nullEditorInfoFailsClosed() {
         assertTrue(EditorSensitivity.isAiBlocked(null))
         assertTrue(EditorSensitivity.isCompletionBlocked(null))
+        assertTrue(EditorSensitivity.isVoiceBlocked(null))
         assertFalse(EditorSensitivity.isAiAllowedForEditor(null))
         assertFalse(EditorSensitivity.isCompletionAllowedForEditor(null))
+        assertFalse(EditorSensitivity.isVoiceAllowedForEditor(null))
+        assertFalse(EditorSensitivity.isVoicePolishAllowed(null))
     }
 
     @Test
@@ -133,5 +136,40 @@ class EditorSensitivityTest {
         assertEquals(AppScene.GENERAL, EditorSensitivity.resolveAppScene("com.some.private.medical.app"))
         assertEquals(AppScene.GENERAL, EditorSensitivity.resolveAppScene(null))
         assertEquals(AppScene.GENERAL, EditorSensitivity.resolveAppScene(""))
+    }
+
+    @Test
+    fun voiceLayeredCircuitBreakerBlocksSensitiveAndRestrictsIncognitoToLocalOnly() {
+        val normal = EditorSignal(
+            inputType = InputType.TYPE_CLASS_TEXT,
+            packageName = "com.tencent.mm",
+            hintText = "说点什么…",
+        )
+        assertFalse(EditorSensitivity.isVoiceBlocked(normal))
+        assertTrue(EditorSensitivity.isVoicePolishAllowed(normal))
+
+        // Incognito allows on-device offline ASR, but hard-blocks cloud polish.
+        val incognito = EditorSignal(
+            inputType = InputType.TYPE_CLASS_TEXT,
+            imeOptions = EditorInfo.IME_ACTION_SEND or EditorSensitivity.FLAG_NO_PERSONALIZED_LEARNING,
+            packageName = "org.telegram.messenger",
+        )
+        assertTrue(EditorSensitivity.isIncognito(incognito))
+        assertFalse(EditorSensitivity.isVoiceBlocked(incognito))
+        assertFalse(EditorSensitivity.isVoicePolishAllowed(incognito))
+
+        // Passwords, password managers, and sensitive hints block ALL voice input.
+        val blocked = listOf(
+            EditorSignal(inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD),
+            EditorSignal(inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_WEB_PASSWORD),
+            EditorSignal(inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_VARIATION_PASSWORD),
+            EditorSignal(inputType = InputType.TYPE_CLASS_TEXT, packageName = "com.onepassword.android"),
+            EditorSignal(inputType = InputType.TYPE_CLASS_TEXT, hintText = "请输入短信验证码"),
+            EditorSignal(inputType = InputType.TYPE_CLASS_TEXT, label = "Enter PIN"),
+        )
+        for (signal in blocked) {
+            assertTrue("Expected voice blocked for $signal", EditorSensitivity.isVoiceBlocked(signal))
+            assertFalse("Expected voice polish blocked for $signal", EditorSensitivity.isVoicePolishAllowed(signal))
+        }
     }
 }

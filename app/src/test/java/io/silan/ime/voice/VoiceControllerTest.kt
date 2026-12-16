@@ -1,0 +1,814 @@
+package io.silan.ime.voice
+
+import android.text.InputType
+import android.view.inputmethod.EditorInfo
+import io.silan.ime.ai.AiBackend
+import io.silan.ime.ai.AiCallHandle
+import io.silan.ime.ai.AiCapabilities
+import io.silan.ime.ai.AiCompletedResult
+import io.silan.ime.ai.AiError
+import io.silan.ime.ai.AiHealthStatus
+import io.silan.ime.ai.AiMetricsLogger
+import io.silan.ime.ai.AiStreamListener
+import io.silan.ime.ai.AiTaskRequest
+import io.silan.ime.ai.AppScene
+import io.silan.ime.ai.EditorSensitivity
+import io.silan.ime.ai.EditorSignal
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.io.File
+import java.util.PriorityQueue
+import java.util.concurrent.Executor
+
+class VoiceControllerTest {
+
+    @Test
+    fun fullLoopStreamsThrottledComposingPolishesCommitsTogglesAndExpiresAt15s() {
+        val env = TestEnv()
+        env.controller.onEditorChanged(CHAT_SIGNAL, aiConfigured = true, autoPolishEnabled = true)
+        assertTrue(env.controller.state.micVisible)
+        assertTrue(env.controller.state.willPolish)
+        assertEquals(VoicePhase.Idle, env.controller.state.phase)
+
+        // Start hold-to-talk.
+        assertTrue(env.controller.onMicPressDown())
+        assertEquals(1, env.voiceStartingCount)
+        assertTrue(env.controller.state.isCapturing)
+        assertTrue(env.controller.state.blocksKeyboardTouch)
+        val listening = env.controller.state.phase as VoicePhase.Listening
+        assertTrue(listening.willPolish)
+
+        // First partial writes composing immediately at t=0.
+        env.asr.lastSession!!.emitPartial("嗯")
+        assertEquals(listOf("嗯"), env.editor.composingCalls)
+
+        // Rapid partials within 80ms are coalesced into a single scheduled update.
+        env.clock.advanceBy(20L)
+        env.asr.lastSession!!.emitPartial("嗯那个")
+        env.clock.advanceBy(20L)
+        env.asr.lastSession!!.emitPartial("嗯那个周四")
+        assertEquals(listOf("嗯"), env.editor.composingCalls)
+
+        // At t=80ms, coalesced latest partial flushes once.
+        env.clock.advanceBy(40L)
+        assertEquals(listOf("嗯", "嗯那个周四"), env.editor.composingCalls)
+
+        // Identical duplicate partial after 80ms is deduplicated (no extra IPC).
+        env.clock.advanceBy(100L)
+        env.asr.lastSession!!.emitPartial("嗯那个周四")
+        assertEquals(2, env.editor.composingCalls.size)
+
+        // Release finger -> AudioRecord stops immediately, enters Flushing -> Polishing.
+        env.asr.nextFinalResult = AsrFinalResult(
+            text = "嗯那个周四下午四点吧不对四点半以后都行",
+            audioMs = 3_200L,
+            modelLoadMs = 0L,
+            firstCharMs = 420L,
+            flushMs = 95L,
+            asrCpuMs = 410L,
+        )
+        env.controller.onMicRelease()
+        assertFalse(env.capture.lastSession!!.isActive)
+        assertTrue(env.capture.lastSession!!.stopped)
+        assertEquals(VoicePhase.Polishing("嗯那个周四下午四点吧不对四点半以后都行"), env.controller.state.phase)
+        assertEquals(1, env.backend.calls.size)
+        val polishReq = env.backend.calls.single().request as AiTaskRequest.VoicePolish
+        assertEquals(AppScene.CHAT, polishReq.context.scene)
+        assertEquals("嗯那个周四下午四点吧不对四点半以后都行", polishReq.rawTranscript)
+
+        // Polish arrives -> atomically commits polished text & enters TidiedToggle.
+        env.clock.advanceBy(650L)
+        env.backend.calls.single().complete("周四下午四点半以后都行。")
+        assertEquals("周四下午四点半以后都行。", env.editor.committedText)
+        assertEquals("", env.editor.composingText)
+        val toggle = env.controller.state.phase as VoicePhase.TidiedToggle
+        assertTrue(toggle.showingPolished)
+        assertEquals("周四下午四点半以后都行。", toggle.polishedText)
+        assertEquals("嗯那个周四下午四点吧不对四点半以后都行", toggle.rawText)
+
+        // Async selection echo from our own commitText must NOT dismiss TidiedToggle.
+        env.controller.onSelectionChanged(0, 0, env.editor.committedText.length, env.editor.committedText.length)
+        assertTrue(env.controller.state.phase is VoicePhase.TidiedToggle)
+
+        // Unlimited toggling within 15s: polished -> raw -> polished -> raw.
+        env.clock.advanceBy(2_000L)
+        assertTrue(env.controller.togglePolishedAndRaw())
+        assertEquals("嗯那个周四下午四点吧不对四点半以后都行", env.editor.committedText)
+        assertFalse((env.controller.state.phase as VoicePhase.TidiedToggle).showingPolished)
+        // Switching to raw logs accepted=false in AiMetricsLogger once.
+        assertTrue(env.aiLogs.any { it.contains("task=voice_polish") && it.contains("accepted=false") })
+
+        env.clock.advanceBy(2_000L)
+        assertTrue(env.controller.togglePolishedAndRaw())
+        assertEquals("周四下午四点半以后都行。", env.editor.committedText)
+        assertTrue((env.controller.state.phase as VoicePhase.TidiedToggle).showingPolished)
+
+        env.clock.advanceBy(2_000L)
+        assertTrue(env.controller.togglePolishedAndRaw())
+        assertEquals("嗯那个周四下午四点吧不对四点半以后都行", env.editor.committedText)
+        assertEquals(1, env.aiLogs.count { it.contains("accepted=false") })
+
+        // At 14,999ms total since entering TidiedToggle: still active.
+        env.clock.advanceBy(8_999L)
+        assertTrue(env.controller.state.phase is VoicePhase.TidiedToggle)
+
+        // At 15,000ms: expires cleanly to Idle.
+        env.clock.advanceBy(1L)
+        assertEquals(VoicePhase.Idle, env.controller.state.phase)
+
+        // Privacy check: neither voice logs, AI logs, nor state.toString() ever contain transcript text.
+        assertTrue(env.voiceLogs.single().contains("outcome=polished"))
+        assertTrue(env.voiceLogs.single().contains("polishMs=650"))
+        assertFalse(env.voiceLogs.single().contains("四点半"))
+        assertFalse(env.aiLogs.single().contains("四点半"))
+        assertFalse(toggle.toString().contains("四点半"))
+    }
+
+    @Test
+    fun togglePrefixMismatchSafelyInvalidatesWithoutCorruptingEditor() {
+        val env = TestEnv()
+        env.controller.onEditorChanged(CHAT_SIGNAL, aiConfigured = true, autoPolishEnabled = true)
+        env.dictateAndCompletePolish(raw = "那个明天见", polished = "明天见。")
+        assertEquals("明天见。", env.editor.committedText)
+
+        // Simulate user manually modifying the field before tapping [看原话].
+        env.editor.committedText = "明天见。补充文字"
+        assertFalse(env.controller.togglePolishedAndRaw())
+        assertEquals("明天见。补充文字", env.editor.committedText)
+        assertEquals(VoicePhase.Idle, env.controller.state.phase)
+    }
+
+    @Test
+    fun noAiDisabledPolishAndIncognitoCommitRawDirectlyWith5sUndoAndZeroAiCalls() {
+        // Case 1: AI not configured
+        run {
+            val env = TestEnv(aiConfigured = false)
+            env.controller.onEditorChanged(CHAT_SIGNAL, aiConfigured = false, autoPolishEnabled = true)
+            assertFalse(env.controller.state.willPolish)
+            assertTrue(env.controller.onMicPressDown())
+            env.asr.nextFinalResult = sampleFinal("没有配置 AI 也能直接上屏")
+            env.controller.onMicRelease()
+
+            assertEquals(0, env.backend.calls.size)
+            assertEquals("没有配置 AI 也能直接上屏", env.editor.committedText)
+            assertTrue(env.controller.state.phase is VoicePhase.RawCommittedUndo)
+            assertTrue(env.voiceLogs.single().contains("outcome=raw_no_ai"))
+
+            // Undo reverts cleanly before 5s.
+            assertTrue(env.controller.undoRawCommit())
+            assertEquals("", env.editor.committedText)
+            assertEquals(VoicePhase.Notice("已撤销"), env.controller.state.phase)
+        }
+
+        // Case 2: Auto-polish disabled in settings
+        run {
+            val env = TestEnv(aiConfigured = true, autoPolishEnabled = false)
+            env.controller.onEditorChanged(CHAT_SIGNAL, aiConfigured = true, autoPolishEnabled = false)
+            assertTrue(env.controller.onMicPressDown())
+            env.asr.nextFinalResult = sampleFinal("关闭润色直出原话")
+            env.controller.onMicRelease()
+
+            assertEquals(0, env.backend.calls.size)
+            assertEquals("关闭润色直出原话", env.editor.committedText)
+            assertTrue(env.voiceLogs.single().contains("outcome=raw_disabled"))
+            // Undo strip expires at 5s.
+            env.clock.advanceBy(VoiceController.RAW_UNDO_TIMEOUT_MS)
+            assertEquals(VoicePhase.Idle, env.controller.state.phase)
+        }
+
+        // Case 3: Incognito editor (local ASR allowed, cloud polish strictly blocked)
+        run {
+            val env = TestEnv(aiConfigured = true, autoPolishEnabled = true)
+            val incognitoSignal = EditorSignal(
+                inputType = InputType.TYPE_CLASS_TEXT,
+                imeOptions = EditorInfo.IME_ACTION_SEND or EditorSensitivity.FLAG_NO_PERSONALIZED_LEARNING,
+                packageName = "org.telegram.messenger",
+            )
+            env.controller.onEditorChanged(incognitoSignal, aiConfigured = true, autoPolishEnabled = true)
+            assertTrue(env.controller.state.micVisible)
+            assertFalse(env.controller.state.willPolish)
+            assertTrue(env.controller.onMicPressDown())
+            env.asr.nextFinalResult = sampleFinal("无痕模式本地识别")
+            env.controller.onMicRelease()
+
+            assertEquals(0, env.backend.calls.size)
+            assertEquals("无痕模式本地识别", env.editor.committedText)
+            assertTrue(env.voiceLogs.single().contains("outcome=raw_incognito"))
+        }
+    }
+
+    @Test
+    fun passwordSensitiveFieldsAndHiddenInputViewHardBlockVoice() {
+        val env = TestEnv()
+        val blockedSignals = listOf(
+            null,
+            EditorSignal(inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD),
+            EditorSignal(inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_VARIATION_PASSWORD),
+            EditorSignal(inputType = InputType.TYPE_CLASS_TEXT, packageName = "com.onepassword.android"),
+            EditorSignal(inputType = InputType.TYPE_CLASS_TEXT, hintText = "请输入短信验证码"),
+        )
+        for (signal in blockedSignals) {
+            env.controller.onEditorChanged(signal, aiConfigured = true, autoPolishEnabled = true)
+            assertFalse("Mic must be hidden for $signal", env.controller.state.micVisible)
+            assertFalse("Voice must not start for $signal", env.controller.onMicPressDown())
+            assertEquals(0, env.capture.startCount)
+            assertEquals(0, env.asr.startCount)
+            assertEquals(0, env.backend.calls.size)
+        }
+
+        // Hidden IME window (Android 14-16 while-in-use guard) also prevents opening mic.
+        env.inputViewShown = false
+        env.controller.onEditorChanged(CHAT_SIGNAL, aiConfigured = true, autoPolishEnabled = true)
+        assertTrue(env.controller.state.micVisible)
+        assertFalse(env.controller.onMicPressDown())
+        assertEquals(0, env.capture.startCount)
+    }
+
+    @Test
+    fun slideUpCancelWithHysteresisResumesWithoutLosingWordsAndClearsAtomicallyOnRelease() {
+        val env = TestEnv()
+        env.controller.onEditorChanged(CHAT_SIGNAL, aiConfigured = true, autoPolishEnabled = true)
+        assertTrue(env.controller.onMicPressDown())
+        env.asr.lastSession!!.emitPartial("测试一半的话")
+        assertEquals("测试一半的话", env.editor.composingText)
+
+        // Below 48dp stays Listening.
+        env.controller.onMicDrag(47.9f)
+        assertTrue(env.controller.state.phase is VoicePhase.Listening)
+
+        // Crossing >= 48dp enters CancelPending.
+        env.controller.onMicDrag(48f)
+        assertEquals(VoicePhase.CancelPending(VoiceTarget.EDITOR, "测试一半的话"), env.controller.state.phase)
+
+        // Hysteresis band [42dp, 48dp) stays CancelPending.
+        env.controller.onMicDrag(45f)
+        assertTrue(env.controller.state.phase is VoicePhase.CancelPending)
+        env.controller.onMicDrag(42f)
+        assertTrue(env.controller.state.phase is VoicePhase.CancelPending)
+
+        // Partial update during CancelPending is preserved when dragging back below 42dp.
+        env.clock.advanceBy(100L)
+        env.asr.lastSession!!.emitPartial("测试一半的话继续说")
+        env.controller.onMicDrag(41.5f)
+        val resumed = env.controller.state.phase as VoicePhase.Listening
+        assertEquals("测试一半的话继续说", resumed.partialText)
+        assertEquals("测试一半的话继续说", env.editor.composingText)
+
+        // Slide up >= 48dp again and release -> mic released, ASR cancelled, composing cleared, 0 AI calls.
+        env.controller.onMicDrag(52f)
+        env.controller.onMicRelease()
+        assertTrue(env.capture.lastSession!!.stopped)
+        assertTrue(env.asr.lastSession!!.cancelled)
+        assertFalse(env.asr.lastSession!!.flushed)
+        assertEquals("", env.editor.composingText)
+        assertEquals("", env.editor.committedText)
+        assertEquals(0, env.backend.calls.size)
+        assertEquals(VoicePhase.Notice("已取消"), env.controller.state.phase)
+        assertTrue(env.voiceLogs.single().contains("outcome=cancelled"))
+
+        env.clock.advanceBy(VoiceController.CANCEL_NOTICE_TIMEOUT_MS)
+        assertEquals(VoicePhase.Idle, env.controller.state.phase)
+    }
+
+    @Test
+    fun timeoutErrorEmptyOutputAndLengthBloatAllFallbackSilentlyToRaw() {
+        // 1. Timeout
+        run {
+            val env = TestEnv()
+            env.controller.onEditorChanged(CHAT_SIGNAL, aiConfigured = true, autoPolishEnabled = true)
+            env.dictateUntilPolishing("明天开会记得带电脑")
+            env.backend.calls.single().error(AiError.Timeout("ttft"))
+
+            assertEquals("明天开会记得带电脑", env.editor.committedText)
+            assertTrue(env.controller.state.phase is VoicePhase.RawCommittedUndo)
+            assertTrue(env.voiceLogs.single().contains("outcome=fallback_timeout"))
+        }
+
+        // 2. Network error
+        run {
+            val env = TestEnv()
+            env.controller.onEditorChanged(CHAT_SIGNAL, aiConfigured = true, autoPolishEnabled = true)
+            env.dictateUntilPolishing("发一下链接")
+            env.backend.calls.single().error(AiError.NetworkOffline())
+
+            assertEquals("发一下链接", env.editor.committedText)
+            assertTrue(env.controller.state.phase is VoicePhase.RawCommittedUndo)
+            assertTrue(env.voiceLogs.single().contains("outcome=fallback_error"))
+        }
+
+        // 3. Empty sanitized output
+        run {
+            val env = TestEnv()
+            env.controller.onEditorChanged(CHAT_SIGNAL, aiConfigured = true, autoPolishEnabled = true)
+            env.dictateUntilPolishing("好的没问题")
+            env.backend.calls.single().complete("<think>只输出了思考</think>")
+
+            assertEquals("好的没问题", env.editor.committedText)
+            assertTrue(env.controller.state.phase is VoicePhase.RawCommittedUndo)
+            assertTrue(env.voiceLogs.single().contains("outcome=fallback_guard"))
+        }
+
+        // 4. Hallucinated bloat (> max(raw*2.5, raw+40))
+        run {
+            val env = TestEnv()
+            env.controller.onEditorChanged(CHAT_SIGNAL, aiConfigured = true, autoPolishEnabled = true)
+            env.dictateUntilPolishing("今天天气怎么样") // 7 chars -> cap = max(17.5, 47) = 47
+            env.backend.calls.single().complete(
+                "今天北京晴转多云，最高气温二十四度，最低气温十二度，空气质量优良，非常适合外出散步和运动，建议穿薄外套并注意防晒补水。",
+            )
+
+            assertEquals("今天天气怎么样", env.editor.committedText)
+            assertTrue(env.controller.state.phase is VoicePhase.RawCommittedUndo)
+            assertTrue(env.voiceLogs.single().contains("outcome=fallback_guard"))
+        }
+    }
+
+    @Test
+    fun outOfOrderCancelDuringFlushAndPolishDiscardsStaleResponses() {
+        // 1. User taps [用原话] during Polishing -> raw finalized, AI cancelled, late response ignored.
+        run {
+            val env = TestEnv()
+            env.controller.onEditorChanged(CHAT_SIGNAL, aiConfigured = true, autoPolishEnabled = true)
+            env.dictateUntilPolishing("先直接用原话")
+            val call = env.backend.calls.single()
+
+            assertTrue(env.controller.useRawDuringPolish())
+            assertTrue(call.cancelled)
+            assertEquals("先直接用原话", env.editor.committedText)
+            assertEquals("", env.editor.composingText)
+            assertTrue(env.controller.state.phase is VoicePhase.RawCommittedUndo)
+
+            // Late out-of-order completion must be dropped without touching editor or state.
+            call.complete("迟到的整理版本")
+            assertEquals("先直接用原话", env.editor.committedText)
+            assertTrue(env.controller.state.phase is VoicePhase.RawCommittedUndo)
+        }
+
+        // 2. Typing key during Polishing finalizes raw text, cancels AI, goes straight to Idle.
+        run {
+            val env = TestEnv()
+            env.controller.onEditorChanged(CHAT_SIGNAL, aiConfigured = true, autoPolishEnabled = true)
+            env.dictateUntilPolishing("边说边打字")
+            val call = env.backend.calls.single()
+
+            env.controller.onUserTypingAction()
+            assertTrue(call.cancelled)
+            assertEquals("边说边打字", env.editor.committedText)
+            assertEquals(VoicePhase.Idle, env.controller.state.phase)
+
+            call.complete("晚到的覆盖")
+            assertEquals("边说边打字", env.editor.committedText)
+            assertEquals(VoicePhase.Idle, env.controller.state.phase)
+        }
+
+        // 3. Cancel / input view finish during async Flushing drops late flush result.
+        run {
+            val pendingFlushTasks = ArrayDeque<Runnable>()
+            val env = TestEnv(flushExecutor = Executor { pendingFlushTasks.addLast(it) })
+            env.controller.onEditorChanged(CHAT_SIGNAL, aiConfigured = true, autoPolishEnabled = true)
+            assertTrue(env.controller.onMicPressDown())
+            env.asr.lastSession!!.emitPartial("正在说")
+            env.asr.nextFinalResult = sampleFinal("正在说的最终版")
+            env.controller.onMicRelease()
+
+            assertTrue(env.controller.state.phase is VoicePhase.Flushing)
+            assertEquals(1, pendingFlushTasks.size)
+
+            // Input view finishes before flush completes -> clears composing and invalidates sessionSeq.
+            env.controller.onInputViewFinished()
+            assertEquals(VoicePhase.Idle, env.controller.state.phase)
+            assertEquals("", env.editor.composingText)
+
+            // Flush finally returns on worker thread -> completely dropped.
+            pendingFlushTasks.removeFirst().run()
+            assertEquals("", env.editor.committedText)
+            assertEquals(0, env.backend.calls.size)
+            assertEquals(VoicePhase.Idle, env.controller.state.phase)
+        }
+    }
+
+    @Test
+    fun permissionAndModelDownloadGatesChainCleanlyWithoutOpeningMic() {
+        val env = TestEnv(
+            permissionStatus = VoicePermissionStatus.NOT_REQUESTED,
+            modelDownloadState = VoiceDownloadState.NotInstalled(),
+            meteredNetwork = true,
+        )
+        env.controller.onEditorChanged(CHAT_SIGNAL, aiConfigured = true, autoPolishEnabled = true)
+
+        // Pressing mic without permission shows inline PermissionRequired without popping dialog mid-hold.
+        assertFalse(env.controller.onMicPressDown())
+        assertEquals(0, env.capture.startCount)
+        assertEquals(0, env.requestPermissionCount)
+        assertEquals(
+            VoicePhase.PermissionRequired(VoicePermissionStatus.NOT_REQUESTED, VoiceTarget.EDITOR),
+            env.controller.state.phase,
+        )
+
+        // Tapping [去授权] invokes transparent VoicePermissionActivity hook.
+        env.controller.onRequestPermissionClicked()
+        assertEquals(1, env.requestPermissionCount)
+
+        // First denial -> DENIED_RETRYABLE.
+        env.controller.onPermissionResult(VoicePermissionStatus.DENIED_RETRYABLE)
+        assertEquals(
+            VoicePhase.PermissionRequired(VoicePermissionStatus.DENIED_RETRYABLE, VoiceTarget.EDITOR),
+            env.controller.state.phase,
+        )
+
+        // Permanent denial -> tapping action opens system app settings.
+        env.controller.onPermissionResult(VoicePermissionStatus.PERMANENTLY_DENIED)
+        assertTrue((env.controller.state.phase as VoicePhase.PermissionRequired).isPermanentlyDenied)
+        env.controller.onRequestPermissionClicked()
+        assertEquals(1, env.openSettingsCount)
+
+        // Once granted while model is still missing -> chains straight into ModelDownloadConfirm.
+        env.permissionStatus = VoicePermissionStatus.GRANTED
+        env.controller.onPermissionResult(VoicePermissionStatus.GRANTED)
+        val confirm = env.controller.state.phase as VoicePhase.ModelDownloadConfirm
+        assertTrue(confirm.isMeteredNetwork)
+
+        // Confirming download starts downloader and reports progress; typing must NOT cancel it.
+        env.controller.onConfirmModelDownload()
+        assertEquals(1, env.startDownloadCount)
+        val dl42 = VoiceDownloadState.Downloading(
+            downloadedBytes = 68L * 1024L * 1024L,
+            totalBytes = 161L * 1024L * 1024L,
+            currentFileName = "encoder.int8.onnx",
+            fileIndex = 0,
+            fileCount = 4,
+            mirrorIndex = 0,
+        )
+        env.modelDownloadState = dl42
+        env.controller.onDownloadStateChanged(dl42)
+        val downloading = env.controller.state.phase as VoicePhase.ModelDownloading
+        assertEquals(42, downloading.progressPercent)
+
+        env.controller.onUserTypingAction()
+        assertTrue(env.controller.state.phase is VoicePhase.ModelDownloading)
+
+        // Completion shows 2s ready notice and auto-returns to Idle.
+        env.modelDownloadState = READY_DOWNLOAD_STATE
+        env.controller.onDownloadStateChanged(READY_DOWNLOAD_STATE)
+        assertEquals(VoicePhase.Notice("语音模型已就绪 · 按住麦克风说话"), env.controller.state.phase)
+        env.clock.advanceBy(VoiceController.NOTICE_TIMEOUT_MS)
+        assertEquals(VoicePhase.Idle, env.controller.state.phase)
+    }
+
+    @Test
+    fun durationWarningMaxCapZeroAudioProbeAndAskPanelBypassPolish() {
+        // 1. 55s warning, zero-audio probe, and 60s hard cap auto-flushing.
+        run {
+            val env = TestEnv()
+            env.controller.onEditorChanged(CHAT_SIGNAL, aiConfigured = true, autoPolishEnabled = true)
+            assertTrue(env.controller.onMicPressDown())
+            env.capture.lastListener!!.onZeroAudioDetected()
+            assertTrue((env.controller.state.phase as VoicePhase.Listening).zeroAudioWarning)
+            env.capture.lastListener!!.onDurationWarning(55_000L, 60_000L)
+            assertTrue((env.controller.state.phase as VoicePhase.Listening).nearingMaxDuration)
+
+            // Empty result with zero-audio probe tripped surfaces actionable mic permission notice.
+            env.asr.nextFinalResult = sampleFinal("", audioMs = 60_000L)
+            env.capture.lastListener!!.onMaxDurationReached(60_000L)
+            assertTrue(env.capture.lastSession!!.stopped)
+            val notice = env.controller.state.phase as VoicePhase.Notice
+            assertTrue(notice.isError)
+            assertTrue(env.voiceLogs.single().contains("zeroAudioFlag=true"))
+            assertTrue(env.voiceLogs.single().contains("outcome=empty"))
+        }
+
+        // 2. Ask Silan panel target streams to state without touching host editor and skips polish.
+        run {
+            val env = TestEnv()
+            env.controller.onEditorChanged(CHAT_SIGNAL, aiConfigured = true, autoPolishEnabled = true)
+            assertTrue(env.controller.onMicPressDown(VoiceTarget.ASK_PANEL))
+            env.asr.lastSession!!.emitPartial("帮我礼貌拒绝")
+            assertEquals("", env.editor.composingText)
+            assertEquals("帮我礼貌拒绝", (env.controller.state.phase as VoicePhase.Listening).partialText)
+
+            env.asr.nextFinalResult = sampleFinal("帮我礼貌拒绝周四的会议")
+            env.controller.onMicRelease()
+            assertEquals(0, env.backend.calls.size)
+            assertEquals("", env.editor.committedText)
+            assertEquals(listOf("帮我礼貌拒绝周四的会议"), env.askPanelTranscripts)
+            assertEquals(VoicePhase.Idle, env.controller.state.phase)
+            assertTrue(env.voiceLogs.single().contains("target=ask_panel"))
+        }
+    }
+
+    // ---- Test Harness ----
+
+    private class TestEnv(
+        var permissionStatus: VoicePermissionStatus = VoicePermissionStatus.GRANTED,
+        var modelDownloadState: VoiceDownloadState = READY_DOWNLOAD_STATE,
+        var meteredNetwork: Boolean = false,
+        var inputViewShown: Boolean = true,
+        var aiConfigured: Boolean = true,
+        var autoPolishEnabled: Boolean = true,
+        flushExecutor: Executor = Executor { it.run() },
+    ) {
+        val clock = FakeVoiceClock()
+        val scheduler = FakeVoiceScheduler(clock)
+        val editor = FakeVoiceEditorBridge()
+        val asr = FakeAsrEngine()
+        val capture = FakeAudioCapture()
+        val backend = FakeAiBackend()
+        val voiceLogs = mutableListOf<String>()
+        val aiLogs = mutableListOf<String>()
+        val askPanelTranscripts = mutableListOf<String>()
+        var requestPermissionCount = 0
+        var openSettingsCount = 0
+        var startDownloadCount = 0
+        var cancelDownloadCount = 0
+        var voiceStartingCount = 0
+
+        val controller = VoiceController(
+            asrEngine = asr,
+            audioCapture = capture,
+            backendProvider = { if (aiConfigured) backend else null },
+            editorBridge = editor,
+            scheduler = scheduler,
+            clock = clock,
+            flushExecutor = flushExecutor,
+            permissionStatusProvider = { permissionStatus },
+            modelDownloadStateProvider = { modelDownloadState },
+            isMeteredNetworkProvider = { meteredNetwork },
+            isInputViewShownProvider = { inputViewShown },
+            aiConfiguredProvider = { aiConfigured },
+            autoPolishEnabledProvider = { autoPolishEnabled },
+            onRequestMicPermission = { requestPermissionCount++ },
+            onOpenAppPermissionSettings = { openSettingsCount++ },
+            onStartModelDownload = { startDownloadCount++ },
+            onCancelModelDownload = { cancelDownloadCount++ },
+            onVoiceStarting = { voiceStartingCount++ },
+            onAskPanelTranscriptReady = { askPanelTranscripts.add(it) },
+            voiceMetricsLogger = VoiceMetricsLogger(enabled = true) { _, msg -> voiceLogs.add(msg) },
+            aiMetricsLogger = AiMetricsLogger(enabled = true) { _, msg -> aiLogs.add(msg) },
+        )
+
+        fun dictateUntilPolishing(raw: String) {
+            assertTrue(controller.onMicPressDown())
+            asr.lastSession!!.emitPartial(raw)
+            asr.nextFinalResult = sampleFinal(raw)
+            controller.onMicRelease()
+            assertTrue(controller.state.phase is VoicePhase.Polishing)
+        }
+
+        fun dictateAndCompletePolish(raw: String, polished: String) {
+            dictateUntilPolishing(raw)
+            backend.calls.last().complete(polished)
+            assertTrue(controller.state.phase is VoicePhase.TidiedToggle)
+        }
+    }
+
+    private class FakeVoiceClock : VoiceClock {
+        private var now: Long = 10_000L
+        var onAdvance: ((Long) -> Unit)? = null
+
+        override fun nowMs(): Long = now
+
+        fun advanceBy(deltaMs: Long) {
+            now += deltaMs
+            onAdvance?.invoke(now)
+        }
+    }
+
+    private class FakeVoiceScheduler(
+        private val clock: FakeVoiceClock,
+    ) : VoiceScheduler {
+        private data class ScheduledTask(
+            val runAtMs: Long,
+            val order: Long,
+            val token: Runnable,
+            var cancelled: Boolean = false,
+        ) : Comparable<ScheduledTask> {
+            override fun compareTo(other: ScheduledTask): Int =
+                compareValuesBy(this, other, { it.runAtMs }, { it.order })
+        }
+
+        private val queue = PriorityQueue<ScheduledTask>()
+        private var nextOrder = 0L
+
+        init {
+            clock.onAdvance = { now -> drainDue(now) }
+        }
+
+        override fun postMain(action: () -> Unit) {
+            action()
+        }
+
+        override fun postDelayed(delayMs: Long, action: () -> Unit): Runnable {
+            val token = Runnable(action)
+            queue.add(ScheduledTask(clock.nowMs() + delayMs, nextOrder++, token))
+            return token
+        }
+
+        override fun cancel(token: Runnable) {
+            for (task in queue) {
+                if (task.token === token) {
+                    task.cancelled = true
+                }
+            }
+        }
+
+        private fun drainDue(nowMs: Long) {
+            while (true) {
+                val head = queue.peek() ?: break
+                if (head.cancelled) {
+                    queue.poll()
+                    continue
+                }
+                if (head.runAtMs > nowMs) break
+                queue.poll()
+                head.token.run()
+            }
+        }
+    }
+
+    private class FakeVoiceEditorBridge : VoiceEditorBridge {
+        var committedText: String = ""
+        var composingText: String = ""
+        var textAfterCursor: String = ""
+        val composingCalls = mutableListOf<String>()
+
+        override fun setComposingText(text: String): Boolean {
+            composingText = text
+            composingCalls.add(text)
+            return true
+        }
+
+        override fun clearComposingText(): Boolean {
+            composingText = ""
+            return true
+        }
+
+        override fun finishComposingText(): Boolean {
+            if (composingText.isNotEmpty()) {
+                committedText += composingText
+                composingText = ""
+            }
+            return true
+        }
+
+        override fun commitText(text: String): Boolean {
+            composingText = ""
+            committedText += text
+            return true
+        }
+
+        override fun getTextBeforeCursor(maxChars: Int): String =
+            (committedText + composingText).takeLast(maxChars)
+
+        override fun getTextAfterCursor(maxChars: Int): String = textAfterCursor.take(maxChars)
+
+        override fun replaceCommittedPrefix(expectedBeforeCursor: String, replacement: String): Boolean {
+            if (!committedText.endsWith(expectedBeforeCursor)) return false
+            committedText = committedText.dropLast(expectedBeforeCursor.length) + replacement
+            return true
+        }
+    }
+
+    private class FakeAsrEngine : AsrEngine {
+        override val state: AsrEngineState = AsrEngineState.READY
+        override val isLoaded: Boolean = true
+        var startCount = 0
+        var lastSession: FakeAsrSession? = null
+        var nextFinalResult: AsrFinalResult = sampleFinal("")
+
+        override fun warmupAsync(onComplete: ((Result<Long>) -> Unit)?) {
+            onComplete?.invoke(Result.success(0L))
+        }
+
+        override fun startSession(
+            onPartial: (AsrPartialResult) -> Unit,
+            onError: (Throwable) -> Unit,
+        ): AsrSession {
+            startCount++
+            return FakeAsrSession(onPartial, onError) { nextFinalResult }.also { lastSession = it }
+        }
+
+        override fun onTrimMemory(level: Int) = Unit
+        override fun release() = Unit
+    }
+
+    private class FakeAsrSession(
+        private val onPartial: (AsrPartialResult) -> Unit,
+        private val onError: (Throwable) -> Unit,
+        private val finalProvider: () -> AsrFinalResult,
+    ) : AsrSession {
+        var cancelled = false
+        var flushed = false
+
+        fun emitPartial(text: String) {
+            onPartial(AsrPartialResult(text = text))
+        }
+
+        fun emitError(t: Throwable) {
+            onError(t)
+        }
+
+        override fun acceptPcm16(samples: ShortArray, length: Int) = Unit
+        override fun acceptFloat(samples: FloatArray, length: Int) = Unit
+
+        override fun finishAndFlush(): AsrFinalResult {
+            flushed = true
+            return finalProvider()
+        }
+
+        override fun cancel() {
+            cancelled = true
+        }
+    }
+
+    private class FakeAudioCapture : AudioCapture {
+        var startCount = 0
+        var lastListener: AudioCaptureListener? = null
+        var lastSession: FakeAudioCaptureSession? = null
+
+        override fun start(listener: AudioCaptureListener): AudioCaptureSession {
+            startCount++
+            lastListener = listener
+            return FakeAudioCaptureSession().also { lastSession = it }
+        }
+    }
+
+    private class FakeAudioCaptureSession : AudioCaptureSession {
+        var stopped = false
+        override var isActive: Boolean = true
+        override var zeroAudioDetected: Boolean = false
+        override var capturedAudioMs: Long = 1_500L
+
+        override fun stopAndRelease() {
+            stopped = true
+            isActive = false
+        }
+    }
+
+    private class FakeAiBackend : AiBackend {
+        data class CallRecord(
+            val request: AiTaskRequest,
+            val listener: AiStreamListener,
+            var cancelled: Boolean = false,
+        ) {
+            fun complete(text: String) {
+                listener.onComplete(
+                    AiCompletedResult(fullText = text, ttftMs = 150L, totalMs = 300L),
+                )
+            }
+
+            fun error(err: AiError) {
+                listener.onError(err)
+            }
+        }
+
+        override val id: String = "fake-ai"
+        override val capabilities: AiCapabilities = AiCapabilities()
+        val calls = mutableListOf<CallRecord>()
+
+        override fun stream(request: AiTaskRequest, listener: AiStreamListener): AiCallHandle {
+            val rec = CallRecord(request, listener)
+            calls.add(rec)
+            return object : AiCallHandle {
+                override fun cancel() {
+                    rec.cancelled = true
+                }
+            }
+        }
+
+        override fun healthCheck(onResult: (Result<AiHealthStatus>) -> Unit): AiCallHandle =
+            object : AiCallHandle {
+                override fun cancel() = Unit
+            }
+    }
+
+    companion object {
+        private val CHAT_SIGNAL = EditorSignal(
+            inputType = InputType.TYPE_CLASS_TEXT,
+            packageName = "com.tencent.mm",
+        )
+
+        private val READY_DOWNLOAD_STATE = VoiceDownloadState.Ready(
+            InstalledModelPaths(
+                modelId = VoiceModelManifest.DEFAULT.id,
+                directory = File("/tmp/fake-model"),
+                encoderPath = "/tmp/fake-model/encoder.int8.onnx",
+                decoderPath = "/tmp/fake-model/decoder.onnx",
+                joinerPath = "/tmp/fake-model/joiner.int8.onnx",
+                tokensPath = "/tmp/fake-model/tokens.txt",
+                totalBytes = VoiceModelManifest.DEFAULT.totalBytes,
+            ),
+        )
+
+        private fun sampleFinal(text: String, audioMs: Long = 2_000L): AsrFinalResult =
+            AsrFinalResult(
+                text = text,
+                audioMs = audioMs,
+                modelLoadMs = 0L,
+                firstCharMs = 450L,
+                flushMs = 90L,
+                asrCpuMs = 260L,
+            )
+    }
+}
