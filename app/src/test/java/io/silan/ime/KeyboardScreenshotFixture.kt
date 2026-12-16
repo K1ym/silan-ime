@@ -66,6 +66,7 @@ internal data class ScreenshotKeyboardRig(
     val bar: CandidateBar,
     val keyboard: KeyboardView,
     val overlay: KeyPopupOverlay,
+    val deletePopupOverlay: CandidateDeletePopupOverlay,
 )
 
 internal fun buildKeyboardRig(
@@ -105,6 +106,7 @@ internal fun buildKeyboardRig(
     }
 
     val overlay = KeyPopupOverlay(context, palette)
+    val deletePopupOverlay = CandidateDeletePopupOverlay(context, palette)
     val keyboard = KeyboardView(
         context = context,
         palette = palette,
@@ -198,9 +200,16 @@ internal fun buildKeyboardRig(
                 totalHeightPx,
             ),
         )
+        addView(
+            deletePopupOverlay,
+            FrameLayout.LayoutParams(
+                screenWidthPx,
+                totalHeightPx,
+            ),
+        )
     }
 
-    return ScreenshotKeyboardRig(root, column, bar, keyboard, overlay)
+    return ScreenshotKeyboardRig(root, column, bar, keyboard, overlay, deletePopupOverlay)
 }
 
 internal fun ScreenshotKeyboardRig.afterLayout(block: (ScreenshotKeyboardRig) -> Unit) {
