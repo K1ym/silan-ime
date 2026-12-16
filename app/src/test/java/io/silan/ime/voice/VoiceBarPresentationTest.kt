@@ -69,6 +69,90 @@ class VoiceBarPresentationTest {
     }
 
     @Test
+    fun pressingModeOmitsHoldOnlyHintsAndLatchedShowsTapToFinishAndDismiss() {
+        val pressingEmpty = VoiceBarPresentation.resolveStrip(
+            VoicePhase.Listening(
+                target = VoiceTarget.EDITOR,
+                partialText = "",
+                rmsLevel = 0.2f,
+                willPolish = true,
+                mode = VoiceListeningMode.PRESSING,
+            ),
+        )!!
+        assertEquals("正在听…", pressingEmpty.primaryText)
+        assertNull(pressingEmpty.secondaryHint)
+        assertFalse(pressingEmpty.showDismiss)
+        assertFalse(pressingEmpty.primaryText.contains("松手"))
+        assertFalse(pressingEmpty.primaryText.contains("上滑"))
+
+        val pressingPartial = VoiceBarPresentation.resolveStrip(
+            VoicePhase.Listening(
+                target = VoiceTarget.EDITOR,
+                partialText = "测试",
+                rmsLevel = 0.4f,
+                mode = VoiceListeningMode.PRESSING,
+            ),
+        )!!
+        assertEquals("测试", pressingPartial.primaryText)
+        assertNull(pressingPartial.secondaryHint)
+        assertEquals(
+            VoiceMicVisualState.LISTENING,
+            VoiceBarPresentation.resolveMicVisualState(
+                VoicePhase.Listening(VoiceTarget.EDITOR, mode = VoiceListeningMode.PRESSING),
+            ),
+        )
+
+        val latchedEmptyZh = VoiceBarPresentation.resolveStrip(
+            VoicePhase.Listening(
+                target = VoiceTarget.EDITOR,
+                partialText = "",
+                rmsLevel = 0.3f,
+                willPolish = true,
+                mode = VoiceListeningMode.LATCHED,
+            ),
+            isZh = true,
+        )!!
+        assertEquals("正在听…", latchedEmptyZh.primaryText)
+        assertEquals("点一下结束", latchedEmptyZh.secondaryHint)
+        assertTrue(latchedEmptyZh.showDismiss)
+        assertTrue(latchedEmptyZh.showLevelMeter)
+
+        val latchedPartialEn = VoiceBarPresentation.resolveStrip(
+            VoicePhase.Listening(
+                target = VoiceTarget.EDITOR,
+                partialText = "hello world",
+                rmsLevel = 0.6f,
+                mode = VoiceListeningMode.LATCHED,
+            ),
+            isZh = false,
+        )!!
+        assertEquals("hello world", latchedPartialEn.primaryText)
+        assertEquals("Tap to finish", latchedPartialEn.secondaryHint)
+        assertTrue(latchedPartialEn.showDismiss)
+        assertTrue(latchedPartialEn.ellipsizeStart)
+
+        val latchedNearingMax = VoiceBarPresentation.resolveStrip(
+            VoicePhase.Listening(
+                target = VoiceTarget.EDITOR,
+                nearingMaxDuration = true,
+                mode = VoiceListeningMode.LATCHED,
+            ),
+            isZh = true,
+        )!!
+        assertEquals("即将到达单次上限", latchedNearingMax.primaryText)
+        assertEquals("点一下结束", latchedNearingMax.secondaryHint)
+        assertEquals(VoiceTextTone.WARNING, latchedNearingMax.textTone)
+        assertTrue(latchedNearingMax.showDismiss)
+
+        assertEquals(
+            VoiceMicVisualState.LATCHED,
+            VoiceBarPresentation.resolveMicVisualState(
+                VoicePhase.Listening(VoiceTarget.EDITOR, mode = VoiceListeningMode.LATCHED),
+            ),
+        )
+    }
+
+    @Test
     fun cancelPendingAndFlushingRenderExpectedStates() {
         val cancelPhase = VoicePhase.CancelPending(VoiceTarget.EDITOR, "abc")
         val cancel = VoiceBarPresentation.resolveStrip(cancelPhase)!!

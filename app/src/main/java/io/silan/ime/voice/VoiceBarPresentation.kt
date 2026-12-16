@@ -5,6 +5,7 @@ import kotlin.math.sqrt
 enum class VoiceMicVisualState {
     IDLE,
     LISTENING,
+    LATCHED,
     CANCEL_PENDING,
     DISABLED,
 }
@@ -63,55 +64,128 @@ data class VoiceBarStripModel(
 }
 
 object VoiceBarPresentation {
+    const val LATCHED_FINISH_HINT_ZH = "点一下结束"
+    const val LATCHED_FINISH_HINT_EN = "Tap to finish"
+
     private const val BYTES_PER_MIB = 1024L * 1024L
     private const val HALF_MIB = BYTES_PER_MIB / 2L
 
     // Asymmetric multipliers keep the 3-bar level meter balanced without synthetic looping animation.
     private val LEVEL_BAR_WEIGHTS = floatArrayOf(0.62f, 1.0f, 0.74f)
 
+    fun latchedFinishHint(isZh: Boolean = true): String =
+        if (isZh) LATCHED_FINISH_HINT_ZH else LATCHED_FINISH_HINT_EN
+
     fun resolveMicVisualState(phase: VoicePhase): VoiceMicVisualState = when (phase) {
-        is VoicePhase.Listening -> VoiceMicVisualState.LISTENING
+        is VoicePhase.Listening -> if (phase.isLatched) VoiceMicVisualState.LATCHED else VoiceMicVisualState.LISTENING
         is VoicePhase.CancelPending -> VoiceMicVisualState.CANCEL_PENDING
         is VoicePhase.Flushing -> VoiceMicVisualState.DISABLED
         else -> VoiceMicVisualState.IDLE
     }
 
-    fun resolveStrip(phase: VoicePhase): VoiceBarStripModel? = when (phase) {
+    fun resolveStrip(phase: VoicePhase, isZh: Boolean = true): VoiceBarStripModel? = when (phase) {
         VoicePhase.Idle -> null
 
         is VoicePhase.Listening -> {
             val clampedRms = phase.rmsLevel.coerceIn(0f, 1f)
-            when {
-                phase.zeroAudioWarning -> VoiceBarStripModel(
-                    primaryText = "未检测到声音，请检查麦克风",
-                    textTone = VoiceTextTone.WARNING,
-                    showLevelMeter = true,
-                    rmsLevel = clampedRms,
-                )
-                phase.nearingMaxDuration -> VoiceBarStripModel(
-                    primaryText = "即将到达单次上限 · 松手结束",
-                    textTone = VoiceTextTone.WARNING,
-                    showLevelMeter = true,
-                    rmsLevel = clampedRms,
-                )
-                phase.partialText.isNotBlank() -> VoiceBarStripModel(
-                    primaryText = phase.partialText,
-                    secondaryHint = "上滑取消",
-                    textTone = VoiceTextTone.LIVE_PARTIAL,
-                    ellipsizeStart = true,
-                    showLevelMeter = true,
-                    rmsLevel = clampedRms,
-                )
-                else -> VoiceBarStripModel(
-                    primaryText = if (phase.willPolish) {
-                        "正在听…松手整理 · 上滑取消"
-                    } else {
-                        "正在听…松手上屏 · 上滑取消"
-                    },
-                    textTone = VoiceTextTone.MUTED,
-                    showLevelMeter = true,
-                    rmsLevel = clampedRms,
-                )
+            when (phase.mode) {
+                VoiceListeningMode.LATCHED -> {
+                    val finishHint = latchedFinishHint(isZh)
+                    when {
+                        phase.zeroAudioWarning -> VoiceBarStripModel(
+                            primaryText = "未检测到声音，请检查麦克风",
+                            secondaryHint = finishHint,
+                            textTone = VoiceTextTone.WARNING,
+                            showLevelMeter = true,
+                            rmsLevel = clampedRms,
+                            showDismiss = true,
+                        )
+                        phase.nearingMaxDuration -> VoiceBarStripModel(
+                            primaryText = "即将到达单次上限",
+                            secondaryHint = finishHint,
+                            textTone = VoiceTextTone.WARNING,
+                            showLevelMeter = true,
+                            rmsLevel = clampedRms,
+                            showDismiss = true,
+                        )
+                        phase.partialText.isNotBlank() -> VoiceBarStripModel(
+                            primaryText = phase.partialText,
+                            secondaryHint = finishHint,
+                            textTone = VoiceTextTone.LIVE_PARTIAL,
+                            ellipsizeStart = true,
+                            showLevelMeter = true,
+                            rmsLevel = clampedRms,
+                            showDismiss = true,
+                        )
+                        else -> VoiceBarStripModel(
+                            primaryText = if (isZh) "正在听…" else "Listening…",
+                            secondaryHint = finishHint,
+                            textTone = VoiceTextTone.MUTED,
+                            showLevelMeter = true,
+                            rmsLevel = clampedRms,
+                            showDismiss = true,
+                        )
+                    }
+                }
+                VoiceListeningMode.PRESSING -> when {
+                    phase.zeroAudioWarning -> VoiceBarStripModel(
+                        primaryText = "未检测到声音，请检查麦克风",
+                        textTone = VoiceTextTone.WARNING,
+                        showLevelMeter = true,
+                        rmsLevel = clampedRms,
+                    )
+                    phase.nearingMaxDuration -> VoiceBarStripModel(
+                        primaryText = "即将到达单次上限",
+                        textTone = VoiceTextTone.WARNING,
+                        showLevelMeter = true,
+                        rmsLevel = clampedRms,
+                    )
+                    phase.partialText.isNotBlank() -> VoiceBarStripModel(
+                        primaryText = phase.partialText,
+                        textTone = VoiceTextTone.LIVE_PARTIAL,
+                        ellipsizeStart = true,
+                        showLevelMeter = true,
+                        rmsLevel = clampedRms,
+                    )
+                    else -> VoiceBarStripModel(
+                        primaryText = if (isZh) "正在听…" else "Listening…",
+                        textTone = VoiceTextTone.MUTED,
+                        showLevelMeter = true,
+                        rmsLevel = clampedRms,
+                    )
+                }
+                VoiceListeningMode.HOLDING -> when {
+                    phase.zeroAudioWarning -> VoiceBarStripModel(
+                        primaryText = "未检测到声音，请检查麦克风",
+                        textTone = VoiceTextTone.WARNING,
+                        showLevelMeter = true,
+                        rmsLevel = clampedRms,
+                    )
+                    phase.nearingMaxDuration -> VoiceBarStripModel(
+                        primaryText = "即将到达单次上限 · 松手结束",
+                        textTone = VoiceTextTone.WARNING,
+                        showLevelMeter = true,
+                        rmsLevel = clampedRms,
+                    )
+                    phase.partialText.isNotBlank() -> VoiceBarStripModel(
+                        primaryText = phase.partialText,
+                        secondaryHint = "上滑取消",
+                        textTone = VoiceTextTone.LIVE_PARTIAL,
+                        ellipsizeStart = true,
+                        showLevelMeter = true,
+                        rmsLevel = clampedRms,
+                    )
+                    else -> VoiceBarStripModel(
+                        primaryText = if (phase.willPolish) {
+                            "正在听…松手整理 · 上滑取消"
+                        } else {
+                            "正在听…松手上屏 · 上滑取消"
+                        },
+                        textTone = VoiceTextTone.MUTED,
+                        showLevelMeter = true,
+                        rmsLevel = clampedRms,
+                    )
+                }
             }
         }
 

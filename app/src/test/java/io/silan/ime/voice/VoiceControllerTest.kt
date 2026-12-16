@@ -60,6 +60,10 @@ class VoiceControllerTest {
         env.asr.lastSession!!.emitPartial("嗯那个周四")
         assertEquals(2, env.editor.composingCalls.size)
 
+        // Hold past tap threshold (total 380ms) before releasing -> hold-to-talk finishes.
+        env.clock.advanceBy(200L)
+        assertEquals(VoiceListeningMode.HOLDING, (env.controller.state.phase as VoicePhase.Listening).mode)
+
         // Release finger -> AudioRecord stops immediately, enters Flushing -> Polishing.
         env.asr.nextFinalResult = AsrFinalResult(
             text = "嗯那个周四下午四点吧不对四点半以后都行",
@@ -148,6 +152,7 @@ class VoiceControllerTest {
             env.controller.onEditorChanged(CHAT_SIGNAL, aiConfigured = false, autoPolishEnabled = true)
             assertFalse(env.controller.state.willPolish)
             assertTrue(env.controller.onMicPressDown())
+            env.clock.advanceBy(VoiceMicGesture.TAP_MAX_DURATION_MS)
             env.asr.nextFinalResult = sampleFinal("没有配置 AI 也能直接上屏")
             env.controller.onMicRelease()
 
@@ -167,6 +172,7 @@ class VoiceControllerTest {
             val env = TestEnv(aiConfigured = true, autoPolishEnabled = false)
             env.controller.onEditorChanged(CHAT_SIGNAL, aiConfigured = true, autoPolishEnabled = false)
             assertTrue(env.controller.onMicPressDown())
+            env.clock.advanceBy(VoiceMicGesture.TAP_MAX_DURATION_MS)
             env.asr.nextFinalResult = sampleFinal("关闭润色直出原话")
             env.controller.onMicRelease()
 
@@ -190,6 +196,7 @@ class VoiceControllerTest {
             assertTrue(env.controller.state.micVisible)
             assertFalse(env.controller.state.willPolish)
             assertTrue(env.controller.onMicPressDown())
+            env.clock.advanceBy(VoiceMicGesture.TAP_MAX_DURATION_MS)
             env.asr.nextFinalResult = sampleFinal("无痕模式本地识别")
             env.controller.onMicRelease()
 
@@ -370,6 +377,7 @@ class VoiceControllerTest {
             env.controller.onEditorChanged(CHAT_SIGNAL, aiConfigured = true, autoPolishEnabled = true)
             assertTrue(env.controller.onMicPressDown())
             env.asr.lastSession!!.emitPartial("正在说")
+            env.clock.advanceBy(VoiceMicGesture.TAP_MAX_DURATION_MS)
             env.asr.nextFinalResult = sampleFinal("正在说的最终版")
             env.controller.onMicRelease()
 
@@ -488,6 +496,7 @@ class VoiceControllerTest {
             assertEquals("", env.editor.composingText)
             assertEquals("帮我礼貌拒绝", (env.controller.state.phase as VoicePhase.Listening).partialText)
 
+            env.clock.advanceBy(VoiceMicGesture.TAP_MAX_DURATION_MS)
             env.asr.nextFinalResult = sampleFinal("帮我礼貌拒绝周四的会议")
             env.controller.onMicRelease()
             assertEquals(0, env.backend.calls.size)
@@ -505,6 +514,7 @@ class VoiceControllerTest {
             env.controller.onEditorChanged(CHAT_SIGNAL, aiConfigured = true, autoPolishEnabled = true)
             assertTrue(env.controller.onMicPressDown(VoiceTarget.ASK_PANEL))
             env.asr.lastSession!!.emitPartial("帮我写回复")
+            env.clock.advanceBy(VoiceMicGesture.TAP_MAX_DURATION_MS)
             env.controller.onMicRelease()
             assertTrue(env.controller.state.phase is VoicePhase.Flushing)
             env.controller.cancelActiveVoice()
@@ -513,6 +523,242 @@ class VoiceControllerTest {
             assertTrue(env.editor.composingCalls.isEmpty())
             assertTrue(env.askPanelTranscripts.isEmpty())
         }
+    }
+
+    @Test
+    fun quickTapLatchesAndSecondTapFinishesThroughPolishAndAskPanelFlows() {
+        // 1. Editor target: quick tap latches, streams partials, second tap finishes -> polish flow.
+        run {
+            val env = TestEnv()
+            env.controller.onEditorChanged(CHAT_SIGNAL, aiConfigured = true, autoPolishEnabled = true)
+            assertTrue(env.controller.onMicPressDown(VoiceTarget.EDITOR))
+            assertEquals(VoiceListeningMode.PRESSING, (env.controller.state.phase as VoicePhase.Listening).mode)
+            assertTrue(env.controller.state.blocksKeyboardTouch)
+
+            // Lift finger after 120ms without upward drag beyond slop -> latches hands-free.
+            env.controller.onMicDrag(4f)
+            env.clock.advanceBy(120L)
+            env.controller.onMicRelease()
+
+            val latched = env.controller.state.phase as VoicePhase.Listening
+            assertEquals(VoiceListeningMode.LATCHED, latched.mode)
+            assertTrue(latched.isLatched)
+            assertTrue(env.controller.state.isCapturing)
+            assertTrue(env.controller.state.isLatchedListening)
+            assertFalse(env.controller.state.blocksKeyboardTouch)
+            assertTrue(env.capture.lastSession!!.isActive)
+
+            // Hold-confirmation timer was cancelled and must not flip latched back to HOLDING.
+            env.clock.advanceBy(500L)
+            assertEquals(VoiceListeningMode.LATCHED, (env.controller.state.phase as VoicePhase.Listening).mode)
+
+            // Speech continues streaming into composing span while latched.
+            env.asr.lastSession!!.emitPartial("帮我记一下明天的会议")
+            assertEquals("帮我记一下明天的会议", env.editor.composingText)
+
+            // Second tap finishes immediately via normal flush -> polish flow.
+            env.asr.nextFinalResult = sampleFinal("帮我记一下明天的会议")
+            assertFalse(env.controller.onMicPressDown(VoiceTarget.EDITOR))
+            env.controller.onMicRelease() // trailing release is a no-op
+            assertTrue(env.capture.lastSession!!.stopped)
+            assertTrue(env.asr.lastSession!!.flushed)
+            assertEquals(VoicePhase.Polishing("帮我记一下明天的会议"), env.controller.state.phase)
+
+            env.backend.calls.single().complete("帮我记一下明天的会议。")
+            assertEquals("帮我记一下明天的会议。", env.editor.committedText)
+            assertTrue(env.controller.state.phase is VoicePhase.TidiedToggle)
+        }
+
+        // 2. Ask Silan panel target: quick tap latches, second tap finishes -> submits voice instruction.
+        run {
+            val env = TestEnv()
+            env.controller.onEditorChanged(CHAT_SIGNAL, aiConfigured = true, autoPolishEnabled = true)
+            assertTrue(env.controller.onMicPressDown(VoiceTarget.ASK_PANEL))
+            env.clock.advanceBy(100L)
+            env.controller.onMicRelease()
+
+            val latched = env.controller.state.phase as VoicePhase.Listening
+            assertEquals(VoiceTarget.ASK_PANEL, latched.target)
+            assertEquals(VoiceListeningMode.LATCHED, latched.mode)
+
+            env.asr.lastSession!!.emitPartial("把这段改得更委婉")
+            env.asr.nextFinalResult = sampleFinal("把这段改得更委婉")
+            assertFalse(env.controller.onMicPressDown(VoiceTarget.ASK_PANEL))
+            assertEquals(listOf("把这段改得更委婉"), env.askPanelTranscripts)
+            assertEquals(VoicePhase.Idle, env.controller.state.phase)
+        }
+    }
+
+    @Test
+    fun upwardDragBeyondSlopConfirmsHoldAndDoesNotLatch() {
+        val env = TestEnv(autoPolishEnabled = false)
+        env.controller.onEditorChanged(CHAT_SIGNAL, aiConfigured = true, autoPolishEnabled = false)
+        assertTrue(env.controller.onMicPressDown())
+        assertEquals(VoiceListeningMode.PRESSING, (env.controller.state.phase as VoicePhase.Listening).mode)
+
+        // Dragging up beyond 12dp touch slop confirms HOLDING immediately even before 300ms.
+        env.clock.advanceBy(80L)
+        env.controller.onMicDrag(VoiceMicGesture.TAP_MAX_UPWARD_DRAG_DP + 5f)
+        assertEquals(VoiceListeningMode.HOLDING, (env.controller.state.phase as VoicePhase.Listening).mode)
+
+        // Even if dragged back to 0dp and released before 300ms, peak drag prevents latching.
+        env.controller.onMicDrag(0f)
+        env.clock.advanceBy(60L)
+        env.asr.nextFinalResult = sampleFinal("拖动过就不锁定")
+        env.controller.onMicRelease()
+
+        assertTrue(env.capture.lastSession!!.stopped)
+        assertEquals("拖动过就不锁定", env.editor.committedText)
+        assertTrue(env.controller.state.phase is VoicePhase.RawCommittedUndo)
+    }
+
+    @Test
+    fun latchedCancelViaButtonAndAutoCancelPathsDiscardCaptureCleanly() {
+        // 1. Tapping × / cancelActiveVoice() cancels without inserting text and shows notice.
+        run {
+            val env = TestEnv()
+            env.controller.onEditorChanged(CHAT_SIGNAL, aiConfigured = true, autoPolishEnabled = true)
+            assertTrue(env.controller.onMicPressDown())
+            env.clock.advanceBy(100L)
+            env.controller.onMicRelease()
+            assertTrue(env.controller.state.isLatchedListening)
+
+            env.asr.lastSession!!.emitPartial("这段取消掉")
+            assertEquals("这段取消掉", env.editor.composingText)
+
+            env.controller.cancelActiveVoice()
+            assertTrue(env.capture.lastSession!!.stopped)
+            assertTrue(env.asr.lastSession!!.cancelled)
+            assertFalse(env.asr.lastSession!!.flushed)
+            assertEquals("", env.editor.composingText)
+            assertEquals("", env.editor.committedText)
+            assertEquals(0, env.backend.calls.size)
+            assertEquals(VoicePhase.Notice("已取消"), env.controller.state.phase)
+        }
+
+        // 2. Input view hidden while latched stops capture and clears composing.
+        run {
+            val env = TestEnv()
+            env.controller.onEditorChanged(CHAT_SIGNAL, aiConfigured = true, autoPolishEnabled = true)
+            assertTrue(env.controller.onMicPressDown())
+            env.clock.advanceBy(100L)
+            env.controller.onMicRelease()
+            env.asr.lastSession!!.emitPartial("隐藏时取消")
+
+            env.controller.onInputViewFinished()
+            assertTrue(env.capture.lastSession!!.stopped)
+            assertTrue(env.asr.lastSession!!.cancelled)
+            assertEquals("", env.editor.composingText)
+            assertEquals(VoicePhase.Idle, env.controller.state.phase)
+        }
+
+        // 3. Editor switch to a password field while latched stops capture and hides mic.
+        run {
+            val env = TestEnv()
+            env.controller.onEditorChanged(CHAT_SIGNAL, aiConfigured = true, autoPolishEnabled = true)
+            assertTrue(env.controller.onMicPressDown())
+            env.clock.advanceBy(100L)
+            env.controller.onMicRelease()
+
+            val passwordSignal = EditorSignal(
+                inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD,
+            )
+            env.controller.onEditorChanged(passwordSignal, aiConfigured = true, autoPolishEnabled = true)
+            assertTrue(env.capture.lastSession!!.stopped)
+            assertTrue(env.asr.lastSession!!.cancelled)
+            assertFalse(env.controller.state.micVisible)
+            assertEquals(VoicePhase.Idle, env.controller.state.phase)
+        }
+    }
+
+    @Test
+    fun keyPressWhileLatchedFlushesAndCommitsBeforeHandlingQueuedKeys() {
+        // 1. Async flush commits full recognized text BEFORE queued keys execute in FIFO order.
+        run {
+            val pendingFlushTasks = ArrayDeque<Runnable>()
+            val env = TestEnv(flushExecutor = Executor { pendingFlushTasks.addLast(it) })
+            env.controller.onEditorChanged(CHAT_SIGNAL, aiConfigured = true, autoPolishEnabled = true)
+            assertTrue(env.controller.onMicPressDown())
+            env.clock.advanceBy(100L)
+            env.controller.onMicRelease()
+            assertTrue(env.controller.state.isLatchedListening)
+
+            env.asr.lastSession!!.emitPartial("今天天气不错")
+            env.asr.nextFinalResult = sampleFinal("今天天气不错啊")
+
+            val events = mutableListOf<String>()
+            assertTrue(
+                env.controller.finishLatchedForTyping {
+                    events.add("key1:${env.editor.committedText}")
+                    env.editor.commitText("，")
+                },
+            )
+            // AudioRecord stops immediately and state enters Flushing (blocking further raw touch).
+            assertTrue(env.capture.lastSession!!.stopped)
+            assertTrue(env.controller.state.phase is VoicePhase.Flushing)
+            assertTrue(env.controller.state.blocksKeyboardTouch)
+            assertTrue(events.isEmpty())
+
+            // A rapid second key during the typing-triggered flush queues behind the first.
+            assertTrue(
+                env.controller.finishLatchedForTyping {
+                    events.add("key2:${env.editor.committedText}")
+                    env.editor.commitText("走")
+                },
+            )
+
+            // Flush completes -> full ASR text commits first, skips cloud polish, then keys run in order.
+            assertEquals(1, pendingFlushTasks.size)
+            pendingFlushTasks.removeFirst().run()
+
+            assertEquals(0, env.backend.calls.size)
+            assertEquals(VoicePhase.Idle, env.controller.state.phase)
+            assertEquals(listOf("key1:今天天气不错啊", "key2:今天天气不错啊，"), events)
+            assertEquals("今天天气不错啊，走", env.editor.committedText)
+            assertEquals("", env.editor.composingText)
+        }
+
+        // 2. Cancelling or hiding input view during key-triggered flush drops queued keys safely.
+        run {
+            val pendingFlushTasks = ArrayDeque<Runnable>()
+            val env = TestEnv(flushExecutor = Executor { pendingFlushTasks.addLast(it) })
+            env.controller.onEditorChanged(CHAT_SIGNAL, aiConfigured = true, autoPolishEnabled = true)
+            assertTrue(env.controller.onMicPressDown())
+            env.clock.advanceBy(100L)
+            env.controller.onMicRelease()
+            env.asr.nextFinalResult = sampleFinal("测试")
+
+            var keyRan = false
+            assertTrue(env.controller.finishLatchedForTyping { keyRan = true })
+            env.controller.onInputViewFinished()
+            pendingFlushTasks.removeFirst().run()
+
+            assertFalse(keyRan)
+            assertEquals("", env.editor.committedText)
+            assertEquals(VoicePhase.Idle, env.controller.state.phase)
+        }
+    }
+
+    @Test
+    fun latchedSixtySecondCapFinishesNormally() {
+        val env = TestEnv()
+        env.controller.onEditorChanged(CHAT_SIGNAL, aiConfigured = true, autoPolishEnabled = true)
+        assertTrue(env.controller.onMicPressDown())
+        env.clock.advanceBy(100L)
+        env.controller.onMicRelease()
+        assertTrue(env.controller.state.isLatchedListening)
+
+        env.capture.lastListener!!.onDurationWarning(55_000L, AudioCaptureConstants.MAX_DURATION_MS)
+        val warned = env.controller.state.phase as VoicePhase.Listening
+        assertTrue(warned.nearingMaxDuration)
+        assertEquals(VoiceListeningMode.LATCHED, warned.mode)
+
+        env.asr.nextFinalResult = sampleFinal("六十秒上限自动结束", audioMs = AudioCaptureConstants.MAX_DURATION_MS)
+        env.capture.lastListener!!.onMaxDurationReached(AudioCaptureConstants.MAX_DURATION_MS)
+
+        assertTrue(env.capture.lastSession!!.stopped)
+        assertTrue(env.asr.lastSession!!.flushed)
+        assertEquals(VoicePhase.Polishing("六十秒上限自动结束"), env.controller.state.phase)
     }
 
     // ---- Test Harness ----
@@ -568,6 +814,7 @@ class VoiceControllerTest {
         fun dictateUntilPolishing(raw: String) {
             assertTrue(controller.onMicPressDown())
             asr.lastSession!!.emitPartial(raw)
+            clock.advanceBy(VoiceMicGesture.TAP_MAX_DURATION_MS)
             asr.nextFinalResult = sampleFinal(raw)
             controller.onMicRelease()
             assertTrue(controller.state.phase is VoicePhase.Polishing)

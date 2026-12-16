@@ -1,6 +1,7 @@
 package io.silan.ime.ai
 
 import android.text.InputType
+import io.silan.ime.voice.VoiceListeningMode
 import io.silan.ime.voice.VoiceModelManifest
 import io.silan.ime.voice.VoicePermissionStatus
 import io.silan.ime.voice.VoicePhase
@@ -878,11 +879,22 @@ class AskSilanControllerTest {
         assertEquals(2, cancelVoiceCount)
         assertEquals(AskSilanPanelState.Hidden, controller.state.panel)
 
-        // 4. onInputViewFinished while HEARING cancels voice too.
+        // 4. onInputViewFinished while HEARING (including latched) cancels voice too.
         controller.onVoiceUiStateChanged(VoiceUiState(micVisible = true, phase = VoicePhase.Idle))
         controller.onMarkTapped()
         controller.onVoiceUiStateChanged(
-            VoiceUiState(micVisible = true, phase = VoicePhase.Listening(target = VoiceTarget.ASK_PANEL, partialText = "半句")),
+            VoiceUiState(
+                micVisible = true,
+                phase = VoicePhase.Listening(
+                    target = VoiceTarget.ASK_PANEL,
+                    partialText = "半句",
+                    mode = VoiceListeningMode.LATCHED,
+                ),
+            ),
+        )
+        assertEquals(
+            VoiceListeningMode.LATCHED,
+            (controller.state.panel as AskSilanPanelState.Visible).hearingMode,
         )
         controller.onInputViewFinished()
         assertEquals(3, cancelVoiceCount)

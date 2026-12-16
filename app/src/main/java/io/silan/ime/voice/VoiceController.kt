@@ -100,7 +100,7 @@ sealed interface VoicePhase {
         val verifying: Boolean = false,
     ) : VoicePhase
 
-    /** Hold-to-talk audio capture and streaming ASR active. */
+    /** Audio capture and streaming ASR active (pressing, hold-to-talk, or tap-latched). */
     data class Listening(
         val target: VoiceTarget,
         val partialText: String = "",
@@ -108,10 +108,14 @@ sealed interface VoicePhase {
         val willPolish: Boolean = false,
         val nearingMaxDuration: Boolean = false,
         val zeroAudioWarning: Boolean = false,
+        val mode: VoiceListeningMode = VoiceListeningMode.HOLDING,
     ) : VoicePhase {
+        val isLatched: Boolean
+            get() = mode == VoiceListeningMode.LATCHED
+
         override fun toString(): String =
             "Listening(target=$target, chars=${partialText.length}, rms=$rmsLevel, " +
-                "willPolish=$willPolish, nearingMax=$nearingMaxDuration, zeroAudio=$zeroAudioWarning)"
+                "willPolish=$willPolish, nearingMax=$nearingMaxDuration, zeroAudio=$zeroAudioWarning, mode=$mode)"
     }
 
     /** Finger slid up >= 48dp; releasing here cancels and clears composing text. */
@@ -182,8 +186,14 @@ data class VoiceUiState(
     val isCapturing: Boolean
         get() = phase is VoicePhase.Listening || phase is VoicePhase.CancelPending
 
-    val blocksKeyboardTouch: Boolean
+    val isLatchedListening: Boolean
+        get() = (phase as? VoicePhase.Listening)?.isLatched == true
+
+    val isCapturingOrFlushing: Boolean
         get() = isCapturing || phase is VoicePhase.Flushing
+
+    val blocksKeyboardTouch: Boolean
+        get() = (isCapturing && !isLatchedListening) || phase is VoicePhase.Flushing
 
     val isActive: Boolean
         get() = phase !is VoicePhase.Idle
@@ -236,6 +246,9 @@ class VoiceController(
         val willPolish: Boolean,
         val asrSession: AsrSession,
         val captureSession: AudioCaptureSession,
+        val pressDownAtMs: Long,
+        var maxUpwardDragDp: Float = 0f,
+        var mode: VoiceListeningMode = VoiceListeningMode.PRESSING,
         var latestPartialText: String = "",
         var lastRmsLevel: Float = 0f,
         var nearingMaxDuration: Boolean = false,
@@ -276,10 +289,15 @@ class VoiceController(
     private var pendingComposingText: String? = null
     private var composingThrottleToken: Runnable? = null
 
-    // Expiry timers
+    // Gesture & expiry timers
+    private var holdConfirmTimerToken: Runnable? = null
     private var toggleTimerToken: Runnable? = null
     private var undoTimerToken: Runnable? = null
     private var noticeTimerToken: Runnable? = null
+
+    // Key-press-while-latched flush coordination
+    private var pendingFlushSkipPolish: Boolean = false
+    private val pendingPostFlushActions = mutableListOf<() -> Unit>()
 
     /** Updates editor sensitivity & AI settings on `onStartInputView`. */
     fun onEditorChanged(
@@ -311,9 +329,17 @@ class VoiceController(
 
     /**
      * Called on finger press-down on the mic button (`CandidateBar` or `AskSilanPanel`).
-     * Returns `true` if microphone capture actually started, `false` if gated/blocked.
+     * - If currently latched, immediately finishes capture (flush -> polish/raw) and returns `false`
+     *   so the button does not track a new hold gesture on the finishing tap.
+     * - Otherwise starts capture immediately and returns `true`, or `false` if gated/blocked.
      */
     fun onMicPressDown(target: VoiceTarget = VoiceTarget.EDITOR): Boolean {
+        val existing = activeCapture
+        if (existing != null && state.isLatchedListening) {
+            beginFlush(existing, skipPolish = false)
+            return false
+        }
+
         refreshConfigFlags()
         if (voiceBlocked) return false
         if (!isInputViewShownProvider()) return false
@@ -451,12 +477,15 @@ class VoiceController(
             return false
         }
 
+        val pressDownAtMs = clock.nowMs()
         activeCapture = ActiveCaptureContext(
             seq = seq,
             target = target,
             willPolish = shouldPolish,
             asrSession = asrSession,
             captureSession = captureSession,
+            pressDownAtMs = pressDownAtMs,
+            mode = VoiceListeningMode.PRESSING,
         )
         emitPhase(
             VoicePhase.Listening(
@@ -464,8 +493,10 @@ class VoiceController(
                 partialText = "",
                 rmsLevel = 0f,
                 willPolish = shouldPolish,
+                mode = VoiceListeningMode.PRESSING,
             ),
         )
+        scheduleHoldConfirmation(seq)
         return true
     }
 
@@ -475,9 +506,28 @@ class VoiceController(
      */
     fun onMicDrag(dyDp: Float) {
         val ctx = activeCapture ?: return
+        if (ctx.mode == VoiceListeningMode.LATCHED) return
+        if (dyDp > ctx.maxUpwardDragDp) {
+            ctx.maxUpwardDragDp = dyDp
+        }
+        if (ctx.mode == VoiceListeningMode.PRESSING &&
+            VoiceMicGesture.isHoldConfirmed(
+                pressDurationMs = clock.nowMs() - ctx.pressDownAtMs,
+                maxUpwardDragDp = ctx.maxUpwardDragDp,
+            )
+        ) {
+            cancelHoldConfirmTimer()
+            ctx.mode = VoiceListeningMode.HOLDING
+            val current = state.phase as? VoicePhase.Listening
+            if (current != null && current.mode != VoiceListeningMode.HOLDING) {
+                emitPhase(current.copy(mode = VoiceListeningMode.HOLDING))
+            }
+        }
         when (state.phase) {
             is VoicePhase.Listening -> {
                 if (dyDp >= CANCEL_SLIDE_UP_THRESHOLD_DP) {
+                    cancelHoldConfirmTimer()
+                    ctx.mode = VoiceListeningMode.HOLDING
                     emitPhase(
                         VoicePhase.CancelPending(
                             target = ctx.target,
@@ -496,6 +546,7 @@ class VoiceController(
                             willPolish = ctx.willPolish,
                             nearingMaxDuration = ctx.nearingMaxDuration,
                             zeroAudioWarning = ctx.zeroAudioDetected,
+                            mode = ctx.mode,
                         ),
                     )
                     if (ctx.target == VoiceTarget.EDITOR && ctx.latestPartialText != lastComposingSentText) {
@@ -507,18 +558,69 @@ class VoiceController(
         }
     }
 
-    /** Handles normal finger release on the mic button. */
+    /**
+     * Handles finger release on the mic button.
+     * Quick taps without upward drag beyond touch slop latch capture; holds finish immediately;
+     * slide-up releases cancel.
+     */
     fun onMicRelease() {
         val ctx = activeCapture ?: return
-        if (state.phase is VoicePhase.CancelPending) {
-            cancelCaptureAndShowNotice(ctx)
-        } else if (state.phase is VoicePhase.Listening) {
-            beginFlush(ctx)
+        if (ctx.mode == VoiceListeningMode.LATCHED) return
+        cancelHoldConfirmTimer()
+        val elapsedMs = (clock.nowMs() - ctx.pressDownAtMs).coerceAtLeast(0L)
+        when (
+            VoiceMicGesture.resolveRelease(
+                pressDurationMs = elapsedMs,
+                maxUpwardDragDp = ctx.maxUpwardDragDp,
+                isCancelPending = state.phase is VoicePhase.CancelPending,
+            )
+        ) {
+            VoiceMicReleaseAction.CANCEL -> cancelCaptureAndShowNotice(ctx)
+            VoiceMicReleaseAction.LATCH -> {
+                ctx.mode = VoiceListeningMode.LATCHED
+                emitPhase(
+                    VoicePhase.Listening(
+                        target = ctx.target,
+                        partialText = ctx.latestPartialText,
+                        rmsLevel = ctx.lastRmsLevel,
+                        willPolish = ctx.willPolish,
+                        nearingMaxDuration = ctx.nearingMaxDuration,
+                        zeroAudioWarning = ctx.zeroAudioDetected,
+                        mode = VoiceListeningMode.LATCHED,
+                    ),
+                )
+            }
+            VoiceMicReleaseAction.FINISH -> beginFlush(ctx, skipPolish = false)
         }
     }
 
-    /** Cancels any active voice capture, flush, or polish (e.g. touch cancel or back key). */
+    /**
+     * Finishes a latched capture before handling an interrupting keyboard key press.
+     * Flushes ASR and commits the recognized raw text (skipping cloud polish so typing stays
+     * offline and never interleaves with subsequent keystrokes), then runs [onFinished] on the
+     * main thread in FIFO order.
+     *
+     * Returns `true` if the action was intercepted and deferred until flush completes.
+     */
+    fun finishLatchedForTyping(onFinished: () -> Unit): Boolean {
+        val ctx = activeCapture
+        if (ctx != null && state.isLatchedListening) {
+            pendingPostFlushActions.add(onFinished)
+            beginFlush(ctx, skipPolish = true)
+            return true
+        }
+        if (state.phase is VoicePhase.Flushing && pendingFlushSkipPolish) {
+            pendingPostFlushActions.add(onFinished)
+            return true
+        }
+        return false
+    }
+
+    /** Cancels any active voice capture, flush, or polish (e.g. touch cancel, × button, or back key). */
     fun cancelActiveVoice() {
+        cancelHoldConfirmTimer()
+        pendingFlushSkipPolish = false
+        pendingPostFlushActions.clear()
         val ctx = activeCapture
         if (ctx != null) {
             cancelCaptureAndShowNotice(ctx)
@@ -794,6 +896,10 @@ class VoiceController(
     fun onUserTypingAction() {
         val phase = state.phase
         if (phase is VoicePhase.Idle || phase is VoicePhase.ModelDownloading) return
+        if (state.isLatchedListening) {
+            finishLatchedForTyping {}
+            return
+        }
         if (state.isCapturing || phase is VoicePhase.Flushing) return
 
         awaitingSelfEditSelectionAck = false
@@ -929,6 +1035,9 @@ class VoiceController(
         val zeroAudio = ctx.zeroAudioDetected || ctx.captureSession.zeroAudioDetected
         activeCapture = null
         sessionSeq++
+        cancelHoldConfirmTimer()
+        pendingFlushSkipPolish = false
+        pendingPostFlushActions.clear()
         runCatching { ctx.captureSession.stopAndRelease() }
         runCatching { ctx.asrSession.cancel() }
         cancelComposingThrottle()
@@ -958,6 +1067,9 @@ class VoiceController(
         val zeroAudio = ctx.zeroAudioDetected || ctx.captureSession.zeroAudioDetected
         activeCapture = null
         sessionSeq++
+        cancelHoldConfirmTimer()
+        pendingFlushSkipPolish = false
+        pendingPostFlushActions.clear()
         runCatching { ctx.captureSession.stopAndRelease() }
         runCatching { ctx.asrSession.cancel() }
         cancelComposingThrottle()
@@ -980,6 +1092,9 @@ class VoiceController(
         val zeroAudio = ctx.zeroAudioDetected || ctx.captureSession.zeroAudioDetected
         activeCapture = null
         sessionSeq++
+        cancelHoldConfirmTimer()
+        pendingFlushSkipPolish = false
+        pendingPostFlushActions.clear()
         runCatching { ctx.captureSession.stopAndRelease() }
         runCatching { ctx.asrSession.cancel() }
         cancelComposingThrottle()
@@ -997,8 +1112,10 @@ class VoiceController(
         showTemporaryNotice("已取消", CANCEL_NOTICE_TIMEOUT_MS)
     }
 
-    private fun beginFlush(ctx: ActiveCaptureContext) {
+    private fun beginFlush(ctx: ActiveCaptureContext, skipPolish: Boolean = false) {
         activeCapture = null
+        cancelHoldConfirmTimer()
+        pendingFlushSkipPolish = skipPolish
         // Close and release AudioRecord immediately before running tail flush.
         runCatching { ctx.captureSession.stopAndRelease() }
         cancelComposingThrottle()
@@ -1013,13 +1130,20 @@ class VoiceController(
             val result = runCatching { ctx.asrSession.finishAndFlush() }
             scheduler.postMain {
                 if (seq != sessionSeq || state.phase !is VoicePhase.Flushing) return@postMain
+                val postActions = if (skipPolish) pendingPostFlushActions.toList() else emptyList()
+                pendingFlushSkipPolish = false
+                pendingPostFlushActions.clear()
                 onFlushCompleted(
                     seq = seq,
                     target = ctx.target,
                     finalResult = result,
                     captureAudioMs = captureAudioMs,
                     zeroAudioFlag = zeroAudio,
+                    skipPolish = skipPolish,
                 )
+                for (action in postActions) {
+                    action()
+                }
             }
         }
     }
@@ -1030,6 +1154,7 @@ class VoiceController(
         finalResult: Result<AsrFinalResult>,
         captureAudioMs: Long,
         zeroAudioFlag: Boolean,
+        skipPolish: Boolean = false,
     ) {
         val asr = finalResult.getOrNull()
         val rawText = asr?.text?.trim().orEmpty()
@@ -1048,7 +1173,9 @@ class VoiceController(
                 outcome = VoiceOutcome.EMPTY,
                 zeroAudioFlag = zeroAudioFlag,
             )
-            if (zeroAudioFlag) {
+            if (skipPolish) {
+                emitPhase(VoicePhase.Idle)
+            } else if (zeroAudioFlag) {
                 showTemporaryNotice("未检测到麦克风声音，请检查系统麦克风权限", NOTICE_TIMEOUT_MS, isError = true)
             } else {
                 showTemporaryNotice("没听清", NOTICE_TIMEOUT_MS)
@@ -1073,6 +1200,27 @@ class VoiceController(
         }
 
         refreshConfigFlags()
+        if (skipPolish) {
+            val outcome = when {
+                isIncognitoEditor || !editorPolishAllowed -> VoiceOutcome.RAW_INCOGNITO
+                !aiConfigured -> VoiceOutcome.RAW_NO_AI
+                else -> VoiceOutcome.RAW_DISABLED
+            }
+            awaitingSelfEditSelectionAck = true
+            editorBridge.commitText(rawText)
+            onTextFinalized(rawText, false)
+            logVoiceMetric(
+                target = VoiceTarget.EDITOR,
+                asr = asr,
+                audioMs = audioMs,
+                rawChars = rawText.length,
+                polishMs = null,
+                outcome = outcome,
+                zeroAudioFlag = zeroAudioFlag,
+            )
+            emitPhase(VoicePhase.Idle)
+            return
+        }
         val directRawOutcome: VoiceOutcome? = when {
             isIncognitoEditor || !editorPolishAllowed -> VoiceOutcome.RAW_INCOGNITO
             !aiConfigured -> VoiceOutcome.RAW_NO_AI
@@ -1370,6 +1518,9 @@ class VoiceController(
         clearComposingInEditor: Boolean,
         logCancelled: Boolean,
     ) {
+        cancelHoldConfirmTimer()
+        pendingFlushSkipPolish = false
+        pendingPostFlushActions.clear()
         val ctx = activeCapture
         if (ctx != null) {
             val audioMs = ctx.captureSession.capturedAudioMs
@@ -1504,6 +1655,25 @@ class VoiceController(
         pendingComposingText = null
     }
 
+    private fun scheduleHoldConfirmation(seq: Long) {
+        cancelHoldConfirmTimer()
+        holdConfirmTimerToken = scheduler.postDelayed(VoiceMicGesture.TAP_MAX_DURATION_MS) {
+            holdConfirmTimerToken = null
+            val ctx = activeCapture ?: return@postDelayed
+            if (ctx.seq != seq || ctx.mode != VoiceListeningMode.PRESSING) return@postDelayed
+            ctx.mode = VoiceListeningMode.HOLDING
+            val current = state.phase as? VoicePhase.Listening ?: return@postDelayed
+            if (current.mode == VoiceListeningMode.PRESSING) {
+                emitPhase(current.copy(mode = VoiceListeningMode.HOLDING))
+            }
+        }
+    }
+
+    private fun cancelHoldConfirmTimer() {
+        holdConfirmTimerToken?.let(scheduler::cancel)
+        holdConfirmTimerToken = null
+    }
+
     private fun cancelToggleTimer() {
         toggleTimerToken?.let(scheduler::cancel)
         toggleTimerToken = null
@@ -1520,6 +1690,7 @@ class VoiceController(
     }
 
     private fun cancelAllTimers() {
+        cancelHoldConfirmTimer()
         cancelComposingThrottle()
         cancelToggleTimer()
         cancelUndoTimer()

@@ -14,7 +14,7 @@ import io.silan.ime.R
 import kotlin.math.abs
 
 /**
- * Hold-to-talk microphone button with slide-up cancel tracking shared between
+ * Tap-to-toggle and hold-to-talk microphone button with slide-up cancel tracking shared between
  * [io.silan.ime.CandidateBar] and [io.silan.ime.ai.AskSilanPanel].
  * Uses `rawY` screen coordinates so layout updates never skew the 48dp / 42dp hysteresis.
  */
@@ -40,6 +40,11 @@ class VoiceMicButton(
         strokeWidth = dpf(FeelDimens.REWRITE_CHIP_BORDER_DP)
         color = pal.errorBorder
     }
+    private val stopGlyphPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
+        color = pal.btnInk
+    }
+    private val stopGlyphRect = RectF()
 
     private var activePointerId = MotionEvent.INVALID_POINTER_ID
     private var downRawY = 0f
@@ -132,6 +137,17 @@ class VoiceMicButton(
         val radius = (dpf(activeCircleDp) * 0.5f)
             .coerceAtMost(minOf(width, height) * 0.5f)
 
+        if (visualState == VoiceMicVisualState.LATCHED) {
+            circleFillPaint.color = pal.accent
+            canvas.drawCircle(cx, cy, radius, circleFillPaint)
+            val side = dpf(iconSizeDp) * 0.45f
+            val half = side * 0.5f
+            val corner = side * 0.24f
+            stopGlyphRect.set(cx - half, cy - half, cx + half, cy + half)
+            canvas.drawRoundRect(stopGlyphRect, corner, corner, stopGlyphPaint)
+            return
+        }
+
         val iconTint = when (visualState) {
             VoiceMicVisualState.IDLE -> pal.ink2
             VoiceMicVisualState.LISTENING -> {
@@ -139,6 +155,7 @@ class VoiceMicButton(
                 canvas.drawCircle(cx, cy, radius, circleFillPaint)
                 pal.btnInk
             }
+            VoiceMicVisualState.LATCHED -> pal.btnInk
             VoiceMicVisualState.CANCEL_PENDING -> {
                 circleFillPaint.color = pal.errorSoft
                 canvas.drawCircle(cx, cy, radius, circleFillPaint)

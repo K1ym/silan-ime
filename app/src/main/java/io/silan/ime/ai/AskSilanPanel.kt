@@ -26,8 +26,10 @@ import io.silan.ime.KeyboardLayoutSpec
 import io.silan.ime.Palette
 import io.silan.ime.R
 import io.silan.ime.resolveKeyboardLayoutSpec
+import io.silan.ime.voice.VoiceBarPresentation
 import io.silan.ime.voice.VoiceInlineProgressBar
 import io.silan.ime.voice.VoiceLevelView
+import io.silan.ime.voice.VoiceListeningMode
 import io.silan.ime.voice.VoiceMicButton
 import io.silan.ime.voice.VoiceMicVisualState
 
@@ -72,6 +74,16 @@ class AskSilanPanel(
             if (field == value) return
             field = value
             applyLayoutSpec(value)
+        }
+
+    var zhMode: Boolean = true
+        set(value) {
+            if (field == value) return
+            field = value
+            val rendered = lastRenderedState
+            if (rendered != null && rendered.stage == AskSilanPanelState.Visible.Stage.HEARING) {
+                render(rendered)
+            }
         }
 
     private var lastRenderedState: AskSilanPanelState.Visible? = null
@@ -389,7 +401,7 @@ class AskSilanPanel(
         onRelease = { onVoiceMicRelease() },
         onCancel = { onVoiceMicCancel() },
     ).apply {
-        contentDescription = "按住说出指令"
+        contentDescription = "点按或按住说出指令"
         activeCircleDp = FeelDimens.ASK_PANEL_MIC_ACTIVE_CIRCLE_DP
         iconSizeDp = FeelDimens.ASK_PANEL_MIC_ICON_SIZE_DP
     }
@@ -417,11 +429,34 @@ class AskSilanPanel(
         isSingleLine = true
     }
 
+    private val hearingCancelButton = TextView(context).apply {
+        text = "取消"
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, FeelDimens.REWRITE_CHIP_TEXT_SIZE_SP)
+        typeface = ImeTypefaces.medium
+        setTextColor(palette.ink2)
+        gravity = Gravity.CENTER
+        isSingleLine = true
+        contentDescription = "取消语音"
+        visibility = View.GONE
+        setPadding(dp(18f), 0, dp(18f), 0)
+        background = stateRoundedBg(
+            normalFill = palette.fn,
+            pressedFill = palette.fnPressed,
+            borderColor = palette.fnBorder,
+            radiusDp = FeelDimens.REWRITE_CHIP_CORNER_RADIUS_DP,
+        )
+        setOnClickListener { onVoiceMicCancel() }
+    }
+
     private val hearingStatusArea = LinearLayout(context).apply {
         orientation = VERTICAL
         gravity = Gravity.CENTER
         visibility = View.GONE
         addView(hearingFeedbackText, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
+        addView(
+            hearingCancelButton,
+            LayoutParams(LayoutParams.WRAP_CONTENT, dp(FeelDimens.REWRITE_CHIP_HEIGHT_DP)),
+        )
     }
 
     private val quickCommandsList = LinearLayout(context).apply {
@@ -695,13 +730,13 @@ class AskSilanPanel(
 
         when (state.stage) {
             AskSilanPanelState.Visible.Stage.HEARING -> {
-                statusBadge.text = when {
-                    state.hearingCancelPending -> "松手取消"
-                    state.hearingFlushing -> "识别中…"
-                    else -> "正在听…"
+                if (state.hearingCancelPending) {
+                    statusBadge.visibility = View.GONE
+                } else {
+                    statusBadge.text = if (state.hearingFlushing) "识别中…" else "正在听…"
+                    statusBadge.setTextColor(palette.accent)
+                    statusBadge.visibility = View.VISIBLE
                 }
-                statusBadge.setTextColor(if (state.hearingCancelPending) palette.errorInk else palette.accent)
-                statusBadge.visibility = View.VISIBLE
             }
             AskSilanPanelState.Visible.Stage.LOADING,
             AskSilanPanelState.Visible.Stage.STREAMING,
@@ -874,10 +909,23 @@ class AskSilanPanel(
                 )
             }
 
+            val isLatched = !state.hearingCancelPending &&
+                !state.hearingFlushing &&
+                state.hearingMode == VoiceListeningMode.LATCHED
+            val isHolding = !state.hearingCancelPending &&
+                !state.hearingFlushing &&
+                state.hearingMode == VoiceListeningMode.HOLDING
+
             voiceMicButton.visualState = when {
                 state.hearingCancelPending -> VoiceMicVisualState.CANCEL_PENDING
                 state.hearingFlushing -> VoiceMicVisualState.DISABLED
+                isLatched -> VoiceMicVisualState.LATCHED
                 else -> VoiceMicVisualState.LISTENING
+            }
+            voiceMicButton.contentDescription = if (isLatched) {
+                VoiceBarPresentation.latchedFinishHint(zhMode)
+            } else {
+                "点按或按住说出指令"
             }
 
             val showLevel = !state.hearingCancelPending && !state.hearingFlushing
@@ -891,10 +939,14 @@ class AskSilanPanel(
 
             when {
                 state.hearingCancelPending -> {
-                    instructionEntryText.ellipsize = TextUtils.TruncateAt.END
-                    instructionEntryText.typeface = ImeTypefaces.medium
-                    instructionEntryText.setTextColor(palette.errorInk)
-                    instructionEntryText.text = "松手取消语音"
+                    instructionEntryText.ellipsize = TextUtils.TruncateAt.START
+                    instructionEntryText.typeface = ImeTypefaces.regular
+                    instructionEntryText.setTextColor(palette.hintInk)
+                    instructionEntryText.text = if (state.hearingText.isNotBlank()) {
+                        "${state.hearingText}…"
+                    } else {
+                        "正在听…"
+                    }
                     instructionEntryHint.visibility = View.GONE
                 }
                 state.hearingFlushing -> {
@@ -908,6 +960,37 @@ class AskSilanPanel(
                     }
                     instructionEntryHint.visibility = View.GONE
                 }
+                isLatched -> {
+                    val finishHint = VoiceBarPresentation.latchedFinishHint(zhMode)
+                    when {
+                        state.hearingZeroAudioWarning -> {
+                            instructionEntryText.ellipsize = TextUtils.TruncateAt.END
+                            instructionEntryText.typeface = ImeTypefaces.medium
+                            instructionEntryText.setTextColor(palette.warnInk)
+                            instructionEntryText.text = "未检测到声音，请检查麦克风"
+                        }
+                        state.hearingNearingMaxDuration -> {
+                            instructionEntryText.ellipsize = TextUtils.TruncateAt.END
+                            instructionEntryText.typeface = ImeTypefaces.medium
+                            instructionEntryText.setTextColor(palette.warnInk)
+                            instructionEntryText.text = "即将到达单次上限"
+                        }
+                        state.hearingText.isNotBlank() -> {
+                            instructionEntryText.ellipsize = TextUtils.TruncateAt.START
+                            instructionEntryText.typeface = ImeTypefaces.regular
+                            instructionEntryText.setTextColor(palette.ink)
+                            instructionEntryText.text = "${state.hearingText}…"
+                        }
+                        else -> {
+                            instructionEntryText.ellipsize = TextUtils.TruncateAt.END
+                            instructionEntryText.typeface = ImeTypefaces.regular
+                            instructionEntryText.setTextColor(palette.ink2)
+                            instructionEntryText.text = if (zhMode) "正在听…" else "Listening…"
+                        }
+                    }
+                    instructionEntryHint.text = finishHint
+                    instructionEntryHint.visibility = View.VISIBLE
+                }
                 state.hearingZeroAudioWarning -> {
                     instructionEntryText.ellipsize = TextUtils.TruncateAt.END
                     instructionEntryText.typeface = ImeTypefaces.medium
@@ -919,7 +1002,7 @@ class AskSilanPanel(
                     instructionEntryText.ellipsize = TextUtils.TruncateAt.END
                     instructionEntryText.typeface = ImeTypefaces.medium
                     instructionEntryText.setTextColor(palette.warnInk)
-                    instructionEntryText.text = "即将到达单次上限 · 松手结束"
+                    instructionEntryText.text = if (isHolding) "即将到达单次上限 · 松手结束" else "即将到达单次上限"
                     instructionEntryHint.visibility = View.GONE
                 }
                 state.hearingText.isNotBlank() -> {
@@ -927,16 +1010,25 @@ class AskSilanPanel(
                     instructionEntryText.typeface = ImeTypefaces.regular
                     instructionEntryText.setTextColor(palette.ink)
                     instructionEntryText.text = "${state.hearingText}…"
-                    instructionEntryHint.text = "上滑取消"
-                    instructionEntryHint.visibility = View.VISIBLE
+                    if (isHolding) {
+                        instructionEntryHint.text = "上滑取消"
+                        instructionEntryHint.visibility = View.VISIBLE
+                    } else {
+                        instructionEntryHint.visibility = View.GONE
+                    }
                 }
                 else -> {
                     instructionEntryText.ellipsize = TextUtils.TruncateAt.END
                     instructionEntryText.typeface = ImeTypefaces.regular
                     instructionEntryText.setTextColor(palette.ink2)
-                    instructionEntryText.text = "正在听…松手即生成"
-                    instructionEntryHint.text = "上滑取消"
-                    instructionEntryHint.visibility = View.VISIBLE
+                    if (isHolding) {
+                        instructionEntryText.text = "正在听…松手即生成"
+                        instructionEntryHint.text = "上滑取消"
+                        instructionEntryHint.visibility = View.VISIBLE
+                    } else {
+                        instructionEntryText.text = "正在听…"
+                        instructionEntryHint.visibility = View.GONE
+                    }
                 }
             }
             return
@@ -949,6 +1041,7 @@ class AskSilanPanel(
             radiusDp = FeelDimens.ASK_PANEL_INPUT_RADIUS_DP,
         )
         voiceMicButton.visualState = VoiceMicVisualState.IDLE
+        voiceMicButton.contentDescription = "点按或按住说出指令"
         hearingLevelView.setLevel(0f)
         hearingLevelView.visibility = View.GONE
         instructionEntryText.ellipsize = TextUtils.TruncateAt.END
@@ -977,7 +1070,9 @@ class AskSilanPanel(
     private fun renderHearingFeedback(state: AskSilanPanelState.Visible) {
         when {
             state.hearingCancelPending -> {
-                hearingFeedbackText.text = "松手取消语音指令"
+                hearingCancelButton.visibility = View.GONE
+                hearingFeedbackText.visibility = View.VISIBLE
+                hearingFeedbackText.text = "松手取消"
                 hearingFeedbackText.typeface = ImeTypefaces.medium
                 hearingFeedbackText.setTextColor(palette.errorInk)
                 hearingFeedbackText.background = roundedBg(
@@ -988,13 +1083,26 @@ class AskSilanPanel(
                 hearingFeedbackText.setPadding(dp(14f), dp(6f), dp(14f), dp(6f))
             }
             state.hearingFlushing -> {
+                hearingCancelButton.visibility = View.GONE
+                hearingFeedbackText.visibility = View.VISIBLE
                 hearingFeedbackText.text = "正在识别指令，稍候自动生成…"
                 hearingFeedbackText.typeface = ImeTypefaces.regular
                 hearingFeedbackText.setTextColor(palette.ink2)
                 hearingFeedbackText.background = null
                 hearingFeedbackText.setPadding(0, 0, 0, 0)
             }
+            state.hearingMode == VoiceListeningMode.LATCHED -> {
+                hearingFeedbackText.visibility = View.GONE
+                hearingCancelButton.text = if (zhMode) "取消" else "Cancel"
+                hearingCancelButton.visibility = View.VISIBLE
+            }
+            state.hearingMode == VoiceListeningMode.PRESSING -> {
+                hearingFeedbackText.visibility = View.GONE
+                hearingCancelButton.visibility = View.GONE
+            }
             else -> {
+                hearingCancelButton.visibility = View.GONE
+                hearingFeedbackText.visibility = View.VISIBLE
                 hearingFeedbackText.text = "松手直接生成草稿 · 上滑取消"
                 hearingFeedbackText.typeface = ImeTypefaces.regular
                 hearingFeedbackText.setTextColor(palette.hintInk)

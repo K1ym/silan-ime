@@ -102,6 +102,16 @@ class CandidateBar(
             requestLayout()
         }
 
+    var zhMode: Boolean = true
+        set(value) {
+            if (field == value) return
+            field = value
+            if (voiceUiState.isCapturing) {
+                updateRightActionSlot()
+                renderIdleMiddle()
+            }
+        }
+
     var maxWidthDp: Float? = null
         set(value) {
             if (field == value) return
@@ -529,7 +539,13 @@ class CandidateBar(
     private val voiceDismissButton = CompletionDismissButton(context, palette).apply {
         contentDescription = "关闭语音提示"
         visibility = View.GONE
-        setOnClickListener { onVoiceDismissPrompt() }
+        setOnClickListener {
+            if (voiceUiState.isCapturing) {
+                onVoiceMicCancel()
+            } else {
+                onVoiceDismissPrompt()
+            }
+        }
     }
     private val voiceRow = VoiceRowLayout(context).apply {
         visibility = View.GONE
@@ -619,7 +635,7 @@ class CandidateBar(
         onRelease = { onVoiceMicRelease() },
         onCancel = { onVoiceMicCancel() },
     ).apply {
-        contentDescription = "按住说话"
+        contentDescription = "点按或按住说话"
         visibility = View.GONE
     }
 
@@ -637,7 +653,7 @@ class CandidateBar(
         if (!state.isCapturing) {
             voiceMicButton.resetTouchTracking()
         }
-        markView.isEnabled = !state.blocksKeyboardTouch
+        markView.isEnabled = !state.isCapturingOrFlushing
         updateRightActionSlot()
         updateVoiceHalo()
         renderIdleMiddle()
@@ -830,7 +846,7 @@ class CandidateBar(
     private fun updateRightActionSlot() {
         val inInstructionTyping = askSilanBarState is AskSilanBarState.InstructionTyping
         val showMic = voiceUiState.micVisible && !inInstructionTyping
-        val showSwitcher = imeSwitcherVisible && !voiceUiState.blocksKeyboardTouch && !inInstructionTyping
+        val showSwitcher = imeSwitcherVisible && !voiceUiState.isCapturingOrFlushing && !inInstructionTyping
         switcher.visibility = if (showSwitcher) View.VISIBLE else View.GONE
         voiceMicButton.visibility = if (showMic) View.VISIBLE else View.GONE
         (switcher.layoutParams as? LayoutParams)?.let { lp ->
@@ -842,6 +858,11 @@ class CandidateBar(
         }
         rightActionSlot.visibility = if (showSwitcher || showMic) View.VISIBLE else View.GONE
         voiceMicButton.visualState = VoiceBarPresentation.resolveMicVisualState(voiceUiState.phase)
+        voiceMicButton.contentDescription = if (voiceUiState.isLatchedListening) {
+            VoiceBarPresentation.latchedFinishHint(zhMode)
+        } else {
+            "点按或按住说话"
+        }
         updateIdlePadding()
     }
 
@@ -962,6 +983,7 @@ class CandidateBar(
             voiceActionChip.visibility = View.GONE
         }
 
+        voiceDismissButton.contentDescription = if (voiceUiState.isCapturing) "取消语音" else "关闭语音提示"
         voiceDismissButton.visibility = if (strip.showDismiss) View.VISIBLE else View.GONE
         voiceRow.requestLayout()
     }
@@ -974,7 +996,7 @@ class CandidateBar(
     }
 
     private fun renderIdleMiddle() {
-        val voiceStrip = VoiceBarPresentation.resolveStrip(voiceUiState.phase)
+        val voiceStrip = VoiceBarPresentation.resolveStrip(voiceUiState.phase, isZh = zhMode)
         if (askSilanBarState is AskSilanBarState.InstructionTyping) {
             hideVoiceStrip()
             rewriteChipsScroller.visibility = View.GONE
@@ -1667,11 +1689,19 @@ class CandidateBar(
             }
             x += textBlockW
 
+            var trailingW = 0
+            if (voiceActionChip.visibility != View.GONE) {
+                trailingW += chipGap + voiceActionChip.measuredWidth
+            }
+            if (voiceDismissButton.visibility != View.GONE) {
+                trailingW += dismissGap + voiceDismissButton.measuredWidth
+            }
+
             if (voiceSecondaryHint.visibility != View.GONE) {
                 val hw = voiceSecondaryHint.measuredWidth
                 val hh = voiceSecondaryHint.measuredHeight
                 val top = (h - hh) / 2
-                val hintLeft = maxOf(x + gap, w - paddingRight - hw)
+                val hintLeft = maxOf(x + gap, w - paddingRight - trailingW - hw)
                 voiceSecondaryHint.layout(hintLeft, top, hintLeft + hw, top + hh)
                 x = hintLeft + hw
             }

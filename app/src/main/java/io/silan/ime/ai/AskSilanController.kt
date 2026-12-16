@@ -1,6 +1,7 @@
 package io.silan.ime.ai
 
 import io.silan.ime.voice.VoiceBarPresentation
+import io.silan.ime.voice.VoiceListeningMode
 import io.silan.ime.voice.VoicePhase
 import io.silan.ime.voice.VoiceTarget
 import io.silan.ime.voice.VoiceUiState
@@ -224,6 +225,7 @@ sealed interface AskSilanPanelState {
         val hearingFlushing: Boolean = false,
         val hearingNearingMaxDuration: Boolean = false,
         val hearingZeroAudioWarning: Boolean = false,
+        val hearingMode: VoiceListeningMode = VoiceListeningMode.HOLDING,
     ) : AskSilanPanelState {
         enum class Stage {
             ASK_MENU,
@@ -263,7 +265,8 @@ sealed interface AskSilanPanelState {
             "AskSilanPanelState.Visible(stage=$stage, scene=$scene, fieldMode=$fieldMode, " +
                 "hasClipboard=${quotedClipboard != null}, drafts=${drafts.size}, citations=${citations.size}, " +
                 "backfillMode=$backfillMode, selectionChanged=$selectionChanged, " +
-                "hearingChars=${hearingText.length}, hearingCancelPending=$hearingCancelPending, " +
+                "hearingChars=${hearingText.length}, hearingMode=$hearingMode, " +
+                "hearingCancelPending=$hearingCancelPending, " +
                 "hearingFlushing=$hearingFlushing, hasVoiceGuidance=${voiceGuidance != null})"
     }
 }
@@ -708,6 +711,7 @@ class AskSilanController(
                             hearingFlushing = false,
                             hearingNearingMaxDuration = phase.nearingMaxDuration,
                             hearingZeroAudioWarning = phase.zeroAudioWarning,
+                            hearingMode = phase.mode,
                         ),
                     ),
                 )
@@ -1069,7 +1073,7 @@ class AskSilanController(
         val shouldCancelVoice = panel != null && (
             panel.stage == AskSilanPanelState.Visible.Stage.HEARING ||
                 (panel.voiceGuidance != null && !panel.voiceGuidance.isDownloading) ||
-                lastVoiceUiState.blocksKeyboardTouch
+                lastVoiceUiState.isCapturingOrFlushing
             )
         cancelInFlightCall()
         cancelAllTimers()
@@ -1391,6 +1395,7 @@ class AskSilanController(
             hearingFlushing = false,
             hearingNearingMaxDuration = false,
             hearingZeroAudioWarning = false,
+            hearingMode = VoiceListeningMode.HOLDING,
         )
 
     private fun mapVoiceGuidance(phase: VoicePhase): AskVoiceGuidance? = when (phase) {
