@@ -601,6 +601,56 @@ class RewriteControllerTest {
         }
     }
 
+    @Test
+    fun clipboardAiActionStreamsInsertsAtCursorAndCancelsCleanly() {
+        val editor = FakeEditorBridge(text = "回复：", selStart = 3, selEnd = 3)
+        val scheduler = FakeScheduler()
+        val backend = FakeAiBackend()
+        val controller = RewriteController(
+            backendProvider = { backend },
+            editorBridge = editor,
+            scheduler = scheduler,
+        )
+        controller.onEditorChanged(EditorSignal(inputType = InputType.TYPE_CLASS_TEXT), configured = true)
+
+        controller.startClipboardAction(
+            clipText = "Let's move the sync to Thursday 3pm.",
+            action = RewriteAction.CLIPBOARD_TRANSLATE,
+            targetLanguage = "zh",
+        )
+        assertEquals(RewriteBarState.Hidden, controller.state.bar)
+        val loading = controller.state.panel as RewritePanelState.Visible
+        assertTrue(loading.insertOnly)
+        assertEquals("翻译", loading.actionTitle)
+        assertEquals(RewritePanelState.Visible.Phase.LOADING, loading.phase)
+
+        val req = backend.calls.single().request as AiTaskRequest.Rewrite
+        assertEquals(RewriteAction.CLIPBOARD_TRANSLATE, req.action)
+        assertEquals("zh", req.targetLanguage)
+
+        // Selection changes while insert-only preview is open must NOT trigger selectionChanged warning.
+        controller.onSelectionChanged(1, 1, null)
+        assertFalse((controller.state.panel as RewritePanelState.Visible).selectionChanged)
+
+        backend.calls.single().listener.onComplete(
+            AiCompletedResult(fullText = "我们把同步会改到周四下午三点吧。", ttftMs = 90, totalMs = 200),
+        )
+        assertTrue(controller.applyPrimaryAction())
+        assertEquals("回复：我们把同步会改到周四下午三点吧。", editor.text)
+        assertEquals(RewritePanelState.Hidden, controller.state.panel)
+        assertEquals(RewriteBarState.UndoAvailable("翻译"), controller.state.bar)
+
+        // Starting another clipboard action and cancelling returns cleanly to Hidden bar + panel.
+        controller.startClipboardAction(
+            clipText = "A".repeat(140),
+            action = RewriteAction.CLIPBOARD_SUMMARIZE,
+            targetLanguage = "zh",
+        )
+        controller.cancelPanel()
+        assertEquals(RewriteBarState.Hidden, controller.state.bar)
+        assertEquals(RewritePanelState.Hidden, controller.state.panel)
+    }
+
     private class FakeScheduler : RewriteScheduler {
         private data class ScheduledTask(
             val dueAtMs: Long,

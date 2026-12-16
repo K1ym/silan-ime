@@ -38,6 +38,7 @@ object EditorSensitivity {
     const val ASK_BEFORE_MAX_CHARS = 400
     const val ASK_AFTER_MAX_CHARS = 100
     const val ASK_CLIPBOARD_MAX_CHARS = 400
+    const val MAX_CLIPBOARD_AI_CHARS = 2000
     const val VOICE_POLISH_MAX_TRANSCRIPT_CHARS = 2000
 
     /** EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING (API 26+, safe int bitmask on all SDKs). */

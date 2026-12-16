@@ -50,6 +50,12 @@ enum class RewriteAction(val label: String, val metricTag: String) {
     TRANSLATE("翻译", "translate"),
     SHORTEN("缩短", "shorten"),
     TONE("换语气", "tone"),
+    CLIPBOARD_TRANSLATE("翻译", "clipboard_translate"),
+    CLIPBOARD_SUMMARIZE("总结", "clipboard_summarize"),
+    ;
+
+    val isClipboardAction: Boolean
+        get() = this == CLIPBOARD_TRANSLATE || this == CLIPBOARD_SUMMARIZE
 }
 
 enum class TonePreset(val label: String, val metricTag: String) {
@@ -71,9 +77,10 @@ sealed interface AiTaskRequest {
         val action: RewriteAction,
         val tonePreset: TonePreset? = null,
         val previousDraft: String? = null,
+        val targetLanguage: String? = null,
     ) : AiTaskRequest {
         override fun toString(): String =
-            "Rewrite(id=$clientRequestId, action=$action, tone=$tonePreset, chars=${selectedText.length})"
+            "Rewrite(id=$clientRequestId, action=$action, tone=$tonePreset, targetLang=$targetLanguage, chars=${selectedText.length})"
     }
 
     data class Complete(

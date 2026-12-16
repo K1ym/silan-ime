@@ -347,7 +347,11 @@ class RewritePreviewPanel(
         lastRenderedState = state
 
         titleText.text = "${state.actionTitle} · ${state.originalCharCount} 字"
-        excerptText.text = "原文：${state.originalExcerpt}"
+        excerptText.text = if (state.insertOnly) {
+            "剪贴板：${state.originalExcerpt}"
+        } else {
+            "原文：${state.originalExcerpt}"
+        }
 
         when {
             state.copiedNotice -> {
@@ -434,12 +438,17 @@ class RewritePreviewPanel(
     }
 
     private fun renderActions(state: RewritePanelState.Visible) {
+        val primaryLabel = when {
+            state.insertOnly -> "插入"
+            state.selectionChanged -> "插入光标处"
+            else -> "替换"
+        }
         when (state.phase) {
             RewritePanelState.Visible.Phase.LOADING,
             RewritePanelState.Visible.Phase.STREAMING,
             -> {
                 configurePrimaryButton(
-                    label = if (state.selectionChanged) "插入光标处" else "替换",
+                    label = primaryLabel,
                     enabled = false,
                     onClick = {},
                 )
@@ -450,11 +459,11 @@ class RewritePreviewPanel(
             }
             RewritePanelState.Visible.Phase.READY -> {
                 configurePrimaryButton(
-                    label = if (state.selectionChanged) "插入光标处" else "替换",
+                    label = primaryLabel,
                     enabled = state.canReplace,
                     onClick = onReplace,
                 )
-                if (state.selectionChanged) {
+                if (!state.insertOnly && state.selectionChanged) {
                     regenerateButton.visibility = View.GONE
                     copyButton.visibility = View.VISIBLE
                     setSecondaryEnabled(copyButton, enabled = true)

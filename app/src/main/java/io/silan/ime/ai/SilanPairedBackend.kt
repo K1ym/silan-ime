@@ -680,6 +680,9 @@ class SilanPairedBackend(
                     appendNullableString(request.tonePreset?.metricTag)
                     append(",\"previousDraft\":")
                     appendNullableString(request.previousDraft)
+                    if (request.targetLanguage != null) {
+                        append(",\"targetLanguage\":").append(AiJson.quote(request.targetLanguage))
+                    }
                 }
                 is AiTaskRequest.Complete -> {
                     append("\"prefixBeforeCursor\":").append(AiJson.quote(request.prefixBeforeCursor))

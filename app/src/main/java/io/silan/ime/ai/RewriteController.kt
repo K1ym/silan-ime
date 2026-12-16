@@ -68,6 +68,8 @@ sealed interface RewritePanelState {
         val error: AiError? = null,
         val selectionChanged: Boolean = false,
         val copiedNotice: Boolean = false,
+        val insertOnly: Boolean = false,
+        val targetLanguage: String? = null,
     ) : RewritePanelState {
         enum class Phase {
             LOADING,
@@ -172,11 +174,13 @@ class RewriteController(
         // 1. Keep panel open if active, but flag selection drift so we never overwrite wrong text.
         val currentPanel = state.panel
         if (currentPanel is RewritePanelState.Visible) {
-            val snap = activeSnapshot
-            if (snap != null) {
-                val matches = isSelectionMatchingSnapshot(start, end, hasSelection, selectedText, snap)
-                if (currentPanel.selectionChanged != !matches) {
-                    emitState(state.copy(panel = currentPanel.copy(selectionChanged = !matches)))
+            if (!currentPanel.insertOnly) {
+                val snap = activeSnapshot
+                if (snap != null) {
+                    val matches = isSelectionMatchingSnapshot(start, end, hasSelection, selectedText, snap)
+                    if (currentPanel.selectionChanged != !matches) {
+                        emitState(state.copy(panel = currentPanel.copy(selectionChanged = !matches)))
+                    }
                 }
             }
             return
@@ -266,6 +270,39 @@ class RewriteController(
             previousDraft = null,
             existingDrafts = emptyList(),
             selectionChanged = preserveSelectionChanged,
+            insertOnly = false,
+            targetLanguage = null,
+        )
+    }
+
+    /**
+     * Starts an insert-only AI action (translate / summarize) on copied clipboard text, reusing
+     * the rewrite streaming preview panel and error UI without touching host selection.
+     */
+    fun startClipboardAction(
+        clipText: String,
+        action: RewriteAction,
+        targetLanguage: String? = null,
+    ) {
+        if (!editorAllowed) return
+        if (!action.isClipboardAction) return
+        val trimmed = clipText.trim()
+        if (trimmed.isEmpty()) return
+
+        val snapshot = SelectionSnapshot(
+            selStart = -1,
+            selEnd = -1,
+            selectedText = trimmed.take(EditorSensitivity.MAX_CLIPBOARD_AI_CHARS),
+        )
+        dispatchRewrite(
+            snapshot = snapshot,
+            action = action,
+            tonePreset = null,
+            previousDraft = null,
+            existingDrafts = emptyList(),
+            selectionChanged = false,
+            insertOnly = true,
+            targetLanguage = targetLanguage,
         )
     }
 
@@ -283,6 +320,8 @@ class RewriteController(
             previousDraft = currentDraft,
             existingDrafts = panel.drafts,
             selectionChanged = panel.selectionChanged,
+            insertOnly = panel.insertOnly,
+            targetLanguage = panel.targetLanguage,
         )
     }
 
@@ -300,6 +339,8 @@ class RewriteController(
             previousDraft = lastRequestPreviousDraft,
             existingDrafts = panel.drafts,
             selectionChanged = panel.selectionChanged,
+            insertOnly = panel.insertOnly,
+            targetLanguage = panel.targetLanguage,
         )
     }
 
@@ -344,7 +385,7 @@ class RewriteController(
         val draft = panel.currentDraft ?: return false
         val snapshot = activeSnapshot ?: return false
 
-        if (!panel.selectionChanged) {
+        if (!panel.insertOnly && !panel.selectionChanged) {
             val liveSelected = editorBridge.getSelectedText()
             if (liveSelected != snapshot.selectedText) {
                 emitState(state.copy(panel = panel.copy(selectionChanged = true)))
@@ -376,7 +417,7 @@ class RewriteController(
             return true
         }
 
-        // Degraded path: user explicitly clicked "插入光标处".
+        // Insert-only (clipboard AI) or degraded selection-changed path.
         if (!editorBridge.insertAtCursor(draft)) {
             return false
         }
@@ -393,7 +434,7 @@ class RewriteController(
                 originalText = "",
                 insertedText = draft,
                 expectedCursorEnd = -1,
-                actionLabel = "插入",
+                actionLabel = if (panel.insertOnly) actionShortLabel(panel.action) else "插入",
             ),
         )
         return true
@@ -419,14 +460,15 @@ class RewriteController(
 
     /** Cancels any active request and closes the preview panel. */
     fun cancelPanel() {
+        val wasInsertOnly = (state.panel as? RewritePanelState.Visible)?.insertOnly == true
         cancelInFlightCall()
         cancelCopiedTimer()
         val snap = activeSnapshot
         activeSnapshot = null
         lastRequestPreviousDraft = null
 
-        val liveSelected = if (editorAllowed) editorBridge.getSelectedText() else null
-        val restoredBar = if (editorAllowed && snap != null && liveSelected == snap.selectedText) {
+        val liveSelected = if (!wasInsertOnly && editorAllowed) editorBridge.getSelectedText() else null
+        val restoredBar = if (!wasInsertOnly && editorAllowed && snap != null && liveSelected == snap.selectedText) {
             latestSelection = snap
             RewriteBarState.Actions()
         } else {
@@ -489,6 +531,8 @@ class RewriteController(
         previousDraft: String?,
         existingDrafts: List<String>,
         selectionChanged: Boolean,
+        insertOnly: Boolean,
+        targetLanguage: String?,
     ) {
         cancelInFlightCall()
         cancelAllTimers()
@@ -517,12 +561,18 @@ class RewriteController(
             error = null,
             selectionChanged = selectionChanged,
             copiedNotice = false,
+            insertOnly = insertOnly,
+            targetLanguage = targetLanguage,
         )
-        val activeBar = RewriteBarState.Actions(
-            toneExpanded = action == RewriteAction.TONE,
-            activeAction = action,
-            activeTone = effectiveTone,
-        )
+        val activeBar = if (insertOnly) {
+            RewriteBarState.Hidden
+        } else {
+            RewriteBarState.Actions(
+                toneExpanded = action == RewriteAction.TONE,
+                activeAction = action,
+                activeTone = effectiveTone,
+            )
+        }
 
         val backend = backendProvider()
         if (backend == null) {
@@ -556,6 +606,7 @@ class RewriteController(
             action = action,
             tonePreset = effectiveTone,
             previousDraft = previousDraft,
+            targetLanguage = targetLanguage,
         )
 
         val streamBuffer = StringBuilder()
@@ -773,6 +824,8 @@ class RewriteController(
                 RewriteAction.TRANSLATE -> "翻译"
                 RewriteAction.SHORTEN -> "缩短"
                 RewriteAction.TONE -> "换语气 · ${(tonePreset ?: TonePreset.POLITE).label}"
+                RewriteAction.CLIPBOARD_TRANSLATE -> "翻译"
+                RewriteAction.CLIPBOARD_SUMMARIZE -> "总结"
             }
 
         internal fun actionShortLabel(action: RewriteAction): String = action.label
