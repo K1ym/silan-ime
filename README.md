@@ -38,8 +38,8 @@ Android → iOS → macOS / Windows → Linux → 鸿蒙（顺序待定）。
 
 内置词库与引擎数据受各自上游协议约束（详见 [docs/lexicon.md](docs/lexicon.md)）：
 
-- **引擎**：[librime](https://github.com/rime/librime)（BSD-3-Clause）
+- **引擎**：[librime](https://github.com/rime/librime)（BSD-3-Clause，含 [librime-lua](https://github.com/hchunyan/librime-lua) BSD-3-Clause 及 Lua MIT）
 - **中文主词库**：[万象拼音词库（amzxyz/rime-wanxiang-data）](https://github.com/amzxyz/rime-wanxiang-data) `dicts/` 纯词库数据（[CC-BY-4.0](https://creativecommons.org/licenses/by/4.0/)），已做去声调化与移动端词频裁剪，未包含上游脚本或 Lua 代码
 - **中文领域补充词表**：[THUOCL（清华大学开放中文词库）](https://github.com/thunlp/THUOCL)（MIT，Copyright (c) 2018 THUNLP）
 - **中英混输英文词表**：[AOSP LatinIME `en_US_wordlist`](https://android.googlesource.com/platform/packages/inputmethods/LatinIME)（Apache-2.0，Copyright (c) 2008, The Android Open Source Project）
-- **基础配置与标点预设**：[rime-prelude](https://github.com/rime/rime-prelude)、[rime-essay](https://github.com/rime/rime-essay)（LGPL-3.0，作为独立可替换资产文件打包）
+- **基础配置、标点预设与连打脚本**：Silan 自维护（MIT，`default.yaml`、`rime.lua`），已彻底移除 `rime-prelude` 与 `rime-essay`，全包**零 GPL / 零 LGPL**
