@@ -113,6 +113,7 @@ class RewriteController(
     private val scheduler: RewriteScheduler,
     private val metricsLogger: AiMetricsLogger = AiMetricsLogger.NOOP,
     private val onDraftAccepted: (action: RewriteAction, tone: TonePreset?, draft: String) -> Unit = { _, _, _ -> },
+    private val appNameProvider: () -> String? = { null },
     private val onStateChanged: (RewriteUiState) -> Unit = {},
 ) {
     private data class UndoRecord(
@@ -548,6 +549,7 @@ class RewriteController(
                 textBeforeCursor = before,
                 textAfterCursor = after,
                 localPackageHint = null,
+                appName = appNameProvider(),
             ),
             clientRequestId = "rw-$seq",
             selectedText = snapshot.selectedText,

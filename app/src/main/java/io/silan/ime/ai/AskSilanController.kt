@@ -293,6 +293,7 @@ class AskSilanController(
     private val onOpenSettings: () -> Unit = {},
     private val onCancelVoice: () -> Unit = {},
     private val onBackfillAccepted: (instruction: String, draft: String) -> Unit = { _, _ -> },
+    private val appNameProvider: () -> String? = { null },
     private val onStateChanged: (AskSilanUiState) -> Unit = {},
 ) {
     private data class ContextSnapshot(
@@ -1152,6 +1153,7 @@ class AskSilanController(
                 textBeforeCursor = context.textBeforeCursor,
                 textAfterCursor = context.textAfterCursor,
                 localPackageHint = null,
+                appName = appNameProvider(),
             ),
             clientRequestId = "ask-$seq",
             instruction = instruction,

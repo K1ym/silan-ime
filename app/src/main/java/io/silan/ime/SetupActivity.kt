@@ -31,6 +31,7 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.Switch
 import android.widget.TextView
+import io.silan.ime.ai.AiBackendProvider
 import io.silan.ime.ai.AiCallHandle
 import io.silan.ime.ai.AiEndpointConfig
 import io.silan.ime.ai.AiError
@@ -1497,6 +1498,7 @@ class SetupActivity : Activity() {
                 pairingInFlight = false
                 when (result) {
                     is SilanAuthResult.Success -> {
+                        AiBackendProvider.resetSilanCooldown()
                         pairingErrorMessage = null
                         val latency = result.value.health?.latencyMs
                         pairingStatusMessage = if (latency != null && latency >= 0L) {
@@ -1511,6 +1513,7 @@ class SetupActivity : Activity() {
                     }
                 }
                 syncPairingSettingsUi()
+                syncVoiceSettingsUi()
                 refreshTypingBufferStatsAndUi()
             }
         }
@@ -1530,6 +1533,7 @@ class SetupActivity : Activity() {
                 pairingTestingLatency = false
                 when (result) {
                     is SilanAuthResult.Success -> {
+                        AiBackendProvider.resetSilanCooldown()
                         pairingErrorMessage = null
                         pairingStatusMessage = "连接正常 · 延迟 ${result.value.latencyMs} ms"
                     }
@@ -1539,6 +1543,7 @@ class SetupActivity : Activity() {
                     }
                 }
                 syncPairingSettingsUi()
+                syncVoiceSettingsUi()
                 refreshTypingBufferStatsAndUi()
             }
         }
@@ -1572,6 +1577,7 @@ class SetupActivity : Activity() {
                     val updatedStats = TypingDataRuntime.buffer(this).stats()
                     runOnUiThread {
                         if (isDestroyedFlag || isFinishing) return@runOnUiThread
+                        AiBackendProvider.resetSilanCooldown()
                         pairingInFlight = false
                         pairingTestingLatency = false
                         pairingErrorMessage = null
@@ -1579,6 +1585,7 @@ class SetupActivity : Activity() {
                         typingBufferStats = updatedStats
                         typingFeedbackMessage = null
                         syncPairingSettingsUi()
+                        syncVoiceSettingsUi()
                         syncTypingDataSettingsUi()
                     }
                 }
@@ -1649,7 +1656,7 @@ class SetupActivity : Activity() {
                 modelSpec = VoiceModelManifest.DEFAULT,
                 downloadState = downloadState ?: VoiceDownloadState.NotInstalled(),
                 micPermission = resolveMicPermissionUiState(),
-                aiConfigured = AiPrefs.isConfigured(this),
+                aiConfigured = AiBackendProvider.isConfigured(this),
                 autoPolishEnabled = VoicePrefs.isAutoPolishEnabled(this),
             ),
         )

@@ -68,6 +68,19 @@ object TypingDataRuntime {
         return appLabelCache[normalized]
     }
 
+    /** Warms the in-memory human-readable app label cache on [ioExecutor] without blocking typing. */
+    fun warmAppLabelAsync(context: Context, packageName: String?) {
+        val rawPkg = packageName?.trim()?.takeIf { it.isNotEmpty() } ?: return
+        val appCtx = context.applicationContext
+        val normalized = rawPkg.lowercase(Locale.US)
+        if (normalized == appCtx.packageName.lowercase(Locale.US)) return
+        if (appLabelCache.containsKey(normalized)) return
+        if (EditorSensitivity.isHardBlockedTypingPackage(normalized)) return
+        ioExecutor.execute {
+            resolveAppLabel(appCtx, rawPkg)
+        }
+    }
+
     /** Dispatches event encryption, persistence, and threshold-based upload onto [ioExecutor]. */
     fun submitEventAsync(context: Context, record: TypingEventRecord) {
         val appCtx = context.applicationContext

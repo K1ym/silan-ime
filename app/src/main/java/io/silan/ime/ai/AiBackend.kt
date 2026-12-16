@@ -1,6 +1,8 @@
 package io.silan.ime.ai
 
 import android.content.Context
+import io.silan.ime.pairing.SilanAuthClient
+import io.silan.ime.pairing.SilanPairingPrefs
 
 /** Unified AI backend abstraction: M3 uses [OpenAiCompatBackend], M5 adds SilanPairedBackend. */
 interface AiBackend {
@@ -202,16 +204,69 @@ enum class AiBackendMode {
     SILAN_PAIRED,
 }
 
-/** Routes callers to the active [AiBackend]; returns null when AI is not configured. */
+/** Routes callers to the active [AiBackend]; returns null when neither Silan nor a custom endpoint is configured. */
 object AiBackendProvider {
-    fun currentMode(context: Context): AiBackendMode =
-        if (AiPrefs.isConfigured(context)) AiBackendMode.OPENAI_COMPAT else AiBackendMode.OFF
+    private val silanCircuitBreaker = SilanCircuitBreaker()
+
+    @Volatile
+    private var sharedAuthClient: SilanAuthClient? = null
+
+    private fun authClient(context: Context): SilanAuthClient =
+        sharedAuthClient ?: synchronized(this) {
+            sharedAuthClient ?: SilanAuthClient.create(context.applicationContext)
+                .also { sharedAuthClient = it }
+        }
+
+    fun isSilanPairedAndReady(context: Context): Boolean {
+        val record = SilanPairingPrefs.create(context).load()
+        if (!record.isPaired || !record.preferSilanAi) return false
+        if (record.grantedScopes.isNotEmpty() && SilanAuthClient.SCOPE_IME_ASSIST !in record.grantedScopes) {
+            return false
+        }
+        return SecretStore.create(context).hasSilanAccessToken()
+    }
+
+    fun currentMode(context: Context): AiBackendMode = when {
+        isSilanPairedAndReady(context) -> AiBackendMode.SILAN_PAIRED
+        AiPrefs.isConfigured(context) -> AiBackendMode.OPENAI_COMPAT
+        else -> AiBackendMode.OFF
+    }
+
+    /** True when either a paired Silan environment or the user's own OpenAI-compatible endpoint is ready. */
+    fun isConfigured(context: Context): Boolean = currentMode(context) != AiBackendMode.OFF
+
+    /** Clears any active 60-second Silan circuit-breaker cooldown (e.g. after pairing or health probe succeeds). */
+    fun resetSilanCooldown() {
+        silanCircuitBreaker.reset()
+    }
 
     fun createOrNull(
         context: Context,
         logger: AiMetricsLogger = AiMetricsLogger.forContext(context),
     ): AiBackend? {
-        val config = AiPrefs.loadConfig(context) ?: return null
-        return OpenAiCompatBackend(config = config, metricsLogger = logger)
+        val appCtx = context.applicationContext
+        val silanReady = isSilanPairedAndReady(appCtx)
+        val openAiConfig = AiPrefs.loadConfig(appCtx)
+
+        if (!silanReady && openAiConfig == null) return null
+
+        val silanBackend = if (silanReady) {
+            SilanPairedBackend(
+                authClient = authClient(appCtx),
+                metricsLogger = logger,
+            )
+        } else {
+            null
+        }
+        val fallbackBackend = openAiConfig?.let {
+            OpenAiCompatBackend(config = it, metricsLogger = logger)
+        }
+
+        return RoutingAiBackend(
+            silanBackend = silanBackend,
+            fallbackBackend = fallbackBackend,
+            preferSilan = silanReady,
+            circuitBreaker = silanCircuitBreaker,
+        )
     }
 }

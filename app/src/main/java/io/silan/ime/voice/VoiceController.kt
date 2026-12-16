@@ -227,6 +227,7 @@ class VoiceController(
     private val voiceMetricsLogger: VoiceMetricsLogger = VoiceMetricsLogger.NOOP,
     private val aiMetricsLogger: AiMetricsLogger = AiMetricsLogger.NOOP,
     private val onTextFinalized: (text: String, polished: Boolean) -> Unit = { _, _ -> },
+    private val appNameProvider: () -> String? = { null },
     private val onStateChanged: (VoiceUiState) -> Unit = {},
 ) {
     private data class ActiveCaptureContext(
@@ -1143,6 +1144,7 @@ class VoiceController(
                 textBeforeCursor = contextBefore,
                 textAfterCursor = contextAfter,
                 localPackageHint = null,
+                appName = appNameProvider(),
             ),
             clientRequestId = "vp-$seq",
             rawTranscript = rawText,

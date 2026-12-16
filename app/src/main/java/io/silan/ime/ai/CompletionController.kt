@@ -100,6 +100,7 @@ class CompletionController(
     private val onDisableCompletionPermanently: () -> Unit = {},
     private val metricsLogger: AiMetricsLogger = AiMetricsLogger.NOOP,
     private val onSuggestionAccepted: (String) -> Unit = {},
+    private val appNameProvider: () -> String? = { null },
     private val onStateChanged: (CompletionBarState) -> Unit = {},
 ) {
     var state: CompletionBarState = CompletionBarState.Hidden
@@ -310,6 +311,7 @@ class CompletionController(
                 textBeforeCursor = before,
                 textAfterCursor = "",
                 localPackageHint = null,
+                appName = appNameProvider(),
             ),
             clientRequestId = "cmp-$seq",
             prefixBeforeCursor = before,

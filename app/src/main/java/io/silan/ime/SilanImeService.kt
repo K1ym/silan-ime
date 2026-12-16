@@ -47,6 +47,7 @@ import io.silan.ime.ai.RewriteUiState
 import io.silan.ime.data.TypingDataRuntime
 import io.silan.ime.data.TypingEventKind
 import io.silan.ime.data.TypingSessionAccumulator
+import io.silan.ime.pairing.SilanPairingPrefs
 import io.silan.ime.rime.Keysym
 import io.silan.ime.rime.Rime
 import io.silan.ime.rime.RimeEngine
@@ -85,6 +86,7 @@ class SilanImeService : InputMethodService() {
     private lateinit var askSilanController: AskSilanController
     private lateinit var voiceController: VoiceController
     private lateinit var typingAccumulator: TypingSessionAccumulator
+    private lateinit var pairingPrefs: SilanPairingPrefs
     private var voicePermissionListener: ((VoicePermissionStatus) -> Unit)? = null
     private var voiceDownloadListener: ((VoiceDownloadState) -> Unit)? = null
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -133,6 +135,7 @@ class SilanImeService : InputMethodService() {
         aiMetrics = AiMetricsLogger.forContext(this)
         voiceMetrics = VoiceMetricsLogger.forContext(this)
         val mainScheduler = MainHandlerScheduler(mainHandler)
+        pairingPrefs = SilanPairingPrefs.create(this)
         typingAccumulator = TypingSessionAccumulator(
             onEventReady = { event -> TypingDataRuntime.submitEventAsync(this, event) },
         )
@@ -154,6 +157,7 @@ class SilanImeService : InputMethodService() {
                     ?: emptyMap()
                 typingAccumulator.recordAiInteraction(TypingEventKind.AI_ASK, draft, meta)
             },
+            appNameProvider = ::resolveCurrentAppNameForSilan,
             onStateChanged = ::applyAskSilanUiState,
         )
         rewriteController = RewriteController(
@@ -168,6 +172,7 @@ class SilanImeService : InputMethodService() {
                 }
                 typingAccumulator.recordAiInteraction(TypingEventKind.AI_REWRITE, draft, meta)
             },
+            appNameProvider = ::resolveCurrentAppNameForSilan,
             onStateChanged = ::applyRewriteUiState,
         )
         completionController = CompletionController(
@@ -189,6 +194,7 @@ class SilanImeService : InputMethodService() {
             onSuggestionAccepted = { accepted ->
                 typingAccumulator.recordAiInteraction(TypingEventKind.AI_COMPLETION, accepted)
             },
+            appNameProvider = ::resolveCurrentAppNameForSilan,
             onStateChanged = { state -> bar?.setCompletionBarState(state) },
         )
         val voiceDownloader = VoiceRuntime.downloader(this)
@@ -202,7 +208,7 @@ class SilanImeService : InputMethodService() {
             modelDownloadStateProvider = { voiceDownloader.state },
             isMeteredNetworkProvider = ::isActiveNetworkMetered,
             isInputViewShownProvider = { isInputViewShown },
-            aiConfiguredProvider = { AiPrefs.isConfigured(this) },
+            aiConfiguredProvider = { AiBackendProvider.isConfigured(this) },
             autoPolishEnabledProvider = { VoicePrefs.isAutoPolishEnabled(this) },
             onRequestMicPermission = { startActivity(VoicePermissionActivity.launchIntent(this)) },
             onOpenAppPermissionSettings = {
@@ -223,6 +229,7 @@ class SilanImeService : InputMethodService() {
                     onHostTextCommitted(text)
                 }
             },
+            appNameProvider = ::resolveCurrentAppNameForSilan,
             onStateChanged = ::applyVoiceUiState,
         )
         val permListener: (VoicePermissionStatus) -> Unit = { status ->
@@ -602,8 +609,15 @@ class SilanImeService : InputMethodService() {
         isPasswordField = profile.isPassword
         bottomRowVariant = profile.bottomRowVariant
         caps = false
-        aiConfigured = AiPrefs.isConfigured(this)
+        aiConfigured = AiBackendProvider.isConfigured(this)
         val signal = EditorSignal.from(info)
+        if (aiConfigured &&
+            !EditorSensitivity.isAiBlocked(signal) &&
+            pairingPrefs.isPaired() &&
+            pairingPrefs.isIncludeAppNameInSync()
+        ) {
+            TypingDataRuntime.warmAppLabelAsync(this, info.packageName)
+        }
         askSilanController.onEditorChanged(
             signal = signal,
             configured = aiConfigured,
@@ -767,8 +781,20 @@ class SilanImeService : InputMethodService() {
         FeelPrefs.dismissOnboardingHint(this)
         showOnboardingHint = false
         bar?.setOnboardingHint(null)
-        aiConfigured = AiPrefs.isConfigured(this)
+        aiConfigured = AiBackendProvider.isConfigured(this)
         askSilanController.onMarkTapped(configuredNow = aiConfigured)
+    }
+
+    /**
+     * Returns the cached human-readable app label (never raw package name) only when paired with
+     * Silan and `includeAppNameInSync` is enabled. Non-blocking; returns null on cache miss or
+     * sensitive/hard-blocked packages.
+     */
+    private fun resolveCurrentAppNameForSilan(): String? {
+        if (!pairingPrefs.isPaired() || !pairingPrefs.isIncludeAppNameInSync()) return null
+        val pkg = currentInputEditorInfo?.packageName?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        if (EditorSensitivity.isHardBlockedTypingPackage(pkg)) return null
+        return TypingDataRuntime.cachedAppLabel(pkg)
     }
 
     private fun openSettings() {
