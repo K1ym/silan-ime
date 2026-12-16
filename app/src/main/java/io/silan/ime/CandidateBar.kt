@@ -4,6 +4,8 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Paint
+import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.StateListDrawable
 import android.text.TextUtils
 import android.util.TypedValue
 import android.view.Gravity
@@ -13,6 +15,9 @@ import android.widget.HorizontalScrollView
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
+import io.silan.ime.ai.RewriteAction
+import io.silan.ime.ai.RewriteBarState
+import io.silan.ime.ai.TonePreset
 
 /**
  * The strip above the keys: optional pinyin preedit row + candidate row.
@@ -27,6 +32,9 @@ class CandidateBar(
     private val onPick: (Int) -> Unit,
     private val onExpand: () -> Unit,
     onMark: () -> Unit,
+    private val onRewriteAction: (RewriteAction, TonePreset?) -> Unit = { _, _ -> },
+    private val onRewriteToneBack: () -> Unit = {},
+    private val onRewriteUndo: () -> Unit = {},
 ) : LinearLayout(context) {
     private val density = resources.displayMetrics.density
     private fun dp(v: Float) = (v * density).toInt()
@@ -34,6 +42,7 @@ class CandidateBar(
 
     private var statusMessage: String = ""
     private var onboardingHint: String? = null
+    private var rewriteBarState: RewriteBarState = RewriteBarState.Hidden
 
     var maxWidthDp: Float? = null
         set(value) {
@@ -53,6 +62,9 @@ class CandidateBar(
             if (lp != null && lp.height != targetH) {
                 lp.height = targetH
                 candContainer.layoutParams = lp
+            }
+            if (rewriteBarState != RewriteBarState.Hidden) {
+                renderIdleMiddle()
             }
             requestLayout()
         }
@@ -109,6 +121,91 @@ class CandidateBar(
         ellipsize = TextUtils.TruncateAt.END
         val gapStart = (dp(FeelDimens.CANDIDATE_HINT_GAP_DP) - markPadPx).coerceAtLeast(0)
         setPadding(gapStart, 0, dp(FeelDimens.CANDIDATE_HINT_GAP_DP), 0)
+    }
+
+    private val rewriteChipsList = LinearLayout(context).apply {
+        orientation = HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+    }
+    private val rewriteChipsScroller = HorizontalScrollView(context).apply {
+        isHorizontalScrollBarEnabled = false
+        isHorizontalFadingEdgeEnabled = true
+        setFadingEdgeLength(dp(12f))
+        visibility = View.GONE
+        val gapStart = (dp(FeelDimens.CANDIDATE_HINT_GAP_DP) - markPadPx).coerceAtLeast(0)
+        setPadding(gapStart, 0, dp(4f), 0)
+        clipToPadding = false
+        addView(
+            rewriteChipsList,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                FrameLayout.LayoutParams.MATCH_PARENT,
+            ),
+        )
+    }
+
+    private val undoLabel = TextView(context).apply {
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, FeelDimens.REWRITE_UNDO_TEXT_SIZE_SP)
+        typeface = ImeTypefaces.regular
+        setTextColor(palette.ink2)
+        isSingleLine = true
+        ellipsize = TextUtils.TruncateAt.END
+        maxWidth = dp(220f)
+    }
+    private val undoButton = TextView(context).apply {
+        text = "撤销"
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, FeelDimens.REWRITE_CHIP_TEXT_SIZE_SP)
+        typeface = ImeTypefaces.medium
+        setTextColor(palette.accent)
+        gravity = Gravity.CENTER
+        isSingleLine = true
+        val padX = dp(FeelDimens.REWRITE_CHIP_PAD_X_DP)
+        setPadding(padX, 0, padX, 0)
+        background = chipBackground(
+            normalFill = palette.accentSoft,
+            pressedFill = palette.keyPressed,
+            borderColor = palette.accentBorder,
+        )
+        setOnClickListener { onRewriteUndo() }
+    }
+    private val undoRow = LinearLayout(context).apply {
+        orientation = HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+        visibility = View.GONE
+        val gapStart = (dp(FeelDimens.CANDIDATE_HINT_GAP_DP) - markPadPx).coerceAtLeast(0)
+        setPadding(gapStart, 0, dp(4f), 0)
+        addView(
+            undoLabel,
+            LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
+                marginEnd = dp(FeelDimens.REWRITE_UNDO_GAP_DP)
+            },
+        )
+        addView(undoButton, LayoutParams(LayoutParams.WRAP_CONTENT, chipHeightPx()))
+    }
+
+    private val idleMiddle = FrameLayout(context).apply {
+        addView(
+            status,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.CENTER_VERTICAL,
+            ),
+        )
+        addView(
+            rewriteChipsScroller,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT,
+            ),
+        )
+        addView(
+            undoRow,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT,
+            ),
+        )
     }
 
     // Right-side slot: our own IME switcher when the system's IME navigation bar is hidden; later also voice.
@@ -176,7 +273,7 @@ class CandidateBar(
         }
         val markBox = dp(FeelDimens.CANDIDATE_MARK_TOUCH_DP)
         idle.addView(mark, LayoutParams(markBox, markBox))
-        idle.addView(status, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
+        idle.addView(idleMiddle, LayoutParams(0, LayoutParams.MATCH_PARENT, 1f))
         idle.addView(rightActionSlot, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
         rightActionSlot.addView(switcher, FrameLayout.LayoutParams(markBox, markBox))
 
@@ -206,16 +303,184 @@ class CandidateBar(
 
     fun setStatus(message: String) {
         statusMessage = message
-        updateIdleText()
+        renderIdleMiddle()
     }
 
     fun setOnboardingHint(hint: String?) {
         onboardingHint = hint
-        updateIdleText()
+        renderIdleMiddle()
     }
 
-    private fun updateIdleText() {
-        status.text = statusMessage.ifEmpty { onboardingHint.orEmpty() }
+    fun setRewriteBarState(state: RewriteBarState) {
+        if (rewriteBarState == state) return
+        rewriteBarState = state
+        renderIdleMiddle()
+    }
+
+    private fun chipHeightPx(): Int =
+        dp(
+            if (candidateRowHeightDp < 40f) {
+                FeelDimens.REWRITE_CHIP_HEIGHT_COMPACT_DP
+            } else {
+                FeelDimens.REWRITE_CHIP_HEIGHT_DP
+            },
+        )
+
+    private fun renderIdleMiddle() {
+        when (val s = rewriteBarState) {
+            RewriteBarState.Hidden -> {
+                status.visibility = View.VISIBLE
+                rewriteChipsScroller.visibility = View.GONE
+                undoRow.visibility = View.GONE
+                status.setTextColor(palette.hintInk)
+                status.text = statusMessage.ifEmpty { onboardingHint.orEmpty() }
+            }
+            is RewriteBarState.SelectionTooLong -> {
+                status.visibility = View.VISIBLE
+                rewriteChipsScroller.visibility = View.GONE
+                undoRow.visibility = View.GONE
+                status.setTextColor(palette.ink2)
+                status.text = "选中内容过长（上限 ${s.maxChars} 字）"
+            }
+            is RewriteBarState.Notice -> {
+                status.visibility = View.VISIBLE
+                rewriteChipsScroller.visibility = View.GONE
+                undoRow.visibility = View.GONE
+                status.setTextColor(palette.ink2)
+                status.text = s.message
+            }
+            is RewriteBarState.UndoAvailable -> {
+                status.visibility = View.GONE
+                rewriteChipsScroller.visibility = View.GONE
+                undoRow.visibility = View.VISIBLE
+                undoLabel.text = "已替换 · ${s.actionLabel}"
+                val targetH = chipHeightPx()
+                val lp = undoButton.layoutParams
+                if (lp != null && lp.height != targetH) {
+                    lp.height = targetH
+                    undoButton.layoutParams = lp
+                }
+            }
+            is RewriteBarState.Actions -> {
+                status.visibility = View.GONE
+                undoRow.visibility = View.GONE
+                rewriteChipsScroller.visibility = View.VISIBLE
+                rebuildRewriteChips(s)
+            }
+        }
+    }
+
+    private fun rebuildRewriteChips(state: RewriteBarState.Actions) {
+        rewriteChipsList.removeAllViews()
+        val gap = dp(FeelDimens.REWRITE_CHIP_GAP_DP)
+        val heightPx = chipHeightPx()
+
+        fun addChip(
+            label: String,
+            active: Boolean,
+            subtle: Boolean = false,
+            compactPad: Boolean = false,
+            onClick: () -> Unit,
+        ) {
+            val isFirst = rewriteChipsList.childCount == 0
+            val padX = dp(if (compactPad) FeelDimens.REWRITE_CHIP_BACK_PAD_X_DP else FeelDimens.REWRITE_CHIP_PAD_X_DP)
+            val fill = when {
+                active -> palette.accentSoft
+                subtle -> palette.fn
+                else -> palette.key
+            }
+            val pressed = if (subtle) palette.fnPressed else palette.keyPressed
+            val border = when {
+                active -> palette.accentBorder
+                subtle -> palette.fnBorder
+                else -> palette.keyBorder
+            }
+            val textColor = when {
+                active -> palette.accent
+                subtle -> palette.ink2
+                else -> palette.ink
+            }
+            val chip = TextView(context).apply {
+                text = label
+                setTextSize(
+                    TypedValue.COMPLEX_UNIT_SP,
+                    if (compactPad) FeelDimens.REWRITE_CHIP_TEXT_SIZE_SP + 2f else FeelDimens.REWRITE_CHIP_TEXT_SIZE_SP,
+                )
+                typeface = ImeTypefaces.medium
+                setTextColor(textColor)
+                gravity = Gravity.CENTER
+                isSingleLine = true
+                setPadding(padX, 0, padX, 0)
+                background = chipBackground(normalFill = fill, pressedFill = pressed, borderColor = border)
+                setOnClickListener { onClick() }
+            }
+            rewriteChipsList.addView(
+                chip,
+                LayoutParams(LayoutParams.WRAP_CONTENT, heightPx).apply {
+                    if (!isFirst) marginStart = gap
+                },
+            )
+        }
+
+        if (!state.toneExpanded) {
+            addChip(
+                label = RewriteAction.POLISH.label,
+                active = state.activeAction == RewriteAction.POLISH,
+                onClick = { onRewriteAction(RewriteAction.POLISH, null) },
+            )
+            addChip(
+                label = RewriteAction.TRANSLATE.label,
+                active = state.activeAction == RewriteAction.TRANSLATE,
+                onClick = { onRewriteAction(RewriteAction.TRANSLATE, null) },
+            )
+            addChip(
+                label = RewriteAction.SHORTEN.label,
+                active = state.activeAction == RewriteAction.SHORTEN,
+                onClick = { onRewriteAction(RewriteAction.SHORTEN, null) },
+            )
+            addChip(
+                label = RewriteAction.TONE.label,
+                active = state.activeAction == RewriteAction.TONE,
+                onClick = { onRewriteAction(RewriteAction.TONE, null) },
+            )
+        } else {
+            addChip(
+                label = "←",
+                active = false,
+                subtle = true,
+                compactPad = true,
+                onClick = onRewriteToneBack,
+            )
+            for (preset in TonePreset.entries) {
+                addChip(
+                    label = preset.label,
+                    active = state.activeAction == RewriteAction.TONE && state.activeTone == preset,
+                    onClick = { onRewriteAction(RewriteAction.TONE, preset) },
+                )
+            }
+        }
+        rewriteChipsScroller.scrollTo(0, 0)
+    }
+
+    private fun chipBackground(normalFill: Int, pressedFill: Int, borderColor: Int): StateListDrawable {
+        val radius = dpf(FeelDimens.REWRITE_CHIP_CORNER_RADIUS_DP)
+        val strokePx = dp(FeelDimens.REWRITE_CHIP_BORDER_DP).coerceAtLeast(1)
+        val normal = GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = radius
+            setColor(normalFill)
+            setStroke(strokePx, borderColor)
+        }
+        val pressed = GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = radius
+            setColor(pressedFill)
+            setStroke(strokePx, borderColor)
+        }
+        return StateListDrawable().apply {
+            addState(intArrayOf(android.R.attr.state_pressed), pressed)
+            addState(intArrayOf(), normal)
+        }
     }
 
     fun show(candidates: Array<String>, preedit: String = "") {

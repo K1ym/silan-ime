@@ -157,4 +157,51 @@ object FeelDimens {
     const val TABLET_LANDSCAPE_SPLIT_HALF_MAX_WIDTH_DP = 264f
     const val TABLET_LANDSCAPE_SPLIT_MIN_CENTER_GAP_DP = 72f
     const val TABLET_LANDSCAPE_SPLIT_BASE_UNITS = 5.35f
+
+    // AI Rewrite quick bar chips & undo strip (dp / sp)
+    const val REWRITE_CHIP_HEIGHT_DP = 30f
+    const val REWRITE_CHIP_HEIGHT_COMPACT_DP = 26f
+    const val REWRITE_CHIP_CORNER_RADIUS_DP = 15f
+    const val REWRITE_CHIP_PAD_X_DP = 12f
+    const val REWRITE_CHIP_BACK_PAD_X_DP = 10f
+    const val REWRITE_CHIP_GAP_DP = 6f
+    const val REWRITE_CHIP_BORDER_DP = 1f
+    const val REWRITE_CHIP_TEXT_SIZE_SP = 13f
+    const val REWRITE_UNDO_TEXT_SIZE_SP = 13.5f
+    const val REWRITE_UNDO_GAP_DP = 10f
+
+    // AI Rewrite preview panel (dp / sp)
+    const val REWRITE_PANEL_PAD_X_DP = 12f
+    const val REWRITE_PANEL_PAD_X_WIDE_DP = 16f
+    const val REWRITE_PANEL_PAD_Y_DP = 8f
+    const val REWRITE_PANEL_PAD_Y_COMPACT_DP = 5f
+    const val REWRITE_PANEL_HEADER_HEIGHT_DP = 30f
+    const val REWRITE_PANEL_HEADER_HEIGHT_COMPACT_DP = 24f
+    const val REWRITE_PANEL_CLOSE_SIZE_DP = 28f
+    const val REWRITE_PANEL_CLOSE_SIZE_COMPACT_DP = 24f
+    const val REWRITE_PANEL_CLOSE_ICON_DP = 14f
+    const val REWRITE_PANEL_TITLE_TEXT_SIZE_SP = 13.5f
+    const val REWRITE_PANEL_META_TEXT_SIZE_SP = 12f
+    const val REWRITE_PANEL_CARD_RADIUS_DP = 12f
+    const val REWRITE_PANEL_CARD_PAD_X_DP = 12f
+    const val REWRITE_PANEL_CARD_PAD_Y_DP = 10f
+    const val REWRITE_PANEL_CARD_GAP_Y_DP = 7f
+    const val REWRITE_PANEL_CARD_GAP_Y_COMPACT_DP = 4f
+    const val REWRITE_PANEL_EXCERPT_TEXT_SIZE_SP = 12f
+    const val REWRITE_PANEL_BODY_TEXT_SIZE_SP = 15.5f
+    const val REWRITE_PANEL_ERROR_TEXT_SIZE_SP = 13.5f
+    const val REWRITE_PANEL_WARN_RADIUS_DP = 8f
+    const val REWRITE_PANEL_WARN_PAD_X_DP = 10f
+    const val REWRITE_PANEL_WARN_PAD_Y_DP = 6f
+    const val REWRITE_PANEL_SKELETON_HEIGHT_DP = 10f
+    const val REWRITE_PANEL_SKELETON_RADIUS_DP = 5f
+    const val REWRITE_PANEL_SKELETON_GAP_DP = 9f
+    const val REWRITE_PANEL_ACTION_HEIGHT_DP = 38f
+    const val REWRITE_PANEL_ACTION_HEIGHT_COMPACT_DP = 32f
+    const val REWRITE_PANEL_ACTION_RADIUS_DP = 19f
+    const val REWRITE_PANEL_ACTION_GAP_DP = 8f
+    const val REWRITE_PANEL_ACTION_PAD_X_DP = 14f
+    const val REWRITE_PANEL_ACTION_TEXT_SIZE_SP = 13.5f
+    const val REWRITE_PANEL_PRIMARY_WIDE_WIDTH_DP = 200f
+    const val REWRITE_PANEL_WIDE_BREAKPOINT_DP = 600f
 }
