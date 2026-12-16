@@ -35,6 +35,7 @@ import io.silan.ime.ai.CompletionBarState
 import io.silan.ime.ai.CompletionController
 import io.silan.ime.ai.CompletionEditorBridge
 import io.silan.ime.ai.CompletionScheduler
+import io.silan.ime.ai.EditorSensitivity
 import io.silan.ime.ai.EditorSignal
 import io.silan.ime.ai.RewriteBarState
 import io.silan.ime.ai.RewriteController
@@ -43,6 +44,9 @@ import io.silan.ime.ai.RewritePanelState
 import io.silan.ime.ai.RewritePreviewPanel
 import io.silan.ime.ai.RewriteScheduler
 import io.silan.ime.ai.RewriteUiState
+import io.silan.ime.data.TypingDataRuntime
+import io.silan.ime.data.TypingEventKind
+import io.silan.ime.data.TypingSessionAccumulator
 import io.silan.ime.rime.Keysym
 import io.silan.ime.rime.Rime
 import io.silan.ime.rime.RimeEngine
@@ -80,9 +84,15 @@ class SilanImeService : InputMethodService() {
     private lateinit var completionController: CompletionController
     private lateinit var askSilanController: AskSilanController
     private lateinit var voiceController: VoiceController
+    private lateinit var typingAccumulator: TypingSessionAccumulator
     private var voicePermissionListener: ((VoicePermissionStatus) -> Unit)? = null
     private var voiceDownloadListener: ((VoiceDownloadState) -> Unit)? = null
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val typingIdleFlushRunnable = Runnable {
+        if (::typingAccumulator.isInitialized) {
+            typingAccumulator.onIdleTick()
+        }
+    }
     private val candidatePager = CandidateGridPager(PAGE_SIZE)
     private val rimePageSource = object : CandidatePageSource {
         override fun currentCandidates(): Array<String> =
@@ -123,6 +133,9 @@ class SilanImeService : InputMethodService() {
         aiMetrics = AiMetricsLogger.forContext(this)
         voiceMetrics = VoiceMetricsLogger.forContext(this)
         val mainScheduler = MainHandlerScheduler(mainHandler)
+        typingAccumulator = TypingSessionAccumulator(
+            onEventReady = { event -> TypingDataRuntime.submitEventAsync(this, event) },
+        )
         askSilanController = AskSilanController(
             backendProvider = { AiBackendProvider.createOrNull(this, aiMetrics) },
             editorBridge = createAskSilanEditorBridge(),
@@ -135,6 +148,12 @@ class SilanImeService : InputMethodService() {
                     voiceController.cancelActiveVoice()
                 }
             },
+            onBackfillAccepted = { instruction, draft ->
+                val meta = instruction.trim().takeIf { it.isNotEmpty() }
+                    ?.let { mapOf("instruction" to it) }
+                    ?: emptyMap()
+                typingAccumulator.recordAiInteraction(TypingEventKind.AI_ASK, draft, meta)
+            },
             onStateChanged = ::applyAskSilanUiState,
         )
         rewriteController = RewriteController(
@@ -142,6 +161,13 @@ class SilanImeService : InputMethodService() {
             editorBridge = createRewriteEditorBridge(),
             scheduler = mainScheduler,
             metricsLogger = aiMetrics,
+            onDraftAccepted = { action, tone, draft ->
+                val meta = buildMap {
+                    put("action", action.metricTag)
+                    if (tone != null) put("tone", tone.metricTag)
+                }
+                typingAccumulator.recordAiInteraction(TypingEventKind.AI_REWRITE, draft, meta)
+            },
             onStateChanged = ::applyRewriteUiState,
         )
         completionController = CompletionController(
@@ -160,6 +186,9 @@ class SilanImeService : InputMethodService() {
             },
             onDisableCompletionPermanently = { AiPrefs.setCompletionEnabled(this, false) },
             metricsLogger = aiMetrics,
+            onSuggestionAccepted = { accepted ->
+                typingAccumulator.recordAiInteraction(TypingEventKind.AI_COMPLETION, accepted)
+            },
             onStateChanged = { state -> bar?.setCompletionBarState(state) },
         )
         val voiceDownloader = VoiceRuntime.downloader(this)
@@ -187,6 +216,13 @@ class SilanImeService : InputMethodService() {
             },
             voiceMetricsLogger = voiceMetrics,
             aiMetricsLogger = aiMetrics,
+            onTextFinalized = { text, polished ->
+                if (polished) {
+                    typingAccumulator.recordAiInteraction(TypingEventKind.VOICE_POLISH, text)
+                } else {
+                    onHostTextCommitted(text)
+                }
+            },
             onStateChanged = ::applyVoiceUiState,
         )
         val permListener: (VoicePermissionStatus) -> Unit = { status ->
@@ -212,6 +248,10 @@ class SilanImeService : InputMethodService() {
         askSilanController.onInputViewFinished()
         rewriteController.onInputViewFinished()
         completionController.onInputViewFinished()
+        mainHandler.removeCallbacks(typingIdleFlushRunnable)
+        if (::typingAccumulator.isInitialized) {
+            typingAccumulator.onInputFinished()
+        }
         RimeEngine.syncUserData(force = true)
         FeelPrefs.prefs(this).unregisterOnSharedPreferenceChangeListener(prefsListener)
         super.onDestroy()
@@ -581,6 +621,24 @@ class SilanImeService : InputMethodService() {
             aiConfigured = aiConfigured,
             autoPolishEnabled = VoicePrefs.isAutoPolishEnabled(this),
         )
+        mainHandler.removeCallbacks(typingIdleFlushRunnable)
+        val typingPrefs = TypingDataRuntime.prefs(this)
+        if (typingPrefs.isCaptureActive()) {
+            val hostPkg = info.packageName
+            typingAccumulator.onEditorStarted(
+                signal = signal,
+                appLabel = TypingDataRuntime.cachedAppLabel(hostPkg),
+                userExcludedPackages = typingPrefs.userExcludedPackages(),
+                captureActive = true,
+                tier = typingPrefs.effectiveTier(),
+                includeAppName = typingPrefs.isIncludeAppNameEnabled(),
+            )
+            if (!hostPkg.isNullOrBlank() && !EditorSensitivity.isTypingCaptureBlocked(signal, emptySet())) {
+                TypingDataRuntime.recordRecentAppAsync(this, hostPkg)
+            }
+        } else {
+            typingAccumulator.onCaptureDisabled()
+        }
         askSilanController.onVoiceUiStateChanged(voiceController.state)
         syncVoiceViews(voiceController.state)
         refresh()
@@ -647,10 +705,21 @@ class SilanImeService : InputMethodService() {
         askSilanController.onInputViewFinished()
         rewriteController.onInputViewFinished()
         completionController.onInputViewFinished()
+        mainHandler.removeCallbacks(typingIdleFlushRunnable)
+        typingAccumulator.onInputFinished()
+        TypingDataRuntime.onInputViewFinishedAsync(this)
         collapseCandidateGrid(rewindPage = false, refreshAfter = false)
         if (RimeEngine.ready) Rime.clearComposition()
         composing = false
         RimeEngine.syncUserData()
+    }
+
+    override fun onFinishInput() {
+        super.onFinishInput()
+        mainHandler.removeCallbacks(typingIdleFlushRunnable)
+        if (::typingAccumulator.isInitialized) {
+            typingAccumulator.onInputFinished()
+        }
     }
 
     override fun onWindowHidden() {
@@ -1140,18 +1209,26 @@ class SilanImeService : InputMethodService() {
             "shift" -> caps = !caps
             "sym" -> { commitRaw(); symbols = !symbols }
             "lang" -> { commitRaw(); if (!isPasswordField) zh = !zh; symbols = false }
-            "del" -> if (composing) rimeKey(Keysym.BACKSPACE) else sendDownUpKeyEvents(KeyEvent.KEYCODE_DEL)
+            "del" -> if (composing) {
+                rimeKey(Keysym.BACKSPACE)
+            } else {
+                typingAccumulator.onBackspace(1)
+                sendDownUpKeyEvents(KeyEvent.KEYCODE_DEL)
+            }
             "space" -> if (composing) {
                 rimeKey(Keysym.SPACE)
             } else {
                 ic.commitText(" ", 1)
+                onHostTextCommitted(" ")
                 committedDirect = true
             }
             "ret" -> if (composing) commitRaw() else enter()
             "，" -> if (rime) {
                 rimeKey(','.code)
             } else {
-                ic.commitText(if (zh) "，" else ",", 1)
+                val comma = if (zh) "，" else ","
+                ic.commitText(comma, 1)
+                onHostTextCommitted(comma)
                 committedDirect = true
             }
             else -> when {
@@ -1159,7 +1236,9 @@ class SilanImeService : InputMethodService() {
                     if (rime && !caps) {
                         rimeKey(code[0].code)
                     } else {
-                        ic.commitText(if (caps) code.uppercase() else code, 1)
+                        val direct = if (caps) code.uppercase() else code
+                        ic.commitText(direct, 1)
+                        onHostTextCommitted(direct)
                         committedDirect = true
                     }
                     caps = false
@@ -1167,6 +1246,7 @@ class SilanImeService : InputMethodService() {
                 else -> {
                     commitRaw()
                     ic.commitText(code, 1)
+                    onHostTextCommitted(code)
                     committedDirect = true
                 }
             }
@@ -1278,6 +1358,7 @@ class SilanImeService : InputMethodService() {
         val selected = ic.getSelectedText(0)
         if (!selected.isNullOrEmpty()) {
             ic.commitText("", 1)
+            typingAccumulator.onClearDraft()
             refresh()
         }
     }
@@ -1302,6 +1383,7 @@ class SilanImeService : InputMethodService() {
         var committed = false
         Rime.takeCommit()?.let {
             ic.commitText(it, 1)
+            onHostTextCommitted(it)
             committed = true
         }
         val preedit = Rime.preedit()
@@ -1322,10 +1404,20 @@ class SilanImeService : InputMethodService() {
             askSilanController.commitInstructionText(raw)
         } else {
             currentInputConnection?.commitText(raw, 1)
+            onHostTextCommitted(raw)
         }
     }
 
+    private fun onHostTextCommitted(text: String) {
+        if (!typingAccumulator.isCaptureActiveForCurrentEditor) return
+        typingAccumulator.onCommittedText(text)
+        mainHandler.removeCallbacks(typingIdleFlushRunnable)
+        mainHandler.postDelayed(typingIdleFlushRunnable, TypingSessionAccumulator.IDLE_FLUSH_MS)
+    }
+
     private fun enter() {
+        mainHandler.removeCallbacks(typingIdleFlushRunnable)
+        typingAccumulator.onSendOrEnter()
         val info = currentInputEditorInfo
         val action = info.imeOptions and EditorInfo.IME_MASK_ACTION
         val noAction = info.imeOptions and EditorInfo.IME_FLAG_NO_ENTER_ACTION != 0

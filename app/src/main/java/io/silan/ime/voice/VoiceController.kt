@@ -226,6 +226,7 @@ class VoiceController(
     private val onAskPanelTranscriptReady: (String) -> Unit = {},
     private val voiceMetricsLogger: VoiceMetricsLogger = VoiceMetricsLogger.NOOP,
     private val aiMetricsLogger: AiMetricsLogger = AiMetricsLogger.NOOP,
+    private val onTextFinalized: (text: String, polished: Boolean) -> Unit = { _, _ -> },
     private val onStateChanged: (VoiceUiState) -> Unit = {},
 ) {
     private data class ActiveCaptureContext(
@@ -1207,6 +1208,7 @@ class VoiceController(
 
                         awaitingSelfEditSelectionAck = true
                         editorBridge.commitText(sanitized)
+                        onTextFinalized(sanitized, true)
                         logVoiceMetric(
                             target = VoiceTarget.EDITOR,
                             asr = asr,
@@ -1266,6 +1268,7 @@ class VoiceController(
     ) {
         awaitingSelfEditSelectionAck = true
         editorBridge.commitText(rawText)
+        onTextFinalized(rawText, false)
         logVoiceMetric(
             target = VoiceTarget.EDITOR,
             asr = asr,

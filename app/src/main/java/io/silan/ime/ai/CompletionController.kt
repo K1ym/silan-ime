@@ -99,6 +99,7 @@ class CompletionController(
     private val isSuppressed: () -> Boolean = { false },
     private val onDisableCompletionPermanently: () -> Unit = {},
     private val metricsLogger: AiMetricsLogger = AiMetricsLogger.NOOP,
+    private val onSuggestionAccepted: (String) -> Unit = {},
     private val onStateChanged: (CompletionBarState) -> Unit = {},
 ) {
     var state: CompletionBarState = CompletionBarState.Hidden
@@ -235,6 +236,7 @@ class CompletionController(
             outputChars = suggestion.text.length,
             accepted = true,
         )
+        onSuggestionAccepted(suggestion.text)
         activeSuggestionPrefixChars = 0
         awaitingCommitSelectionAck = false
         emitState(CompletionBarState.Hidden)

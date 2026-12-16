@@ -292,6 +292,7 @@ class AskSilanController(
     private val metricsLogger: AiMetricsLogger = AiMetricsLogger.NOOP,
     private val onOpenSettings: () -> Unit = {},
     private val onCancelVoice: () -> Unit = {},
+    private val onBackfillAccepted: (instruction: String, draft: String) -> Unit = { _, _ -> },
     private val onStateChanged: (AskSilanUiState) -> Unit = {},
 ) {
     private data class ContextSnapshot(
@@ -946,6 +947,7 @@ class AskSilanController(
                 return false
             }
             logAccepted(panel, AskBackfillMode.REPLACE_SELECTION, draft.length)
+            onBackfillAccepted(panel.activeInstruction, draft)
             clearSessionAfterBackfill()
             val expectedEnd = if (lockedSelection.selStart >= 0) lockedSelection.selStart + draft.length else -1
             activateUndo(
@@ -968,6 +970,7 @@ class AskSilanController(
             panel.backfillMode
         }
         logAccepted(panel, effectiveMode, draft.length)
+        onBackfillAccepted(panel.activeInstruction, draft)
         clearSessionAfterBackfill()
         val expectedEnd = if (latestSelStart >= 0 && latestSelStart == latestSelEnd) {
             latestSelStart + draft.length

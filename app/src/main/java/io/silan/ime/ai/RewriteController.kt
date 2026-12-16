@@ -112,6 +112,7 @@ class RewriteController(
     private val editorBridge: RewriteEditorBridge,
     private val scheduler: RewriteScheduler,
     private val metricsLogger: AiMetricsLogger = AiMetricsLogger.NOOP,
+    private val onDraftAccepted: (action: RewriteAction, tone: TonePreset?, draft: String) -> Unit = { _, _, _ -> },
     private val onStateChanged: (RewriteUiState) -> Unit = {},
 ) {
     private data class UndoRecord(
@@ -354,6 +355,7 @@ class RewriteController(
             }
 
             logAccepted(panel, draft.length)
+            onDraftAccepted(panel.action, panel.tonePreset, draft)
             cancelInFlightCall()
             cancelCopiedTimer()
             activeSnapshot = null
@@ -378,6 +380,7 @@ class RewriteController(
             return false
         }
         logAccepted(panel, draft.length)
+        onDraftAccepted(panel.action, panel.tonePreset, draft)
         cancelInFlightCall()
         cancelCopiedTimer()
         activeSnapshot = null
