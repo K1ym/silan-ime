@@ -29,9 +29,9 @@ enum class AiProviderPreset(
 ) {
     DASHSCOPE(
         id = "dashscope",
-        displayName = "阿里云百炼（推荐）",
+        displayName = "阿里云百炼",
         defaultBaseUrl = "https://dashscope.aliyuncs.com/compatible-mode/v1",
-        defaultModel = "qwen-flash",
+        defaultModel = "",
         modelHint = "qwen-flash",
         thinkingMode = ThinkingMode.DASHSCOPE_DISABLE,
     ),
@@ -39,7 +39,7 @@ enum class AiProviderPreset(
         id = "ark",
         displayName = "火山方舟（豆包）",
         defaultBaseUrl = "https://ark.cn-beijing.volces.com/api/v3",
-        defaultModel = "doubao-seed-1-6-flash-250828",
+        defaultModel = "",
         modelHint = "doubao-seed-1-6-flash-250828 或 ep-xxx",
         thinkingMode = ThinkingMode.THINKING_OBJECT_DISABLE,
     ),
@@ -47,21 +47,21 @@ enum class AiProviderPreset(
         id = "deepseek",
         displayName = "DeepSeek",
         defaultBaseUrl = "https://api.deepseek.com/v1",
-        defaultModel = "deepseek-flash",
+        defaultModel = "",
         modelHint = "deepseek-flash",
         thinkingMode = ThinkingMode.THINKING_OBJECT_DISABLE,
     ),
     ZHIPU(
         id = "zhipu",
-        displayName = "智谱（免费试用）",
+        displayName = "智谱",
         defaultBaseUrl = "https://open.bigmodel.cn/api/paas/v4",
-        defaultModel = "glm-4.5-flash",
+        defaultModel = "",
         modelHint = "glm-4.5-flash",
         thinkingMode = ThinkingMode.THINKING_OBJECT_DISABLE,
     ),
     CUSTOM(
         id = "custom",
-        displayName = "自定义 OpenAI 兼容",
+        displayName = "自定义（OpenAI 兼容）",
         defaultBaseUrl = "",
         defaultModel = "",
         modelHint = "填写模型名称",
@@ -70,7 +70,8 @@ enum class AiProviderPreset(
     ;
 
     companion object {
-        val DEFAULT: AiProviderPreset = DASHSCOPE
+        // No vendor or model is preselected; presets only fill in a known endpoint.
+        val DEFAULT: AiProviderPreset = CUSTOM
 
         fun byId(id: String?): AiProviderPreset =
             entries.firstOrNull { it.id == id } ?: DEFAULT

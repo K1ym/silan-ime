@@ -485,4 +485,11 @@ class OpenAiCompatBackendTest {
         assertTrue("Timed out waiting for stream completion", latch.await(5, TimeUnit.SECONDS))
         return completed.get() to errorRef.get()
     }
+
+    @Test
+    fun parsesModelIdsFromModelsEndpoint() {
+        val body = """{"object":"list","data":[{"id":"b-model","object":"model"},{"id":"a-model"},{"id":"b-model"},{"id":""}]}"""
+        assertEquals(listOf("a-model", "b-model"), OpenAiCompatBackend.parseModelIds(body))
+        assertEquals(emptyList<String>(), OpenAiCompatBackend.parseModelIds("not json"))
+    }
 }

@@ -585,6 +585,43 @@ class OpenAiCompatBackend(
         private val GLOBAL_THINKING_UNSUPPORTED_CACHE: MutableSet<String> =
             ConcurrentHashMap.newKeySet()
 
+        /** Lists the model ids served at `{baseUrl}/models` (OpenAI-compatible), sorted. */
+        fun listModels(baseUrl: String, apiKey: String, onResult: (Result<List<String>>) -> Unit): AiCallHandle {
+            val url = baseUrl.trim().trimEnd('/').removeSuffix("/chat/completions") + "/models"
+            if (!AiPrefs.isValidEndpointUrl(url) || apiKey.isBlank()) {
+                onResult(Result.failure(AiError.NetworkOffline()))
+                return NOOP_HANDLE
+            }
+            val call = SHARED_CLIENT.newBuilder().callTimeout(15, TimeUnit.SECONDS).build()
+                .newCall(Request.Builder().url(url).header("Authorization", "Bearer $apiKey").get().build())
+            call.enqueue(object : okhttp3.Callback {
+                override fun onFailure(call: Call, e: IOException) {
+                    onResult(Result.failure(if (call.isCanceled()) AiError.Cancelled() else mapIoException(e, false)))
+                }
+
+                override fun onResponse(call: Call, response: Response) {
+                    response.use {
+                        val body = it.body?.string().orEmpty()
+                        if (!it.isSuccessful) {
+                            onResult(Result.failure(mapHttpError(it.code, body, null, apiKey)))
+                            return
+                        }
+                        onResult(Result.success(parseModelIds(body)))
+                    }
+                }
+            })
+            return object : AiCallHandle {
+                override fun cancel() = call.cancel()
+            }
+        }
+
+        internal fun parseModelIds(body: String): List<String> =
+            (AiJson.parseObjectOrNull(body)?.get("data") as? List<*>).orEmpty()
+                .mapNotNull { (it as? Map<*, *>)?.get("id") as? String }
+                .filter { it.isNotBlank() }
+                .distinct()
+                .sorted()
+
         internal fun buildRequestJson(
             model: String,
             prompt: BuiltPrompt,

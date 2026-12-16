@@ -479,7 +479,7 @@ class SetupActivity : Activity() {
         aiApiKeyInput = apiKeyInput
 
         val baseUrlInput = styledInput(
-            hint = "https://dashscope.aliyuncs.com/compatible-mode/v1",
+            hint = "OpenAI 兼容接口地址，例如 https://…/v1",
             inputTypeFlags = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI,
             initialText = AiPrefs.baseUrl(this),
             imeAction = EditorInfo.IME_ACTION_NEXT,
@@ -487,12 +487,20 @@ class SetupActivity : Activity() {
         aiBaseUrlInput = baseUrlInput
 
         val modelInput = styledInput(
-            hint = selectedPreset.modelHint,
+            hint = MODEL_HINT,
             inputTypeFlags = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS,
             initialText = AiPrefs.model(this),
             imeAction = EditorInfo.IME_ACTION_DONE,
         )
         aiModelInput = modelInput
+
+        val fetchModelsLabel = TextView(this).apply {
+            text = "获取模型列表"
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            typeface = ImeTypefaces.medium
+            setTextColor(palette.accent)
+            setOnClickListener { fetchModelList() }
+        }
 
         val testBtn = Button(this).apply {
             text = "测试连接"
@@ -613,7 +621,7 @@ class SetupActivity : Activity() {
             addView(sectionHeader)
             addView(sectionDesc)
 
-            addView(fieldLabel("服务商预设"), marginBottomLp(dp(5f)))
+            addView(fieldLabel("常用服务（可选，只填接口地址）"), marginBottomLp(dp(5f)))
             addView(presetPicker, marginBottomLp(dp(12f)))
 
             addView(fieldLabel("API Key", trailing = keySavedLabel), marginBottomLp(dp(5f)))
@@ -622,7 +630,7 @@ class SetupActivity : Activity() {
             addView(fieldLabel("Base URL"), marginBottomLp(dp(5f)))
             addView(baseUrlInput, marginBottomLp(dp(12f)))
 
-            addView(fieldLabel("模型名称"), marginBottomLp(dp(5f)))
+            addView(fieldLabel("模型", trailing = fetchModelsLabel), marginBottomLp(dp(5f)))
             addView(modelInput, marginBottomLp(dp(12f)))
 
             addView(
@@ -653,7 +661,7 @@ class SetupActivity : Activity() {
             android.R.style.Theme_Material_Light_Dialog_Alert
         }
         AlertDialog.Builder(this, themeRes)
-            .setTitle("选择服务商预设")
+            .setTitle("常用服务")
             .setSingleChoiceItems(labels, currentIdx) { dialog, which ->
                 val chosen = presets[which]
                 applyPresetSelection(chosen)
@@ -665,10 +673,9 @@ class SetupActivity : Activity() {
     private fun applyPresetSelection(preset: AiProviderPreset) {
         selectedPreset = preset
         aiPresetValue?.text = preset.displayName
-        aiModelInput?.hint = preset.modelHint
         if (preset != AiProviderPreset.CUSTOM) {
             aiBaseUrlInput?.setText(preset.defaultBaseUrl)
-            aiModelInput?.setText(preset.defaultModel)
+            aiModelInput?.setText("")
         } else {
             val currentUrl = aiBaseUrlInput?.text?.toString()?.trim().orEmpty()
             val isKnownPresetUrl = AiProviderPreset.entries.any {
@@ -790,6 +797,63 @@ class SetupActivity : Activity() {
                 )
             }
         }
+    }
+
+    private fun fetchModelList() {
+        val baseUrl = aiBaseUrlInput?.text?.toString()?.trim().orEmpty()
+        if (!AiPrefs.isValidEndpointUrl(baseUrl)) {
+            showTestStatus("先填写接口地址", StatusTone.ERROR)
+            return
+        }
+        val typedKey = aiApiKeyInput?.text?.toString()?.trim().orEmpty()
+        val key = typedKey.ifEmpty { SecretStore.create(this).readApiKey().orEmpty() }
+        if (key.isEmpty()) {
+            showTestStatus("先填写 API Key", StatusTone.ERROR)
+            return
+        }
+        activeHealthCheck?.cancel()
+        showTestStatus("正在获取模型列表…", StatusTone.NEUTRAL)
+        activeHealthCheck = OpenAiCompatBackend.listModels(baseUrl, key) { result ->
+            runOnUiThread {
+                if (isDestroyedFlag || isFinishing) return@runOnUiThread
+                activeHealthCheck = null
+                result.fold(
+                    onSuccess = { models ->
+                        if (models.isEmpty()) {
+                            showTestStatus("这个接口没有返回模型列表，请手动填写模型名", StatusTone.NEUTRAL)
+                        } else {
+                            aiTestStatus?.visibility = View.GONE
+                            showModelPickerDialog(models)
+                        }
+                    },
+                    onFailure = { err ->
+                        val aiErr = err as? AiError
+                        if (aiErr is AiError.Cancelled) return@fold
+                        showTestStatus(
+                            (aiErr?.userMessage ?: "获取失败") + "；也可以手动填写模型名",
+                            StatusTone.ERROR,
+                        )
+                    },
+                )
+            }
+        }
+    }
+
+    private fun showModelPickerDialog(models: List<String>) {
+        val current = aiModelInput?.text?.toString()?.trim().orEmpty()
+        val themeRes = if (isDarkTheme) {
+            android.R.style.Theme_Material_Dialog_Alert
+        } else {
+            android.R.style.Theme_Material_Light_Dialog_Alert
+        }
+        AlertDialog.Builder(this, themeRes)
+            .setTitle("选择模型")
+            .setSingleChoiceItems(models.toTypedArray(), models.indexOf(current)) { dialog, which ->
+                aiModelInput?.setText(models[which])
+                persistAiInputs(clearBlankKey = false)
+                dialog.dismiss()
+            }
+            .show()
     }
 
     private fun setTestRunning(running: Boolean) {
@@ -992,6 +1056,7 @@ class SetupActivity : Activity() {
     }
 
     private companion object {
+        const val MODEL_HINT = "点「获取模型列表」选择，或手动填写"
         const val MAX_CONTENT_WIDTH_DP = 520f
         const val FUZZY_PINYIN_DESC = "z/zh、c/ch、s/sh、n/l、前后鼻音"
         const val COLOR_ERROR_LIGHT = 0xFFB42318.toInt()
