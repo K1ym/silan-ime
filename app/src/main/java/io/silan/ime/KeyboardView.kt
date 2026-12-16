@@ -58,6 +58,7 @@ class KeyboardView(
     private var padBottom = dp(FeelDimens.PHONE_PORTRAIT_PAD_BOTTOM_DP)
 
     private var placed: List<PlacedKey> = emptyList()
+    private var splitGeom: SplitGeometry? = null
     private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
     private val keyBorder = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
     private val text = Paint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.CENTER }
@@ -134,7 +135,17 @@ class KeyboardView(
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) = layoutKeys()
 
+    private fun splitLayoutParams(): SplitLayoutParams? = layoutSpec.split?.let {
+        SplitLayoutParams(
+            maxHalfWidth = dp(it.maxHalfWidthDp),
+            minCenterGap = dp(it.minCenterGapDp),
+            baseUnits = it.baseUnits,
+        )
+    }
+
     private fun layoutKeys() {
+        val splitParams = splitLayoutParams()
+        splitGeom = splitParams?.let { computeSplitGeometry(width.toFloat(), padX, it) }
         placed = layoutKeyRows(
             rows = rows,
             width = width.toFloat(),
@@ -143,18 +154,26 @@ class KeyboardView(
             gapY = gapY,
             padX = padX,
             padTop = padTop,
+            split = splitParams,
         )
     }
 
-    private fun hitTestConfig(): HitTestConfig = HitTestConfig(
-        keyboardLeft = padX,
-        keyboardRight = (width - padX).coerceAtLeast(padX),
-        maxVerticalGapReach = gapY,
-        bottomRowTopAllowance = dp(FeelDimens.HIT_BOTTOM_ROW_TOP_ALLOWANCE_DP),
-        topEdgeTolerance = dp(FeelDimens.HIT_TOP_EDGE_TOLERANCE_DP),
-        bottomEdgeTolerance = dp(FeelDimens.HIT_BOTTOM_EDGE_TOLERANCE_DP),
-        outerHorizontalTolerance = dp(FeelDimens.HIT_OUTER_HORIZONTAL_TOLERANCE_DP),
-    )
+    private fun hitTestConfig(): HitTestConfig {
+        val geom = splitGeom
+        val innerTol = layoutSpec.split?.let { dp(it.innerEdgeToleranceDp) } ?: 0f
+        return HitTestConfig(
+            keyboardLeft = padX,
+            keyboardRight = (width - padX).coerceAtLeast(padX),
+            maxVerticalGapReach = gapY,
+            bottomRowTopAllowance = dp(FeelDimens.HIT_BOTTOM_ROW_TOP_ALLOWANCE_DP),
+            topEdgeTolerance = dp(FeelDimens.HIT_TOP_EDGE_TOLERANCE_DP),
+            bottomEdgeTolerance = dp(FeelDimens.HIT_BOTTOM_EDGE_TOLERANCE_DP),
+            outerHorizontalTolerance = dp(FeelDimens.HIT_OUTER_HORIZONTAL_TOLERANCE_DP),
+            splitCenterGapLeft = geom?.leftEnd,
+            splitCenterGapRight = geom?.rightStart,
+            splitInnerTolerance = innerTol,
+        )
+    }
 
     override fun onDraw(canvas: Canvas) {
         val skinStyle = palette.style
@@ -219,7 +238,7 @@ class KeyboardView(
             when (k.code) {
                 "shift" -> drawIcon(canvas, rect, if (capsOn) palette.ink else palette.fnInk, shiftPath, filled = capsOn)
                 "del" -> drawIcon(canvas, rect, palette.fnInk, deletePath, filled = false)
-                "space" -> drawSpaceKey(canvas, rect)
+                "space" -> drawSpaceKey(canvas, rect, isActive = isPressed)
                 else -> {
                     val label = labelOf(k)
                     val isReturn = k.code == "ret"
@@ -257,8 +276,8 @@ class KeyboardView(
         }
     }
 
-    private fun drawSpaceKey(canvas: Canvas, rect: KeyRect) {
-        if (inSpaceCursorDrag) {
+    private fun drawSpaceKey(canvas: Canvas, rect: KeyRect, isActive: Boolean) {
+        if (inSpaceCursorDrag && isActive) {
             text.typeface = ImeTypefaces.medium
             text.textSize = sp(FeelDimens.KEY_FN_TEXT_SIZE_SP)
             text.color = palette.hintInk
