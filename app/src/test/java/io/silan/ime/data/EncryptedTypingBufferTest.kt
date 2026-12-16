@@ -130,7 +130,8 @@ class EncryptedTypingBufferTest {
     @Test
     fun excludingPackageImmediatelyPurgesOnlyThatAppsPendingRecords() {
         val file = File(tempFolder.root, EncryptedTypingBuffer.BUFFER_FILE_NAME)
-        val buffer = EncryptedTypingBuffer(file = file, cipher = JvmAesGcmCipher())
+        val now = AtomicLong(1_765_867_200_000L)
+        val buffer = EncryptedTypingBuffer(file = file, cipher = JvmAesGcmCipher(), clockMs = { now.get() })
 
         buffer.append(sampleEvent("wx-1", pkg = "com.tencent.mm", appLabel = "微信"))
         buffer.append(sampleEvent("lark-1", pkg = "com.ss.android.lark", appLabel = "飞书"))
@@ -174,11 +175,12 @@ class EncryptedTypingBufferTest {
     fun recoversCleanlyFromCorruptLinesOnDisk() {
         val file = File(tempFolder.root, EncryptedTypingBuffer.BUFFER_FILE_NAME)
         val cipher = JvmAesGcmCipher()
-        val buffer1 = EncryptedTypingBuffer(file = file, cipher = cipher)
+        val now = AtomicLong(1_765_867_200_000L)
+        val buffer1 = EncryptedTypingBuffer(file = file, cipher = cipher, clockMs = { now.get() })
         buffer1.append(sampleEvent("good-1"))
         file.appendText("corrupt-line-without-prefix\nv1:not-valid-ciphertext\n", StandardCharsets.UTF_8)
 
-        val buffer2 = EncryptedTypingBuffer(file = file, cipher = cipher)
+        val buffer2 = EncryptedTypingBuffer(file = file, cipher = cipher, clockMs = { now.get() })
         val items = buffer2.snapshotAll()
         assertEquals(1, items.size)
         assertEquals("good-1", items[0].clientEventId)

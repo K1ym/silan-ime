@@ -105,6 +105,7 @@ class TypingDataUploaderTest {
             SilanAuthClient.SCOPE_IME_ASSIST,
             SilanAuthClient.SCOPE_IME_MEMORY_WRITE,
         ),
+        tokenTtlMs: Long = 3_600_000L,
     ) {
         val baseUrl = server.url("/").toString().trimEnd('/')
         secretStore.writeSilanAccessToken("dpop_tok_valid")
@@ -113,7 +114,7 @@ class TypingDataUploaderTest {
             environmentId = "env_test",
             environmentName = "MacBook Pro",
             grantedScopes = scopes,
-            tokenExpiresAtMs = nowMs.get() + 3_600_000L,
+            tokenExpiresAtMs = nowMs.get() + tokenTtlMs,
         )
         pairingPrefs.setTypingDataSyncEnabled(true)
     }
@@ -234,6 +235,7 @@ class TypingDataUploaderTest {
 
     @Test
     fun exponentialBackoffProgresses1m5m15m60mAndResetsOnSuccess() {
+        pairAndEnableSync(tokenTtlMs = 24L * 3_600_000L)
         for (i in 1..5) buffer.append(sampleEvent("f-$i"))
         val expectedDelays = listOf(60_000L, 300_000L, 900_000L, 3_600_000L, 3_600_000L)
 
