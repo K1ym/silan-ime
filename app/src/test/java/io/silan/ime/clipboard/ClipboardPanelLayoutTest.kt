@@ -44,11 +44,13 @@ class ClipboardPanelLayoutTest {
     }
 
     @Test
-    fun defaultIdleToolbarContainsClipboardEditAndSettingsInOrder() {
+    fun defaultIdleToolbarContainsAllFiveItemsInBoardOrder() {
         assertEquals(
             listOf(
                 IdleToolbarItemId.CLIPBOARD,
+                IdleToolbarItemId.EMOJI,
                 IdleToolbarItemId.EDIT,
+                IdleToolbarItemId.PHRASES,
                 IdleToolbarItemId.SETTINGS,
             ),
             IdleToolbarItem.DEFAULT_ITEMS.map { it.id },
