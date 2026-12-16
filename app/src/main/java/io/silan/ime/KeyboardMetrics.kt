@@ -35,7 +35,7 @@ fun resolveKeyboardLayoutSpec(
             bottomPadDp = FeelDimens.TABLET_LANDSCAPE_BOTTOM_PAD_DP,
         )
         isTablet -> KeyboardLayoutSpec(
-            maxWidthDp = FeelDimens.TABLET_MAX_WIDTH_DP,
+            maxWidthDp = null,
             rowHeightDp = FeelDimens.TABLET_PORTRAIT_ROW_HEIGHT_DP,
             gapXDp = FeelDimens.TABLET_PORTRAIT_GAP_X_DP,
             gapYDp = FeelDimens.TABLET_PORTRAIT_GAP_Y_DP,

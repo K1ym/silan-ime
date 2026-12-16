@@ -54,7 +54,7 @@ class KeyboardMetricsTest {
         val tabletPortrait = resolveKeyboardLayoutSpec(smallestScreenWidthDp = 800, isLandscape = false)
         val tabletLandscape = resolveKeyboardLayoutSpec(smallestScreenWidthDp = 800, isLandscape = true)
 
-        assertEquals(580f, tabletPortrait.maxWidthDp)
+        assertNull(tabletPortrait.maxWidthDp)
         assertEquals(FeelDimens.TABLET_PORTRAIT_ROW_HEIGHT_DP, tabletPortrait.rowHeightDp, 0f)
         assertEquals(FeelDimens.TABLET_PORTRAIT_CANDIDATE_BAR_HEIGHT_DP, tabletPortrait.candidateBarHeightDp, 0f)
         assertTrue(tabletPortrait.rowHeightDp > phonePortrait.rowHeightDp)
@@ -72,7 +72,7 @@ class KeyboardMetricsTest {
         val sw600Port = resolveKeyboardLayoutSpec(smallestScreenWidthDp = 600, isLandscape = false)
         assertNull(sw599Port.maxWidthDp)
         assertEquals(FeelDimens.PHONE_PORTRAIT_ROW_HEIGHT_DP, sw599Port.rowHeightDp, 0f)
-        assertEquals(FeelDimens.TABLET_MAX_WIDTH_DP, sw600Port.maxWidthDp)
+        assertNull(sw600Port.maxWidthDp)
         assertEquals(FeelDimens.TABLET_PORTRAIT_ROW_HEIGHT_DP, sw600Port.rowHeightDp, 0f)
 
         val sw599Land = resolveKeyboardLayoutSpec(smallestScreenWidthDp = 599, isLandscape = true)

@@ -111,9 +111,24 @@ class CandidateBar(
         setPadding(gapStart, 0, dp(FeelDimens.CANDIDATE_HINT_GAP_DP), 0)
     }
 
-    // Reserved right-side slot for future voice/mic action button; stays hidden until voice ships.
+    // Right-side slot: our own IME switcher when the system's IME navigation bar is hidden; later also voice.
     private val rightActionSlot = FrameLayout(context).apply {
         visibility = View.GONE
+    }
+    private val switcher = ImageView(context).apply {
+        setImageResource(R.drawable.ic_ime_switch)
+        imageTintList = android.content.res.ColorStateList.valueOf(palette.ink2)
+        contentDescription = "切换输入法"
+        scaleType = ImageView.ScaleType.FIT_CENTER
+        val pad = dp((FeelDimens.CANDIDATE_MARK_TOUCH_DP - FeelDimens.CANDIDATE_MARK_SIZE_DP) * 0.5f)
+        setPadding(pad, pad, pad, pad)
+    }
+
+    /** Shows our IME switcher button; [onTap] switches to the next IME, [onLongPress] opens the picker. */
+    fun setImeSwitcher(visible: Boolean, onTap: () -> Unit = {}, onLongPress: () -> Unit = {}) {
+        switcher.setOnClickListener { onTap() }
+        switcher.setOnLongClickListener { onLongPress(); true }
+        rightActionSlot.visibility = if (visible) View.VISIBLE else View.GONE
     }
 
     private val list = LinearLayout(context).apply {
@@ -147,6 +162,7 @@ class CandidateBar(
         idle.addView(mark, LayoutParams(markBox, markBox))
         idle.addView(status, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
         idle.addView(rightActionSlot, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
+        rightActionSlot.addView(switcher, FrameLayout.LayoutParams(markBox, markBox))
 
         candInner.addView(idle, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
         candInner.addView(scroller, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))

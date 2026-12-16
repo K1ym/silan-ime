@@ -11,6 +11,7 @@ import android.view.KeyEvent
 import android.view.View
 import android.view.WindowInsets
 import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputMethodManager
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import io.silan.ime.rime.Keysym
@@ -176,6 +177,18 @@ class SilanImeService : InputMethodService() {
         applyBottomPadding()
     }
 
+    // Android 16 lets an IME hide the IME navigation bar (back + switcher buttons) by hiding captionBar
+    // insets; the IME must then offer its own switcher. Back still works through the system back gesture.
+    private fun hideSystemImeNavBar() {
+        val hidden = Build.VERSION.SDK_INT >= 36 &&
+            window?.window?.insetsController?.hide(WindowInsets.Type.captionBar()) != null
+        bar?.setImeSwitcher(
+            visible = hidden && shouldOfferSwitchingToNextInputMethod(),
+            onTap = { switchToNextInputMethod(false) },
+            onLongPress = { (getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager).showInputMethodPicker() },
+        )
+    }
+
     private fun bottomInsetPx() = bottomPadPx + maxOf(navInsetBottomPx, imeNavBarPx)
 
     private fun applyBottomPadding() {
@@ -233,6 +246,7 @@ class SilanImeService : InputMethodService() {
             FeelPrefs.recordKeyboardOpen(this)
         }
         applyLayoutSpec(resources.configuration)
+        hideSystemImeNavBar()
         watchImeNavBar()
         popupOverlay?.clearAll()
         if (RimeEngine.ready) Rime.clearComposition()
