@@ -2,6 +2,7 @@ package io.silan.ime.ai
 
 import okhttp3.Call
 import okhttp3.MediaType.Companion.toMediaType
+import io.silan.ime.pairing.SilanNetworkPolicy
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
@@ -585,6 +586,7 @@ class OpenAiCompatBackend(
         private val SHARED_CLIENT: OkHttpClient by lazy {
             OkHttpClient.Builder()
                 .retryOnConnectionFailure(false)
+                .addNetworkInterceptor(SilanNetworkPolicy.cleartextGuard)
                 .build()
         }
 

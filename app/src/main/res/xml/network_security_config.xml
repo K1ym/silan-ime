@@ -1,15 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-  Android's network-security-config XML only accepts exact hostnames or literal IPs and cannot
-  express private CIDR ranges (10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 100.64.0.0/10).
-  Keep cleartext disabled globally so API keys and public traffic always require HTTPS, and allow
-  cleartext only for loopback and mDNS *.local hosts that Android can express safely.
+  Silan LAN/tailnet pairing URLs are http://<private-ip>:<port>, and this XML cannot express
+  private CIDR ranges. Cleartext is therefore permitted here and restricted to private/local hosts
+  by SilanNetworkPolicy.cleartextGuard on every OkHttpClient in the app.
 -->
 <network-security-config>
-    <base-config cleartextTrafficPermitted="false" />
-    <domain-config cleartextTrafficPermitted="true">
-        <domain includeSubdomains="false">localhost</domain>
-        <domain includeSubdomains="false">127.0.0.1</domain>
-        <domain includeSubdomains="true">local</domain>
-    </domain-config>
+    <base-config cleartextTrafficPermitted="true" />
 </network-security-config>

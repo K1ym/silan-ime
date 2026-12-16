@@ -1,6 +1,7 @@
 package io.silan.ime.voice
 
 import okhttp3.Call
+import io.silan.ime.pairing.SilanNetworkPolicy
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
@@ -560,6 +561,7 @@ class VoiceModelDownloader(
                 .writeTimeout(30, TimeUnit.SECONDS)
                 .followRedirects(true)
                 .followSslRedirects(true)
+                .addNetworkInterceptor(SilanNetworkPolicy.cleartextGuard)
                 .build()
         }
 

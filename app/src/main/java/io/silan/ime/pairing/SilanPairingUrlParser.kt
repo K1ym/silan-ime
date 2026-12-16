@@ -1,7 +1,9 @@
 package io.silan.ime.pairing
 
 import okhttp3.HttpUrl
+import okhttp3.Interceptor
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import java.io.IOException
 import java.net.Inet4Address
 import java.net.Inet6Address
 import java.net.InetAddress
@@ -71,6 +73,15 @@ sealed class SilanPairingParseResult {
 
 /** Enforces that cleartext `http://` is only permitted for loopback, LAN (RFC 1918 / .local), and tailnet ranges. */
 object SilanNetworkPolicy {
+    /** Cleartext is allowed app-wide (Android can't express CIDR ranges), so every client enforces it here. */
+    val cleartextGuard: Interceptor = Interceptor { chain ->
+        val req = chain.request()
+        if (!req.url.isHttps && !isCleartextAllowedHost(req.url.host)) {
+            throw IOException("Cleartext HTTP is not allowed for public hosts")
+        }
+        chain.proceed(req)
+    }
+
     fun isCleartextAllowedUrl(url: String): Boolean {
         val parsed = url.trim().toHttpUrlOrNull() ?: return false
         return parsed.isHttps || isCleartextAllowedHost(parsed.host)
