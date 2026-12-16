@@ -49,31 +49,25 @@ if [[ "$(cat "$LEX_SRC/.rev" 2>/dev/null)" != "$LEX_REV" ]]; then
   echo "$LEX_REV" > "$LEX_SRC/.rev"
 fi
 
-# Rime base data (LGPL-3.0, replaceable asset files) + generated Silan dictionaries.
+# Generated Silan dictionaries + self-maintained Rime configs/scripts (zero LGPL assets).
 D="$ROOT/app/src/main/assets/rime"
 mkdir -p "$D"
-DATA=(
-  "rime-prelude cdda3e9a58eb8e980004c69daecd7692df48c02b default.yaml"
-  "rime-prelude cdda3e9a58eb8e980004c69daecd7692df48c02b key_bindings.yaml"
-  "rime-prelude cdda3e9a58eb8e980004c69daecd7692df48c02b punctuation.yaml"
-  "rime-prelude cdda3e9a58eb8e980004c69daecd7692df48c02b symbols.yaml"
-  "rime-essay aacf6d4b09294574231b56630584b62707c5aa27 essay.txt"
-)
 
 SCRIPT_HASH=$(python3 -c "import hashlib,pathlib; print(hashlib.sha256(pathlib.Path('$ROOT/scripts/build-lexicon.py').read_bytes()).hexdigest())")
-ASSET_REV="${DATA[*]} | $LEX_REV | build-lexicon=$SCRIPT_HASH"
+ASSET_REV="lex=$LEX_REV | build-lexicon=$SCRIPT_HASH"
 
-# Re-download / rebuild generated assets only when pinned revisions or converter change.
+# Rebuild generated dictionaries only when pinned revisions or converter change.
 if [[ "$(cat "$D/.rev" 2>/dev/null)" != "$ASSET_REV" ]]; then
   # Clean inside $D without deleting $D itself (may be a cache symlink on Colab).
   find "$D/" -mindepth 1 -maxdepth 1 -delete
-  for entry in "${DATA[@]}"; do
-    read -r repo rev file <<<"$entry"
-    curl -fsSL --retry 5 "https://raw.githubusercontent.com/rime/$repo/$rev/$file" -o "$D/$file"
-  done
   python3 "$ROOT/scripts/build-lexicon.py" --src "$LEX_SRC" --out "$D"
   echo "$ASSET_REV" > "$D/.rev"
 fi
 
 cp "$ROOT/app/src/main/rime/"*.yaml "$D/"
+shopt -s nullglob
+lua_files=("$ROOT/app/src/main/rime/"*.lua)
+if (( ${#lua_files[@]} > 0 )); then
+  cp "${lua_files[@]}" "$D/"
+fi
 echo "deps ready"

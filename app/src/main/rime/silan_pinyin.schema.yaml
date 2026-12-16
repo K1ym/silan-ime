@@ -88,12 +88,10 @@ english:
   initial_quality: 1.0
 
 punctuator:
-  import_preset: symbols
+  import_preset: default
 
 key_binder:
   bindings: []
 
 recognizer:
   import_preset: default
-  patterns:
-    punct: "^/([0-9]+[a-z]*|[a-z]+)$"
