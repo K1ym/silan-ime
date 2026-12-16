@@ -48,6 +48,12 @@ data class AiTimeoutPolicy(
             chunkReadMs = 5_000L,
             totalMs = 15_000L,
         )
+        val VOICE_POLISH = AiTimeoutPolicy(
+            connectMs = 2_000L,
+            ttftMs = 2_200L,
+            chunkReadMs = 2_000L,
+            totalMs = 4_500L,
+        )
         val HEALTH_CHECK = AiTimeoutPolicy(
             connectMs = 3_000L,
             ttftMs = 6_000L,
@@ -82,6 +88,7 @@ class OpenAiCompatBackend(
         REWRITE,
         COMPLETE,
         ASK_SILAN,
+        VOICE_POLISH,
         HEALTH_CHECK,
     }
 
@@ -102,6 +109,7 @@ class OpenAiCompatBackend(
             is AiTaskRequest.Rewrite -> TaskKind.REWRITE
             is AiTaskRequest.Complete -> TaskKind.COMPLETE
             is AiTaskRequest.AskSilan -> TaskKind.ASK_SILAN
+            is AiTaskRequest.VoicePolish -> TaskKind.VOICE_POLISH
         }
         val prompt = PromptBuilder.build(request)
         val meta = buildMetricMeta(request)
@@ -109,6 +117,7 @@ class OpenAiCompatBackend(
             is AiTaskRequest.Rewrite -> { raw -> AiOutputSanitizer.sanitize(raw, request.selectedText) }
             is AiTaskRequest.Complete -> { raw -> AiOutputSanitizer.sanitizeCompletion(raw, request.prefixBeforeCursor) }
             is AiTaskRequest.AskSilan -> { raw -> AiOutputSanitizer.sanitize(raw, originalText = null) }
+            is AiTaskRequest.VoicePolish -> { raw -> AiOutputSanitizer.sanitize(raw, request.rawTranscript) }
         }
         return executeStreaming(
             kind = kind,
@@ -463,6 +472,7 @@ class OpenAiCompatBackend(
         TaskKind.REWRITE -> AiTimeoutPolicy.REWRITE
         TaskKind.COMPLETE -> AiTimeoutPolicy.COMPLETE
         TaskKind.ASK_SILAN -> AiTimeoutPolicy.ASK_SILAN
+        TaskKind.VOICE_POLISH -> AiTimeoutPolicy.VOICE_POLISH
         TaskKind.HEALTH_CHECK -> AiTimeoutPolicy.HEALTH_CHECK
     }
 
@@ -486,6 +496,12 @@ class OpenAiCompatBackend(
             inputChars = request.instruction.length +
                 (request.selectedText?.length ?: 0) +
                 (request.quotedClipboard?.length ?: 0),
+        )
+        is AiTaskRequest.VoicePolish -> MetricMeta(
+            taskType = "voice_polish",
+            action = null,
+            scene = request.context.scene.metricTag,
+            inputChars = request.rawTranscript.length,
         )
     }
 

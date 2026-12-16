@@ -22,9 +22,9 @@ object AiOutputSanitizer {
         "^```([\\s\\S]*?)```\\s*$",
     )
 
-    // Matches explicit meta-preambles like "改写如下：", "好的，润色结果：\n", "回复如下："
+    // Matches explicit meta-preambles like "改写如下：", "好的，润色结果：\n", "回复如下：", "整理如下："
     private val META_PREAMBLE_REGEX = Regex(
-        "^(?:(?:好的|没问题|当然|可以)[，,、！!\\s]*)?(?:以下(?:是|为您(?:提供)?的)?)?(?:改写|润色|翻译|缩短|回复|草稿|续写)(?:后的内容|结果|内容|版本)?(?:如下)?[：:]\\s*\\r?\\n?",
+        "^(?:(?:好的|没问题|当然|可以)[，,、！!\\s]*)?(?:以下(?:是|为您(?:提供)?的)?)?(?:改写|润色|整理|翻译|缩短|回复|草稿|续写)(?:后的内容|结果|内容|版本)?(?:如下)?[：:]\\s*\\r?\\n?",
     )
 
     // Matches "好的：\n..." or "没问题\n..." when clearly separated from body by colon or newline,
@@ -34,7 +34,7 @@ object AiOutputSanitizer {
     )
 
     private val ASSIST_PREAMBLE_REGEX = Regex(
-        "^(?:(?:好的|没问题|当然)[，,！!\\s]*)?(?:我来帮你|为你|帮您)(?:改写|润色|翻译|缩短|起草|写)[^：:\\r\\n]*[：:]\\s*\\r?\\n?",
+        "^(?:(?:好的|没问题|当然)[，,！!\\s]*)?(?:我来帮你|为你|帮您)(?:改写|润色|整理|翻译|缩短|起草|写)[^：:\\r\\n]*[：:]\\s*\\r?\\n?",
     )
 
     private val QUOTE_PAIRS: List<Pair<Char, Char>> = listOf(
@@ -93,6 +93,30 @@ object AiOutputSanitizer {
 
         // If overlap stripping left only leading punctuation-less space or empty, keep single space only when needed.
         return text.trimEnd()
+    }
+
+    const val VOICE_POLISH_LENGTH_RATIO_CAP = 2.5
+    const val VOICE_POLISH_LENGTH_SLACK_CHARS = 40
+
+    /**
+     * Returns true when [polished] expanded abnormally relative to [rawTranscript]
+     * (`polished.length > max(raw * 2.5, raw + 40)`), indicating hallucination or answering a question.
+     */
+    fun isVoicePolishLengthExcessive(polished: String, rawTranscript: String): Boolean {
+        val rawLen = rawTranscript.trim().length
+        val cap = maxOf(rawLen * VOICE_POLISH_LENGTH_RATIO_CAP, (rawLen + VOICE_POLISH_LENGTH_SLACK_CHARS).toDouble())
+        return polished.length.toDouble() > cap
+    }
+
+    /**
+     * Cleans VoicePolish output using [sanitize] and applies the empty + anti-bloat guard.
+     * Returns null when the output should be discarded in favor of [rawTranscript].
+     */
+    fun sanitizeVoicePolish(raw: String, rawTranscript: String): String? {
+        val cleaned = sanitize(raw, originalText = rawTranscript)
+        if (cleaned.isBlank()) return null
+        if (isVoicePolishLengthExcessive(cleaned, rawTranscript)) return null
+        return cleaned
     }
 
     internal fun stripThoughtBlocks(input: String): String {

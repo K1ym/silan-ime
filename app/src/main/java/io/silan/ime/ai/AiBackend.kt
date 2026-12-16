@@ -95,6 +95,15 @@ sealed interface AiTaskRequest {
         override fun toString(): String =
             "AskSilan(id=$clientRequestId, instructionChars=${instruction.length}, selectedChars=${selectedText?.length ?: 0}, hasClipboard=${!quotedClipboard.isNullOrEmpty()}, makeShorter=$makeShorter)"
     }
+
+    data class VoicePolish(
+        override val context: AiEditorContext,
+        override val clientRequestId: String,
+        val rawTranscript: String,
+    ) : AiTaskRequest {
+        override fun toString(): String =
+            "VoicePolish(id=$clientRequestId, chars=${rawTranscript.length})"
+    }
 }
 
 data class AiEditorContext(

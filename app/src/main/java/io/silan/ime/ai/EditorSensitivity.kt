@@ -30,7 +30,7 @@ data class EditorSignal(
  * before any prompt is constructed.
  */
 object EditorSensitivity {
-    // Context hard caps (Section 3.1)
+    // Context hard caps (Section 3.1 & Voice M4 Section 6.2)
     const val MAX_SELECTED_TEXT_CHARS = 1000
     const val REWRITE_BEFORE_MAX_CHARS = 100
     const val REWRITE_AFTER_MAX_CHARS = 100
@@ -38,6 +38,7 @@ object EditorSensitivity {
     const val ASK_BEFORE_MAX_CHARS = 400
     const val ASK_AFTER_MAX_CHARS = 100
     const val ASK_CLIPBOARD_MAX_CHARS = 400
+    const val VOICE_POLISH_MAX_TRANSCRIPT_CHARS = 2000
 
     /** EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING (API 26+, safe int bitmask on all SDKs). */
     const val FLAG_NO_PERSONALIZED_LEARNING = 0x01000000
@@ -185,12 +186,53 @@ object EditorSensitivity {
         signal: EditorSignal,
         extraBlockedPackages: Set<String> = emptySet(),
     ): Boolean {
+        if (isVoiceBlocked(signal, extraBlockedPackages)) return true
+        if (isIncognito(signal)) return true
+        return false
+    }
+
+    /** True when the host editor requested incognito / no-personalized-learning mode. */
+    fun isIncognito(info: EditorInfo?): Boolean =
+        info != null && isIncognito(EditorSignal.from(info))
+
+    fun isIncognito(signal: EditorSignal): Boolean =
+        (signal.imeOptions and FLAG_NO_PERSONALIZED_LEARNING) != 0
+
+    /**
+     * Hard block for ALL voice input (local ASR + mic button hidden).
+     * Fails closed on null, password fields, password managers/authenticators, and sensitive hints/labels.
+     * Incognito editors remain allowed for on-device offline ASR only (see [isVoicePolishAllowed]).
+     */
+    fun isVoiceBlocked(info: EditorInfo?): Boolean {
+        if (info == null) return true
+        return isVoiceBlocked(EditorSignal.from(info))
+    }
+
+    fun isVoiceAllowedForEditor(info: EditorInfo?): Boolean = !isVoiceBlocked(info)
+
+    fun isVoiceBlocked(
+        signal: EditorSignal,
+        extraBlockedPackages: Set<String> = emptySet(),
+    ): Boolean {
         if (isPasswordInputType(signal.inputType)) return true
-        if ((signal.imeOptions and FLAG_NO_PERSONALIZED_LEARNING) != 0) return true
         if (isSensitivePackage(signal.packageName, extraBlockedPackages)) return true
         if (hasSensitiveHintOrLabel(signal.hintText) || hasSensitiveHintOrLabel(signal.label)) return true
         return false
     }
+
+    /**
+     * Gate for cloud AI voice polish after on-device ASR finishes.
+     * Excludes everything in [isVoiceBlocked] AND incognito editors (`IME_FLAG_NO_PERSONALIZED_LEARNING`).
+     */
+    fun isVoicePolishAllowed(info: EditorInfo?): Boolean {
+        if (info == null) return false
+        return isVoicePolishAllowed(EditorSignal.from(info))
+    }
+
+    fun isVoicePolishAllowed(
+        signal: EditorSignal,
+        extraBlockedPackages: Set<String> = emptySet(),
+    ): Boolean = !isVoiceBlocked(signal, extraBlockedPackages) && !isIncognito(signal)
 
     /** Stricter guard for automatic sentence completion (Task 3). */
     fun isCompletionBlocked(info: EditorInfo?): Boolean {
