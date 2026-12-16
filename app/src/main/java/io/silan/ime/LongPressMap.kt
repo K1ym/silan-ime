@@ -74,6 +74,8 @@ object LongPressMap {
         "b" to listOf(";", ":"),
         "n" to listOf("!", "?"),
         "m" to listOf("?", "!", "."),
+        // Email / URL bottom row domain key
+        ".com" to listOf(".cn", ".net", ".org", ".io"),
     )
 
     fun optionsFor(keyCode: String, zh: Boolean): List<String> =

@@ -247,7 +247,7 @@ class KeyboardView(
                     text.textSize = sp(
                         when {
                             isReturn -> FeelDimens.KEY_RETURN_TEXT_SIZE_SP
-                            k.fn -> FeelDimens.KEY_FN_TEXT_SIZE_SP
+                            k.fn || label.length > 1 -> FeelDimens.KEY_FN_TEXT_SIZE_SP
                             else -> FeelDimens.KEY_LETTER_TEXT_SIZE_SP
                         },
                     )

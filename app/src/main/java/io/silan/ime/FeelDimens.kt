@@ -81,12 +81,14 @@ object FeelDimens {
     const val HINT_MARGIN_TOP_DP = 3f
     const val HINT_MARGIN_END_DP = 4f
     const val LONG_PRESS_ITEM_WIDTH_DP = 42f
+    const val LONG_PRESS_MULTI_CHAR_ITEM_WIDTH_DP = 52f
     const val LONG_PRESS_ITEM_HEIGHT_DP = 44f
     const val LONG_PRESS_STRIP_PAD_DP = 5f
     const val LONG_PRESS_STRIP_OFFSET_Y_DP = 6f
     const val LONG_PRESS_STRIP_CORNER_RADIUS_DP = 8f
     const val LONG_PRESS_ITEM_CORNER_RADIUS_DP = 5f
     const val LONG_PRESS_TEXT_SIZE_DP = 20f
+    const val LONG_PRESS_MULTI_CHAR_TEXT_SIZE_DP = 15f
     const val LONG_PRESS_SHADOW_RADIUS_DP = 6f
     const val LONG_PRESS_SHADOW_OFFSET_Y_DP = 2f
     const val LONG_PRESS_BORDER_WIDTH_DP = 1f

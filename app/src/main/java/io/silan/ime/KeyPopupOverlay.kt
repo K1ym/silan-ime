@@ -69,11 +69,17 @@ class KeyPopupOverlay(
 
     fun showLongPressStrip(options: List<String>, anchorInOverlay: KeyRect): Boolean {
         handler.removeCallbacks(hidePreviewRunnable)
+        val multiChar = options.any { it.length > 1 }
+        val cellWidthDp = if (multiChar) {
+            FeelDimens.LONG_PRESS_MULTI_CHAR_ITEM_WIDTH_DP
+        } else {
+            FeelDimens.LONG_PRESS_ITEM_WIDTH_DP
+        }
         val layout = computeLongPressStrip(
             options = options,
             anchor = anchorInOverlay,
             overlayWidth = width.toFloat(),
-            cellWidth = dp(FeelDimens.LONG_PRESS_ITEM_WIDTH_DP),
+            cellWidth = dp(cellWidthDp),
             cellHeight = dp(FeelDimens.LONG_PRESS_ITEM_HEIGHT_DP),
             stripPad = dp(FeelDimens.LONG_PRESS_STRIP_PAD_DP),
             offsetY = dp(FeelDimens.LONG_PRESS_STRIP_OFFSET_Y_DP),
@@ -217,7 +223,10 @@ class KeyPopupOverlay(
             shadowOffsetY = dp(FeelDimens.LONG_PRESS_SHADOW_OFFSET_Y_DP),
         )
 
-        textPaint.textSize = dp(FeelDimens.LONG_PRESS_TEXT_SIZE_DP)
+        val multiChar = strip.options.any { it.length > 1 }
+        textPaint.textSize = dp(
+            if (multiChar) FeelDimens.LONG_PRESS_MULTI_CHAR_TEXT_SIZE_DP else FeelDimens.LONG_PRESS_TEXT_SIZE_DP,
+        )
 
         for (i in strip.options.indices) {
             val cell = strip.cellRects[i]

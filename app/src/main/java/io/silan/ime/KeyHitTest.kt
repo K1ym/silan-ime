@@ -87,18 +87,119 @@ data class HitTestConfig(
     val splitInnerTolerance: Float = 0f,
 )
 
+enum class BottomRowVariant {
+    DEFAULT,
+    EMAIL,
+    URI,
+}
+
+/**
+ * Standard Android [android.text.InputType] bitmasks mirrored in pure Kotlin so field-type
+ * classification stays directly JVM-unit-testable.
+ */
+object InputTypeMasks {
+    const val MASK_CLASS = 0x0000000f
+    const val MASK_VARIATION = 0x00000ff0
+    const val CLASS_TEXT = 0x00000001
+    const val CLASS_NUMBER = 0x00000002
+    const val CLASS_PHONE = 0x00000003
+    const val VARIATION_URI = 0x00000010
+    const val VARIATION_EMAIL_ADDRESS = 0x00000020
+    const val VARIATION_PASSWORD = 0x00000080
+    const val VARIATION_VISIBLE_PASSWORD = 0x00000090
+    const val VARIATION_WEB_EMAIL_ADDRESS = 0x000000d0
+    const val VARIATION_WEB_PASSWORD = 0x000000e0
+    const val VARIATION_NUMBER_PASSWORD = 0x00000010
+}
+
+data class InputFieldProfile(
+    val startInSymbols: Boolean,
+    val startInZh: Boolean,
+    val isPassword: Boolean,
+    val bottomRowVariant: BottomRowVariant,
+)
+
+fun resolveInputFieldProfile(inputType: Int): InputFieldProfile {
+    val cls = inputType and InputTypeMasks.MASK_CLASS
+    val variation = inputType and InputTypeMasks.MASK_VARIATION
+    val isText = cls == InputTypeMasks.CLASS_TEXT
+    val isTextPassword = isText && (
+        variation == InputTypeMasks.VARIATION_PASSWORD ||
+            variation == InputTypeMasks.VARIATION_VISIBLE_PASSWORD ||
+            variation == InputTypeMasks.VARIATION_WEB_PASSWORD
+        )
+    val isNumberPassword = cls == InputTypeMasks.CLASS_NUMBER && variation == InputTypeMasks.VARIATION_NUMBER_PASSWORD
+    val isPassword = isTextPassword || isNumberPassword
+    val bottomRowVariant = if (!isText) {
+        BottomRowVariant.DEFAULT
+    } else {
+        when (variation) {
+            InputTypeMasks.VARIATION_EMAIL_ADDRESS,
+            InputTypeMasks.VARIATION_WEB_EMAIL_ADDRESS,
+            -> BottomRowVariant.EMAIL
+            InputTypeMasks.VARIATION_URI -> BottomRowVariant.URI
+            else -> BottomRowVariant.DEFAULT
+        }
+    }
+    val startInSymbols = cls == InputTypeMasks.CLASS_NUMBER || cls == InputTypeMasks.CLASS_PHONE
+    val startInZh = !(isPassword || bottomRowVariant != BottomRowVariant.DEFAULT)
+    return InputFieldProfile(
+        startInSymbols = startInSymbols,
+        startInZh = startInZh,
+        isPassword = isPassword,
+        bottomRowVariant = bottomRowVariant,
+    )
+}
+
 object Layouts {
     private const val FN_WEIGHT = 1.35f
     private const val RETURN_WEIGHT = 1.6f
+    private const val AUX_SPACE_WEIGHT = 2.8f
+    private const val COM_WEIGHT = 1.35f
     private const val SPLIT_DEL_WEIGHT = 1.65f
     private const val SPLIT_LEFT_SPACE_WEIGHT = 3.0f
     private const val SPLIT_RIGHT_SPACE_WEIGHT = 2.75f
+    private const val SPLIT_RIGHT_AUX_SPACE_WEIGHT = 1.45f
+    private const val SPLIT_COM_WEIGHT = 1.3f
 
     private fun letters(s: String) = s.map { Key(it.toString()) }
 
-    private fun bottom(symbolLabel: String, zh: Boolean, returnLabel: String): KeyRow {
-        val commaLabel = if (zh) "，" else ","
+    private fun bottom(
+        symbolLabel: String,
+        zh: Boolean,
+        returnLabel: String,
+        variant: BottomRowVariant = BottomRowVariant.DEFAULT,
+    ): KeyRow {
         val langLabel = if (zh) "中" else "英"
+        if (!zh && variant != BottomRowVariant.DEFAULT) {
+            val auxCode = if (variant == BottomRowVariant.EMAIL) "@" else "/"
+            return KeyRow(
+                keys = listOf(
+                    Key("sym", symbolLabel, FN_WEIGHT, fn = true),
+                    Key(auxCode),
+                    Key("space", "", AUX_SPACE_WEIGHT),
+                    Key(".com", ".com", COM_WEIGHT),
+                    Key("lang", langLabel, fn = true),
+                    Key("ret", returnLabel, RETURN_WEIGHT, fn = true),
+                ),
+                split = SplitRowSpec(
+                    leftKeys = listOf(
+                        Key("sym", symbolLabel, FN_WEIGHT, fn = true),
+                        Key(auxCode),
+                        Key("space", "", SPLIT_LEFT_SPACE_WEIGHT),
+                    ),
+                    rightKeys = listOf(
+                        Key("space", "", SPLIT_RIGHT_AUX_SPACE_WEIGHT),
+                        Key(".com", ".com", SPLIT_COM_WEIGHT),
+                        Key("lang", langLabel, fn = true),
+                        Key("ret", returnLabel, RETURN_WEIGHT, fn = true),
+                    ),
+                    leftAlign = SplitHalfAlign.STRETCH,
+                    rightAlign = SplitHalfAlign.STRETCH,
+                ),
+            )
+        }
+        val commaLabel = if (zh) "，" else ","
         return KeyRow(
             keys = listOf(
                 Key("sym", symbolLabel, FN_WEIGHT, fn = true),
@@ -124,7 +225,11 @@ object Layouts {
         )
     }
 
-    fun letters(zh: Boolean, returnLabel: String) = listOf(
+    fun letters(
+        zh: Boolean,
+        returnLabel: String,
+        bottomRowVariant: BottomRowVariant = BottomRowVariant.DEFAULT,
+    ) = listOf(
         KeyRow(
             keys = letters("qwertyuiop"),
             split = SplitRowSpec(
@@ -155,7 +260,7 @@ object Layouts {
                 rightAlign = SplitHalfAlign.OUTER,
             ),
         ),
-        bottom("123", zh, returnLabel),
+        bottom("123", zh, returnLabel, bottomRowVariant),
     )
 
     fun symbols(zh: Boolean, returnLabel: String): List<KeyRow> {

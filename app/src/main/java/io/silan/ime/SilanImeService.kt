@@ -5,7 +5,6 @@ import android.content.SharedPreferences
 import android.content.res.Configuration
 import android.inputmethodservice.InputMethodService
 import android.os.Build
-import android.text.InputType
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.View
@@ -52,6 +51,8 @@ class SilanImeService : InputMethodService() {
     private var caps = false
     private var composing = false
     private var gridExpanded = false
+    private var isPasswordField = false
+    private var bottomRowVariant = BottomRowVariant.DEFAULT
     private var showOnboardingHint = false
 
     override fun onCreate() {
@@ -286,10 +287,11 @@ class SilanImeService : InputMethodService() {
         collapseCandidateGrid(rewindPage = false, refreshAfter = false)
         if (RimeEngine.ready) Rime.clearComposition()
         composing = false
-        val cls = info.inputType and InputType.TYPE_MASK_CLASS
-        val variation = info.inputType and InputType.TYPE_MASK_VARIATION
-        symbols = cls == InputType.TYPE_CLASS_NUMBER || cls == InputType.TYPE_CLASS_PHONE
-        zh = !(cls == InputType.TYPE_CLASS_TEXT && variation in LATIN_VARIATIONS)
+        val profile = resolveInputFieldProfile(info.inputType)
+        symbols = profile.startInSymbols
+        zh = profile.startInZh
+        isPasswordField = profile.isPassword
+        bottomRowVariant = profile.bottomRowVariant
         caps = false
         refresh()
     }
@@ -357,11 +359,11 @@ class SilanImeService : InputMethodService() {
 
     private fun onKey(code: String) {
         val ic = currentInputConnection ?: return
-        val rime = zh && RimeEngine.ready
+        val rime = zh && !isPasswordField && RimeEngine.ready
         when (code) {
             "shift" -> caps = !caps
             "sym" -> { commitRaw(); symbols = !symbols }
-            "lang" -> { commitRaw(); zh = !zh; symbols = false }
+            "lang" -> { commitRaw(); if (!isPasswordField) zh = !zh; symbols = false }
             "del" -> if (composing) rimeKey(Keysym.BACKSPACE) else sendDownUpKeyEvents(KeyEvent.KEYCODE_DEL)
             "space" -> if (composing) rimeKey(Keysym.SPACE) else ic.commitText(" ", 1)
             "ret" -> if (composing) commitRaw() else enter()
@@ -458,7 +460,7 @@ class SilanImeService : InputMethodService() {
         }
         val keyboard = keyboard ?: return
         val label = returnLabel()
-        keyboard.rows = if (symbols) Layouts.symbols(zh, label) else Layouts.letters(zh, label)
+        keyboard.rows = if (symbols) Layouts.symbols(zh, label) else Layouts.letters(zh, label, bottomRowVariant)
         keyboard.upperCaseLabels = false
         keyboard.zhMode = zh
         keyboard.capsOn = caps
@@ -467,8 +469,8 @@ class SilanImeService : InputMethodService() {
         keyboard.invalidate()
 
         val bar = bar ?: return
-        val candidates = if (composing && RimeEngine.ready) Rime.candidates() else emptyArray()
-        val preedit = if (composing && RimeEngine.ready) Rime.preedit() else ""
+        val candidates = if (composing && !isPasswordField && RimeEngine.ready) Rime.candidates() else emptyArray()
+        val preedit = if (composing && !isPasswordField && RimeEngine.ready) Rime.preedit() else ""
         bar.show(candidates, preedit = preedit)
         bar.setOnboardingHint(if (showOnboardingHint) getString(R.string.idle_hint_open_settings) else null)
         bar.setStatus(if (RimeEngine.ready || !zh) "" else "正在准备词库…")
@@ -477,13 +479,5 @@ class SilanImeService : InputMethodService() {
 
     private companion object {
         const val PAGE_SIZE = 9 // matches menu/page_size in default.custom.yaml
-        val LATIN_VARIATIONS = setOf(
-            InputType.TYPE_TEXT_VARIATION_PASSWORD,
-            InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD,
-            InputType.TYPE_TEXT_VARIATION_WEB_PASSWORD,
-            InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS,
-            InputType.TYPE_TEXT_VARIATION_WEB_EMAIL_ADDRESS,
-            InputType.TYPE_TEXT_VARIATION_URI,
-        )
     }
 }
