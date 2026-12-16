@@ -24,7 +24,7 @@ class KeyboardOverlayScreenshotTest {
         )
         rig.afterLayout {
             it.keyboard.setPressedKeyForTest("e")
-            it.overlay.showKeyPreview("E", it.anchorInOverlay("e"))
+            it.overlay.showKeyPreview("e", it.anchorInOverlay("e"))
         }
         paparazzi.snapshot(rig.root)
     }

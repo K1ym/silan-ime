@@ -14,7 +14,7 @@ class KeyHitTestTest {
     private val gapX = FeelDimens.PHONE_PORTRAIT_GAP_X_DP * density
     private val gapY = FeelDimens.PHONE_PORTRAIT_GAP_Y_DP * density
     private val padX = FeelDimens.PHONE_PORTRAIT_PAD_X_DP * density
-    private val padY = FeelDimens.PHONE_PORTRAIT_PAD_Y_DP * density
+    private val padY = FeelDimens.PHONE_PORTRAIT_PAD_TOP_DP * density
     private val hysteresis = FeelDimens.HIT_MOVE_HYSTERESIS_DP * density
 
     private val config = HitTestConfig(

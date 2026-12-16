@@ -81,10 +81,12 @@ internal fun buildKeyboardRig(
     )
     val screenWidthPx = (formFactor.widthDp * density).toInt()
     val topOverflowPx = (FeelDimens.PREVIEW_TOP_OVERFLOW_DP * density).toInt()
+    val topBorderPx = (FeelDimens.KEYBOARD_TOP_BORDER_DP * density).toInt().coerceAtLeast(1)
+    val preeditHeightPx = if (state == BoardState.ZH_COMPOSING) (FeelDimens.PREEDIT_BAR_HEIGHT_DP * density).toInt() else 0
     val candidateBarHeightPx = (spec.candidateBarHeightDp * density).toInt()
-    val keyboardHeightPx = ((spec.padYDp * 2f + spec.rowHeightDp * 4f + spec.gapYDp * 3f) * density).toInt()
+    val keyboardHeightPx = ((spec.padTopDp + spec.padBottomDp + spec.rowHeightDp * 4f + spec.gapYDp * 3f) * density).toInt()
     val bottomPadPx = (spec.bottomPadDp * density).toInt()
-    val totalHeightPx = topOverflowPx + candidateBarHeightPx + keyboardHeightPx + bottomPadPx
+    val totalHeightPx = topOverflowPx + topBorderPx + preeditHeightPx + candidateBarHeightPx + keyboardHeightPx + bottomPadPx
 
     val bar = CandidateBar(
         context = context,
@@ -94,6 +96,7 @@ internal fun buildKeyboardRig(
         onMark = {},
     ).apply {
         maxWidthDp = spec.maxWidthDp
+        candidateRowHeightDp = spec.candidateBarHeightDp
     }
 
     val overlay = KeyPopupOverlay(context, palette)
@@ -107,7 +110,7 @@ internal fun buildKeyboardRig(
         popupOverlay = overlay
         layoutSpec = spec
         zhMode = true
-        upperCaseLabels = true
+        upperCaseLabels = false
         capsOn = false
         returnActive = false
     }
@@ -128,8 +131,13 @@ internal fun buildKeyboardRig(
             bar.show(
                 candidates = arrayOf("你好", "拟好", "尼好", "泥好", "你", "拟", "尼", "泥", "逆"),
                 hasMore = true,
+                preedit = "ni hao",
             )
         }
+    }
+
+    val topBorder = View(context).apply {
+        setBackgroundColor(palette.topBorder)
     }
 
     val column = LinearLayout(context).apply {
@@ -138,10 +146,17 @@ internal fun buildKeyboardRig(
         setBackgroundColor(palette.kb)
         setPadding(0, 0, 0, bottomPadPx)
         addView(
+            topBorder,
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                topBorderPx,
+            ),
+        )
+        addView(
             bar,
             LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
-                candidateBarHeightPx,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
             ),
         )
         addView(

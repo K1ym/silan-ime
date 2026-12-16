@@ -114,6 +114,11 @@ class LongPressMapTest {
         assertTrue(strip.stripRect.right <= overlayW - edgeMargin)
         // Primary option is the rightmost cell; alternates extend leftward inward.
         assertTrue(strip.cellRects[strip.defaultIndex].centerX > strip.cellRects[0].centerX)
+        // First and last cells sit symmetrically inside the strip padding.
+        assertEquals(8f, strip.cellRects.first().left - strip.stripRect.left, 0.01f)
+        assertEquals(8f, strip.stripRect.right - strip.cellRects.last().right, 0.01f)
+        assertEquals(8f, strip.cellRects.first().top - strip.stripRect.top, 0.01f)
+        assertEquals(8f, strip.stripRect.bottom - strip.cellRects.first().bottom, 0.01f)
     }
 
     @Test
