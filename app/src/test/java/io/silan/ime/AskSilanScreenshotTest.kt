@@ -14,6 +14,8 @@ import io.silan.ime.ai.AskSilanBarState
 import io.silan.ime.ai.AskSilanController
 import io.silan.ime.ai.AskSilanPanel
 import io.silan.ime.ai.AskSilanPanelState
+import io.silan.ime.ai.AskVoiceGuidance
+import io.silan.ime.ai.AskVoiceGuidanceAction
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -21,6 +23,9 @@ import org.junit.runners.Parameterized
 
 enum class AskSilanSnapshotCase(val id: String) {
     MENU("menu"),
+    HEARING("hearing"),
+    HEARING_CANCEL("hearing_cancel"),
+    MENU_VOICE_GUIDANCE("menu_voice_guidance"),
     INSTRUCTION_TYPING("instruction_typing"),
     DRAFT_READY("draft_ready"),
     MENU_CLIPBOARD_QUOTED("menu_clipboard_quoted"),
@@ -56,6 +61,7 @@ class AskSilanScreenshotTest(
         fun params(): List<Array<Any>> = buildList {
             val coreCases = listOf(
                 AskSilanSnapshotCase.MENU,
+                AskSilanSnapshotCase.HEARING,
                 AskSilanSnapshotCase.INSTRUCTION_TYPING,
                 AskSilanSnapshotCase.DRAFT_READY,
             )
@@ -66,6 +72,8 @@ class AskSilanScreenshotTest(
                     }
                 }
             }
+            add(arrayOf(BoardFormFactor.PHONE_PORTRAIT, BoardTheme.LIGHT, AskSilanSnapshotCase.HEARING_CANCEL))
+            add(arrayOf(BoardFormFactor.PHONE_PORTRAIT, BoardTheme.LIGHT, AskSilanSnapshotCase.MENU_VOICE_GUIDANCE))
             add(arrayOf(BoardFormFactor.PHONE_PORTRAIT, BoardTheme.LIGHT, AskSilanSnapshotCase.MENU_CLIPBOARD_QUOTED))
             add(arrayOf(BoardFormFactor.PHONE_PORTRAIT, BoardTheme.LIGHT, AskSilanSnapshotCase.SETUP_PROMPT))
         }
@@ -136,6 +144,71 @@ private fun buildAskSilanRig(
                     quotedClipboard = null,
                     quickCommands = AskSilanController.buildQuickCommands(AskFieldMode.DRAFT, hasClipboard = false),
                     backfillMode = AskBackfillMode.APPEND,
+                    voiceMicVisible = true,
+                ),
+            )
+        }
+        AskSilanSnapshotCase.HEARING -> {
+            bar.visibility = View.GONE
+            keyboard.visibility = View.GONE
+            panel.visibility = View.VISIBLE
+            panel.render(
+                AskSilanPanelState.Visible(
+                    stage = AskSilanPanelState.Visible.Stage.HEARING,
+                    scene = AppScene.CHAT,
+                    fieldMode = AskFieldMode.EMPTY,
+                    contextPreview = "当前：聊天 · 空白输入框",
+                    clipboardAvailable = true,
+                    quotedClipboard = "周四下午有空吗？想跟你过一下新版方案，大概一个小时",
+                    quotedClipboardExcerpt = "周四下午有空吗？想跟你过一下新版…",
+                    quickCommands = AskSilanController.buildQuickCommands(AskFieldMode.EMPTY, hasClipboard = true),
+                    backfillMode = AskBackfillMode.INSERT,
+                    voiceMicVisible = true,
+                    hearingText = "帮我回他周四可以，四点半以后",
+                    hearingRmsLevel = 0.65f,
+                ),
+            )
+        }
+        AskSilanSnapshotCase.HEARING_CANCEL -> {
+            bar.visibility = View.GONE
+            keyboard.visibility = View.GONE
+            panel.visibility = View.VISIBLE
+            panel.render(
+                AskSilanPanelState.Visible(
+                    stage = AskSilanPanelState.Visible.Stage.HEARING,
+                    scene = AppScene.CHAT,
+                    fieldMode = AskFieldMode.EMPTY,
+                    contextPreview = "当前：聊天 · 空白输入框",
+                    clipboardAvailable = true,
+                    quotedClipboard = null,
+                    quickCommands = AskSilanController.buildQuickCommands(AskFieldMode.EMPTY, hasClipboard = false),
+                    backfillMode = AskBackfillMode.INSERT,
+                    voiceMicVisible = true,
+                    hearingText = "帮我回他周四可以",
+                    hearingCancelPending = true,
+                ),
+            )
+        }
+        AskSilanSnapshotCase.MENU_VOICE_GUIDANCE -> {
+            bar.visibility = View.GONE
+            keyboard.visibility = View.GONE
+            panel.visibility = View.VISIBLE
+            panel.render(
+                AskSilanPanelState.Visible(
+                    stage = AskSilanPanelState.Visible.Stage.ASK_MENU,
+                    scene = AppScene.CHAT,
+                    fieldMode = AskFieldMode.EMPTY,
+                    contextPreview = "当前：聊天 · 空白输入框",
+                    clipboardAvailable = false,
+                    quickCommands = AskSilanController.buildQuickCommands(AskFieldMode.EMPTY, hasClipboard = false),
+                    backfillMode = AskBackfillMode.INSERT,
+                    voiceMicVisible = true,
+                    voiceGuidance = AskVoiceGuidance(
+                        message = "语音需下载离线模型（161 MB）",
+                        actionLabel = "去下载",
+                        action = AskVoiceGuidanceAction.CONFIRM_DOWNLOAD,
+                        showDismiss = true,
+                    ),
                 ),
             )
         }
