@@ -1,10 +1,14 @@
 package io.silan.ime
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Intent
 import android.content.SharedPreferences
 import android.content.res.Configuration
 import android.inputmethodservice.InputMethodService
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.View
@@ -13,6 +17,16 @@ import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.widget.FrameLayout
 import android.widget.LinearLayout
+import io.silan.ime.ai.AiBackendProvider
+import io.silan.ime.ai.AiMetricsLogger
+import io.silan.ime.ai.AiPrefs
+import io.silan.ime.ai.EditorSignal
+import io.silan.ime.ai.RewriteController
+import io.silan.ime.ai.RewriteEditorBridge
+import io.silan.ime.ai.RewritePanelState
+import io.silan.ime.ai.RewritePreviewPanel
+import io.silan.ime.ai.RewriteScheduler
+import io.silan.ime.ai.RewriteUiState
 import io.silan.ime.rime.Keysym
 import io.silan.ime.rime.Rime
 import io.silan.ime.rime.RimeEngine
@@ -20,11 +34,15 @@ import io.silan.ime.rime.RimeEngine
 class SilanImeService : InputMethodService() {
     private var keyboard: KeyboardView? = null
     private var bar: CandidateBar? = null
+    private var rewritePanel: RewritePreviewPanel? = null
     private var candidateGrid: CandidateGridView? = null
     private var popupOverlay: KeyPopupOverlay? = null
     private var contentColumn: LinearLayout? = null
     private lateinit var feedback: FeedbackController
     private lateinit var perf: PerfTracker
+    private lateinit var aiMetrics: AiMetricsLogger
+    private lateinit var rewriteController: RewriteController
+    private val mainHandler = Handler(Looper.getMainLooper())
     private val candidatePager = CandidateGridPager(PAGE_SIZE)
     private val rimePageSource = object : CandidatePageSource {
         override fun currentCandidates(): Array<String> =
@@ -54,16 +72,26 @@ class SilanImeService : InputMethodService() {
     private var isPasswordField = false
     private var bottomRowVariant = BottomRowVariant.DEFAULT
     private var showOnboardingHint = false
+    private var aiConfigured = false
 
     override fun onCreate() {
         super.onCreate()
         feedback = FeedbackController(this)
         perf = PerfTracker.forContext(this)
+        aiMetrics = AiMetricsLogger.forContext(this)
+        rewriteController = RewriteController(
+            backendProvider = { AiBackendProvider.createOrNull(this, aiMetrics) },
+            editorBridge = createRewriteEditorBridge(),
+            scheduler = MainHandlerRewriteScheduler(mainHandler),
+            metricsLogger = aiMetrics,
+            onStateChanged = ::applyRewriteUiState,
+        )
         FeelPrefs.prefs(this).registerOnSharedPreferenceChangeListener(prefsListener)
         RimeEngine.start(this) { refresh() }
     }
 
     override fun onDestroy() {
+        rewriteController.onInputViewFinished()
         RimeEngine.syncUserData(force = true)
         FeelPrefs.prefs(this).unregisterOnSharedPreferenceChangeListener(prefsListener)
         super.onDestroy()
@@ -77,14 +105,16 @@ class SilanImeService : InputMethodService() {
         bottomPadPx = (spec.bottomPadDp * density).toInt()
         val bar = CandidateBar(
             this, palette,
-            onPick = { i -> if (RimeEngine.ready) Rime.selectCandidate(i); sync() },
-            onExpand = ::expandCandidateGrid,
-            onMark = {
-                FeelPrefs.dismissOnboardingHint(this)
-                showOnboardingHint = false
-                this.bar?.setOnboardingHint(null)
-                startActivity(Intent(this, SetupActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            onPick = { i ->
+                rewriteController.onUserTypingAction()
+                if (RimeEngine.ready) Rime.selectCandidate(i)
+                sync()
             },
+            onExpand = ::expandCandidateGrid,
+            onMark = ::openSettings,
+            onRewriteAction = { action, tone -> rewriteController.startRewrite(action, tone) },
+            onRewriteToneBack = { rewriteController.setToneExpanded(false) },
+            onRewriteUndo = { rewriteController.undoReplacement() },
         ).apply {
             maxWidthDp = spec.maxWidthDp
             candidateRowHeightDp = spec.candidateBarHeightDp
@@ -102,6 +132,20 @@ class SilanImeService : InputMethodService() {
             popupOverlay = overlay
             layoutSpec = spec
         }
+        val rewritePanel = RewritePreviewPanel(
+            context = this,
+            palette = palette,
+            onReplace = { rewriteController.applyPrimaryAction() },
+            onRegenerate = { rewriteController.regenerate() },
+            onCopy = { rewriteController.copyCurrentDraft() },
+            onCancel = { rewriteController.cancelPanel() },
+            onRetry = { rewriteController.retry() },
+            onOpenSettings = ::openSettings,
+            onSwitchDraft = { delta -> rewriteController.switchDraft(delta) },
+        ).apply {
+            layoutSpec = spec
+            visibility = View.GONE
+        }
         val grid = CandidateGridView(
             this,
             palette,
@@ -116,9 +160,11 @@ class SilanImeService : InputMethodService() {
         candidatePager.clear()
         this.bar = bar
         this.keyboard = keyboard
+        this.rewritePanel = rewritePanel
         this.candidateGrid = grid
         this.popupOverlay = overlay
         refresh()
+        applyRewriteUiState(rewriteController.state)
         val topBorder = View(this).apply {
             setBackgroundColor(palette.topBorder)
         }
@@ -150,6 +196,13 @@ class SilanImeService : InputMethodService() {
             )
             addView(
                 keyboard,
+                LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                ),
+            )
+            addView(
+                rewritePanel,
                 LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT,
                     LinearLayout.LayoutParams.WRAP_CONTENT,
@@ -203,6 +256,7 @@ class SilanImeService : InputMethodService() {
         bottomPadPx = (spec.bottomPadDp * density).toInt()
         popupOverlay?.clearAll()
         keyboard?.layoutSpec = spec
+        rewritePanel?.layoutSpec = spec
         candidateGrid?.layoutSpec = spec
         bar?.let { b ->
             b.maxWidthDp = spec.maxWidthDp
@@ -293,13 +347,43 @@ class SilanImeService : InputMethodService() {
         isPasswordField = profile.isPassword
         bottomRowVariant = profile.bottomRowVariant
         caps = false
+        aiConfigured = AiPrefs.isConfigured(this)
+        rewriteController.onEditorChanged(EditorSignal.from(info), aiConfigured)
         refresh()
+        if (aiConfigured &&
+            info.initialSelStart >= 0 &&
+            info.initialSelEnd >= 0 &&
+            info.initialSelStart != info.initialSelEnd
+        ) {
+            val initialSelected = currentInputConnection?.getSelectedText(0)?.toString()
+            rewriteController.onSelectionChanged(info.initialSelStart, info.initialSelEnd, initialSelected)
+        }
+    }
+
+    override fun onUpdateSelection(
+        oldSelStart: Int,
+        oldSelEnd: Int,
+        newSelStart: Int,
+        newSelEnd: Int,
+        candidatesStart: Int,
+        candidatesEnd: Int,
+    ) {
+        super.onUpdateSelection(oldSelStart, oldSelEnd, newSelStart, newSelEnd, candidatesStart, candidatesEnd)
+        if (composing || gridExpanded) return
+        val hasSelection = newSelStart != newSelEnd && newSelStart >= 0 && newSelEnd >= 0
+        val selectedText = if (hasSelection && (aiConfigured || rewriteController.isPanelVisible)) {
+            currentInputConnection?.getSelectedText(0)?.toString()
+        } else {
+            null
+        }
+        rewriteController.onSelectionChanged(newSelStart, newSelEnd, selectedText)
     }
 
     override fun onFinishInputView(finishingInput: Boolean) {
         super.onFinishInputView(finishingInput)
         perf.clearPending()
         popupOverlay?.clearAll()
+        rewriteController.onInputViewFinished()
         collapseCandidateGrid(rewindPage = false, refreshAfter = false)
         if (RimeEngine.ready) Rime.clearComposition()
         composing = false
@@ -307,21 +391,121 @@ class SilanImeService : InputMethodService() {
     }
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
-        if (keyCode == KeyEvent.KEYCODE_BACK && gridExpanded && event.repeatCount == 0) {
-            collapseCandidateGrid()
-            return true
+        if (keyCode == KeyEvent.KEYCODE_BACK && event.repeatCount == 0) {
+            if (rewriteController.isPanelVisible) {
+                rewriteController.cancelPanel()
+                return true
+            }
+            if (gridExpanded) {
+                collapseCandidateGrid()
+                return true
+            }
         }
         return super.onKeyDown(keyCode, event)
     }
 
+    private fun openSettings() {
+        FeelPrefs.dismissOnboardingHint(this)
+        showOnboardingHint = false
+        bar?.setOnboardingHint(null)
+        startActivity(Intent(this, SetupActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    }
+
+    private fun applyRewriteUiState(state: RewriteUiState) {
+        val panelState = state.panel
+        if (panelState is RewritePanelState.Visible) {
+            popupOverlay?.clearAll()
+            if (gridExpanded) {
+                collapseCandidateGrid(rewindPage = false, refreshAfter = false)
+            }
+            rewritePanel?.render(panelState)
+        }
+        bar?.setRewriteBarState(state.bar)
+        updateSurfaceVisibility()
+    }
+
+    private fun createRewriteEditorBridge(): RewriteEditorBridge = object : RewriteEditorBridge {
+        override fun getSelectedText(): String? =
+            currentInputConnection?.getSelectedText(0)?.toString()
+
+        override fun getTextBeforeCursor(maxChars: Int): String =
+            currentInputConnection?.getTextBeforeCursor(maxChars, 0)?.toString().orEmpty()
+
+        override fun getTextAfterCursor(maxChars: Int): String =
+            currentInputConnection?.getTextAfterCursor(maxChars, 0)?.toString().orEmpty()
+
+        override fun replaceSelection(newText: String): Boolean {
+            val ic = currentInputConnection ?: return false
+            ic.beginBatchEdit()
+            return try {
+                ic.commitText(newText, 1)
+            } finally {
+                ic.endBatchEdit()
+            }
+        }
+
+        override fun insertAtCursor(text: String): Boolean {
+            val ic = currentInputConnection ?: return false
+            ic.beginBatchEdit()
+            return try {
+                ic.commitText(text, 1)
+            } finally {
+                ic.endBatchEdit()
+            }
+        }
+
+        override fun undoReplacement(insertedText: String, originalText: String): Boolean {
+            val ic = currentInputConnection ?: return false
+            val before = ic.getTextBeforeCursor(insertedText.length, 0)?.toString()
+            if (before != insertedText) return false
+            ic.beginBatchEdit()
+            return try {
+                val deleted = ic.deleteSurroundingText(insertedText.length, 0)
+                if (!deleted) return false
+                if (originalText.isNotEmpty()) ic.commitText(originalText, 1) else true
+            } finally {
+                ic.endBatchEdit()
+            }
+        }
+
+        override fun copyToClipboard(text: String): Boolean {
+            val cm = getSystemService(CLIPBOARD_SERVICE) as? ClipboardManager ?: return false
+            cm.setPrimaryClip(ClipData.newPlainText("Silan 改写", text))
+            return true
+        }
+    }
+
+    private class MainHandlerRewriteScheduler(
+        private val handler: Handler,
+    ) : RewriteScheduler {
+        override fun postMain(action: () -> Unit) {
+            if (Looper.myLooper() == Looper.getMainLooper()) {
+                action()
+            } else {
+                handler.post(action)
+            }
+        }
+
+        override fun postDelayed(delayMs: Long, action: () -> Unit): Runnable {
+            val runnable = Runnable(action)
+            handler.postDelayed(runnable, delayMs)
+            return runnable
+        }
+
+        override fun cancel(token: Runnable) {
+            handler.removeCallbacks(token)
+        }
+    }
+
     private fun expandCandidateGrid() {
         if (!composing || !RimeEngine.ready || gridExpanded) return
+        rewriteController.onUserTypingAction()
         popupOverlay?.clearAll()
         val items = candidatePager.open(rimePageSource)
         if (items.isEmpty()) return
         gridExpanded = true
         candidateGrid?.show(items, preedit = Rime.preedit(), resetScroll = true)
-        updateGridVisibility()
+        updateSurfaceVisibility()
     }
 
     private fun loadMoreGridCandidates() {
@@ -335,7 +519,7 @@ class SilanImeService : InputMethodService() {
         if (!RimeEngine.ready) return
         gridExpanded = false
         candidatePager.select(rimePageSource, globalIndex)
-        updateGridVisibility()
+        updateSurfaceVisibility()
         sync()
     }
 
@@ -347,17 +531,20 @@ class SilanImeService : InputMethodService() {
         } else {
             candidatePager.clear()
         }
-        updateGridVisibility()
+        updateSurfaceVisibility()
         if (refreshAfter) refresh()
     }
 
-    private fun updateGridVisibility() {
+    private fun updateSurfaceVisibility() {
+        val showRewritePanel = !gridExpanded && rewriteController.isPanelVisible
         bar?.visibility = if (gridExpanded) View.GONE else View.VISIBLE
-        keyboard?.visibility = if (gridExpanded) View.GONE else View.VISIBLE
+        keyboard?.visibility = if (gridExpanded || showRewritePanel) View.GONE else View.VISIBLE
+        rewritePanel?.visibility = if (showRewritePanel) View.VISIBLE else View.GONE
         candidateGrid?.visibility = if (gridExpanded) View.VISIBLE else View.GONE
     }
 
     private fun onKey(code: String) {
+        rewriteController.onUserTypingAction()
         val ic = currentInputConnection ?: return
         val rime = zh && !isPasswordField && RimeEngine.ready
         when (code) {
@@ -381,6 +568,7 @@ class SilanImeService : InputMethodService() {
 
     private fun onMoveCursor(delta: Int) {
         if (delta == 0) return
+        rewriteController.onUserTypingAction()
         if (composing) {
             commitRaw()
             refresh()
@@ -389,6 +577,7 @@ class SilanImeService : InputMethodService() {
     }
 
     private fun onClearSwipe() {
+        rewriteController.onUserTypingAction()
         val ic = currentInputConnection ?: return
         if (composing) {
             if (RimeEngine.ready) Rime.clearComposition()
