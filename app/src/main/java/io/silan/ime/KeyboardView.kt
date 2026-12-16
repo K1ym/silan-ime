@@ -31,7 +31,13 @@ class KeyboardView(
         }
     var upperCaseLabels = false
     var zhMode = true
-    var capsOn = false
+    var shiftState: ShiftState = ShiftState.OFF
+    var capsOn: Boolean
+        get() = shiftState != ShiftState.OFF
+        set(value) {
+            shiftState = if (value) ShiftState.ONE_SHOT else ShiftState.OFF
+        }
+    var numpadMode = false
     var returnActive = false
     var inputBlocked: Boolean = false
         set(value) {
@@ -254,17 +260,19 @@ class KeyboardView(
             }
 
             when (k.code) {
-                "shift" -> drawIcon(canvas, rect, if (capsOn) palette.ink else palette.fnInk, shiftPath, filled = capsOn)
+                "shift" -> drawShiftIcon(canvas, rect)
                 "del" -> drawIcon(canvas, rect, palette.fnInk, deletePath, filled = false)
                 "space" -> drawSpaceKey(canvas, rect, isActive = isPressed)
                 else -> {
                     val label = labelOf(k)
                     val isReturn = k.code == "ret"
                     val isFnText = k.fn || isReturn
+                    val isNumpadDigit = numpadMode && !k.fn && label.length == 1 && label[0] in '0'..'9'
                     text.typeface = if (isFnText) ImeTypefaces.medium else ImeTypefaces.regular
                     text.textSize = sp(
                         when {
                             isReturn -> FeelDimens.KEY_RETURN_TEXT_SIZE_SP
+                            isNumpadDigit -> FeelDimens.KEY_NUMPAD_DIGIT_TEXT_SIZE_SP
                             k.fn || label.length > 1 -> FeelDimens.KEY_FN_TEXT_SIZE_SP
                             else -> FeelDimens.KEY_LETTER_TEXT_SIZE_SP
                         },
@@ -323,9 +331,34 @@ class KeyboardView(
         moveTo(12f, 4.5f); lineTo(19.5f, 12f); lineTo(15.2f, 12f); lineTo(15.2f, 19f)
         lineTo(8.8f, 19f); lineTo(8.8f, 12f); lineTo(4.5f, 12f); close()
     }
+    private val shiftLockedArrowPath = Path().apply {
+        moveTo(12f, 3f); lineTo(19.5f, 10.5f); lineTo(15.2f, 10.5f); lineTo(15.2f, 16.5f)
+        lineTo(8.8f, 16.5f); lineTo(8.8f, 10.5f); lineTo(4.5f, 10.5f); close()
+    }
     private val deletePath = Path().apply {
         moveTo(9f, 5.5f); lineTo(20f, 5.5f); lineTo(20f, 18.5f); lineTo(9f, 18.5f); lineTo(3.5f, 12f); close()
         moveTo(12.5f, 9.5f); lineTo(17f, 14.5f); moveTo(17f, 9.5f); lineTo(12.5f, 14.5f)
+    }
+
+    private fun drawShiftIcon(canvas: Canvas, rect: KeyRect) {
+        when (shiftState) {
+            ShiftState.OFF -> drawIcon(canvas, rect, palette.fnInk, shiftPath, filled = false)
+            ShiftState.ONE_SHOT -> drawIcon(canvas, rect, palette.ink, shiftPath, filled = true)
+            ShiftState.CAPS_LOCK -> {
+                val size = dp(FeelDimens.KEY_ICON_SIZE_DP)
+                canvas.save()
+                canvas.translate(rect.centerX - size / 2, rect.centerY - size / 2)
+                canvas.scale(size / 24f, size / 24f)
+                stroke.color = palette.ink
+                stroke.strokeWidth = FeelDimens.KEY_ICON_STROKE_WIDTH
+                stroke.style = Paint.Style.FILL_AND_STROKE
+                canvas.drawPath(shiftLockedArrowPath, stroke)
+                fill.clearShadowLayer()
+                fill.color = palette.ink
+                canvas.drawRoundRect(6.5f, 19.6f, 17.5f, 21.8f, 1.1f, 1.1f, fill)
+                canvas.restore()
+            }
+        }
     }
 
     private fun drawIcon(canvas: Canvas, rect: KeyRect, color: Int, path: Path, filled: Boolean) {
@@ -341,7 +374,7 @@ class KeyboardView(
     }
 
     private fun shouldShowPreview(k: Key): Boolean =
-        !k.fn && k.code != "space" && k.code != "lang" && k.code != "none" && labelOf(k).length == 1
+        !numpadMode && !k.fn && k.code != "space" && k.code != "lang" && k.code != "none" && labelOf(k).length == 1
 
     private fun overlayOffsetX(): Float {
         val overlay = popupOverlay ?: return 0f
@@ -605,6 +638,6 @@ class KeyboardView(
     }
 
     private companion object {
-        const val FULLWIDTH_PUNCTUATION = "。，、？！“”‘’（）：；【】《》"
+        const val FULLWIDTH_PUNCTUATION = "。，、？！“”‘’（）：；【】《》「」『』"
     }
 }

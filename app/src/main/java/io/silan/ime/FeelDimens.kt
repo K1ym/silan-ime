@@ -19,6 +19,7 @@ object FeelDimens {
     const val KEY_SHADOW_RADIUS_DP = 1.5f
     const val KEY_SHADOW_OFFSET_Y_DP = 0.5f
     const val KEY_LETTER_TEXT_SIZE_SP = 20f
+    const val KEY_NUMPAD_DIGIT_TEXT_SIZE_SP = 23f
     const val KEY_FN_TEXT_SIZE_SP = 13.5f
     const val KEY_RETURN_TEXT_SIZE_SP = 14f
     const val KEY_ICON_SIZE_DP = 19f

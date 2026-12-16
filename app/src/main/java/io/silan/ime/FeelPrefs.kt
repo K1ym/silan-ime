@@ -22,7 +22,9 @@ object FeelPrefs {
     const val KEY_OPEN_COUNT = "keyboard_open_count"
     const val KEY_SPLIT_SIDE_MARGIN_DP = "split_side_margin_dp"
     const val KEY_TOOLBAR_COLLAPSED = "idle_toolbar_collapsed"
+    const val KEY_ENGLISH_AUTO_ASSIST = "english_auto_assist"
     const val DEFAULT_SPLIT_SIDE_MARGIN_DP = 0f
+    const val DEFAULT_ENGLISH_AUTO_ASSIST = true
 
     fun prefs(context: Context): SharedPreferences =
         context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -93,5 +95,19 @@ object FeelPrefs {
             return
         }
         sp.edit().putBoolean(KEY_TOOLBAR_COLLAPSED, collapsed).apply()
+    }
+
+    /** English direct-entry auto-capitalization and double-space period, enabled by default. */
+    fun isEnglishAutoAssistEnabled(context: Context): Boolean =
+        prefs(context).getBoolean(KEY_ENGLISH_AUTO_ASSIST, DEFAULT_ENGLISH_AUTO_ASSIST)
+
+    fun setEnglishAutoAssistEnabled(context: Context, enabled: Boolean) {
+        val sp = prefs(context)
+        if (sp.contains(KEY_ENGLISH_AUTO_ASSIST) &&
+            sp.getBoolean(KEY_ENGLISH_AUTO_ASSIST, DEFAULT_ENGLISH_AUTO_ASSIST) == enabled
+        ) {
+            return
+        }
+        sp.edit().putBoolean(KEY_ENGLISH_AUTO_ASSIST, enabled).apply()
     }
 }

@@ -86,6 +86,8 @@ class SetupActivity : Activity() {
     private var fuzzySubtitle: TextView? = null
     private var fuzzySwitch: Switch? = null
     private var updatingFuzzySwitch = false
+    private var englishAutoAssistSwitch: Switch? = null
+    private var updatingEnglishAutoAssistSwitch = false
     private var predictionSubtitle: TextView? = null
     private var clearPredictionButton: TextView? = null
     private var predictionLearnedCount: Int = 0
@@ -341,6 +343,7 @@ class SetupActivity : Activity() {
                 ),
             )
             addView(fuzzyContainer)
+            addView(buildEnglishAutoAssistRow(palette, isDark))
             addView(buildPredictionSettingsRow(palette))
             addView(buildSplitMarginSection(palette, isDark))
             addView(buildClipboardSettingsSection(palette, isDark))
@@ -419,6 +422,7 @@ class SetupActivity : Activity() {
         )
 
         syncFuzzyPinyinUi(loadFailed = false)
+        syncEnglishAutoAssistUi()
         refreshPredictionStatsAndUi()
         syncSplitMarginUi()
         syncClipboardSettingsUi()
@@ -438,6 +442,7 @@ class SetupActivity : Activity() {
         if (RimeEngine.ready) {
             syncFuzzyPinyinUi(loadFailed = false)
         }
+        syncEnglishAutoAssistUi()
         refreshPredictionStatsAndUi()
         syncSplitMarginUi()
         syncClipboardSettingsUi()
@@ -489,6 +494,73 @@ class SetupActivity : Activity() {
         if (requestCode == REQ_MIC_PERMISSION) {
             syncVoiceSettingsUi()
         }
+    }
+
+    private fun buildEnglishAutoAssistRow(palette: Palette, isDark: Boolean): LinearLayout {
+        val density = resources.displayMetrics.density
+        fun dp(v: Float) = (v * density).toInt()
+
+        val toggle = Switch(this).apply {
+            thumbTintList = ColorStateList(
+                arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
+                intArrayOf(
+                    if (isDark) palette.btn else palette.key,
+                    if (isDark) palette.fnInk else palette.key,
+                ),
+            )
+            trackTintList = ColorStateList(
+                arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
+                intArrayOf(
+                    palette.accent,
+                    if (isDark) palette.keyPressed else palette.fnPressed,
+                ),
+            )
+            setOnCheckedChangeListener { _, isChecked ->
+                if (updatingEnglishAutoAssistSwitch) return@setOnCheckedChangeListener
+                FeelPrefs.setEnglishAutoAssistEnabled(this@SetupActivity, isChecked)
+            }
+        }
+        englishAutoAssistSwitch = toggle
+
+        val labels = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(
+                TextView(context).apply {
+                    text = "句首自动大写 / 双击空格输入句号"
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+                    typeface = ImeTypefaces.regular
+                    setTextColor(palette.ink)
+                },
+            )
+            addView(
+                TextView(context).apply {
+                    text = "英文直输模式下生效；邮箱、网址和密码框自动关闭"
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+                    typeface = ImeTypefaces.regular
+                    setTextColor(palette.hintInk)
+                    setPadding(0, dp(2f), 0, 0)
+                },
+            )
+        }
+        return LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(14f), 0, dp(8f))
+            addView(
+                labels,
+                LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    marginEnd = dp(12f)
+                },
+            )
+            addView(toggle)
+        }
+    }
+
+    private fun syncEnglishAutoAssistUi() {
+        val toggle = englishAutoAssistSwitch ?: return
+        updatingEnglishAutoAssistSwitch = true
+        toggle.isChecked = FeelPrefs.isEnglishAutoAssistEnabled(this)
+        updatingEnglishAutoAssistSwitch = false
     }
 
     private fun buildPredictionSettingsRow(palette: Palette): LinearLayout {

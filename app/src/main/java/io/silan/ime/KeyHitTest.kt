@@ -96,6 +96,19 @@ enum class BottomRowVariant {
     URI,
 }
 
+enum class NumpadVariant {
+    NUMBER,
+    PHONE,
+    DATETIME,
+}
+
+enum class KeyboardBoard {
+    LETTERS,
+    SYMBOLS_PAGE_1,
+    SYMBOLS_PAGE_2,
+    NUMPAD,
+}
+
 /**
  * Standard Android [android.text.InputType] bitmasks mirrored in pure Kotlin so field-type
  * classification stays directly JVM-unit-testable.
@@ -106,6 +119,7 @@ object InputTypeMasks {
     const val CLASS_TEXT = 0x00000001
     const val CLASS_NUMBER = 0x00000002
     const val CLASS_PHONE = 0x00000003
+    const val CLASS_DATETIME = 0x00000004
     const val VARIATION_URI = 0x00000010
     const val VARIATION_EMAIL_ADDRESS = 0x00000020
     const val VARIATION_PASSWORD = 0x00000080
@@ -113,6 +127,9 @@ object InputTypeMasks {
     const val VARIATION_WEB_EMAIL_ADDRESS = 0x000000d0
     const val VARIATION_WEB_PASSWORD = 0x000000e0
     const val VARIATION_NUMBER_PASSWORD = 0x00000010
+    const val TEXT_FLAG_CAP_CHARACTERS = 0x00001000
+    const val TEXT_FLAG_CAP_WORDS = 0x00002000
+    const val TEXT_FLAG_CAP_SENTENCES = 0x00004000
 }
 
 data class InputFieldProfile(
@@ -120,6 +137,8 @@ data class InputFieldProfile(
     val startInZh: Boolean,
     val isPassword: Boolean,
     val bottomRowVariant: BottomRowVariant,
+    val startInNumpad: Boolean = false,
+    val numpadVariant: NumpadVariant? = null,
 )
 
 fun resolveInputFieldProfile(inputType: Int): InputFieldProfile {
@@ -144,28 +163,85 @@ fun resolveInputFieldProfile(inputType: Int): InputFieldProfile {
             else -> BottomRowVariant.DEFAULT
         }
     }
-    val startInSymbols = cls == InputTypeMasks.CLASS_NUMBER || cls == InputTypeMasks.CLASS_PHONE
+    val numpadVariant = when (cls) {
+        InputTypeMasks.CLASS_NUMBER -> NumpadVariant.NUMBER
+        InputTypeMasks.CLASS_PHONE -> NumpadVariant.PHONE
+        InputTypeMasks.CLASS_DATETIME -> NumpadVariant.DATETIME
+        else -> null
+    }
+    val startInNumpad = numpadVariant != null
     val startInZh = !(isPassword || bottomRowVariant != BottomRowVariant.DEFAULT)
     return InputFieldProfile(
-        startInSymbols = startInSymbols,
+        startInSymbols = false,
         startInZh = startInZh,
         isPassword = isPassword,
         bottomRowVariant = bottomRowVariant,
+        startInNumpad = startInNumpad,
+        numpadVariant = numpadVariant,
     )
 }
 
 object Layouts {
+    const val SYMBOL_PAGE_COUNT = 2
+
     private const val FN_WEIGHT = 1.35f
     private const val RETURN_WEIGHT = 1.6f
     private const val AUX_SPACE_WEIGHT = 2.8f
     private const val COM_WEIGHT = 1.35f
+    private const val SYM_NUMPAD_WEIGHT = 1.15f
+    private const val SYM_SPACE_WEIGHT = 4.05f
     private const val SPLIT_DEL_WEIGHT = 1.65f
     private const val SPLIT_LEFT_SPACE_WEIGHT = 3.0f
+    private const val SPLIT_SYM_LEFT_SPACE_WEIGHT = 2.85f
     private const val SPLIT_RIGHT_SPACE_WEIGHT = 2.75f
     private const val SPLIT_RIGHT_AUX_SPACE_WEIGHT = 1.45f
     private const val SPLIT_COM_WEIGHT = 1.3f
 
+    private const val NUMPAD_DIGIT_WEIGHT = 1.15f
+    private const val NUMPAD_ACTION_WEIGHT = 1.05f
+    private const val NUMPAD_PHONE_SIDE_WEIGHT = 0.9f
+    private const val NUMPAD_PHONE_DIGIT_WEIGHT = 1.12f
+    private const val NUMPAD_PHONE_ACTION_WEIGHT = 1.05f
+
     private fun letters(s: String) = s.map { Key(it.toString()) }
+
+    private fun symbolBottom(zh: Boolean, returnLabel: String): KeyRow {
+        val symbolLabel = if (zh) "拼音" else "ABC"
+        val langLabel = if (zh) "中" else "英"
+        return KeyRow(
+            keys = listOf(
+                Key("sym", symbolLabel, FN_WEIGHT, fn = true),
+                Key("numpad", "123", SYM_NUMPAD_WEIGHT, fn = true),
+                Key("space", "", SYM_SPACE_WEIGHT),
+                Key("lang", langLabel, fn = true),
+                Key("ret", returnLabel, RETURN_WEIGHT, fn = true),
+            ),
+            split = SplitRowSpec(
+                leftKeys = listOf(
+                    Key("sym", symbolLabel, FN_WEIGHT, fn = true),
+                    Key("numpad", "123", SYM_NUMPAD_WEIGHT, fn = true),
+                    Key("space", "", SPLIT_SYM_LEFT_SPACE_WEIGHT),
+                ),
+                rightKeys = listOf(
+                    Key("space", "", SPLIT_RIGHT_SPACE_WEIGHT),
+                    Key("lang", langLabel, fn = true),
+                    Key("ret", returnLabel, RETURN_WEIGHT, fn = true),
+                ),
+                leftAlign = SplitHalfAlign.STRETCH,
+                rightAlign = SplitHalfAlign.STRETCH,
+            ),
+        )
+    }
+
+    private fun numpadRow(keys: List<Key>): KeyRow = KeyRow(
+        keys = keys,
+        stretch = true,
+        split = SplitRowSpec(
+            leftKeys = emptyList(),
+            rightKeys = keys,
+            rightAlign = SplitHalfAlign.STRETCH,
+        ),
+    )
 
     private fun bottom(
         symbolLabel: String,
@@ -266,7 +342,10 @@ object Layouts {
         bottom("123", zh, returnLabel, bottomRowVariant),
     )
 
-    fun symbols(zh: Boolean, returnLabel: String): List<KeyRow> {
+    fun symbols(zh: Boolean, returnLabel: String, page: Int = 0): List<KeyRow> =
+        if (page == 1) symbolsPage2(zh, returnLabel) else symbolsPage1(zh, returnLabel)
+
+    private fun symbolsPage1(zh: Boolean, returnLabel: String): List<KeyRow> {
         val row3Left = if (zh) "。，、" else ".,?"
         val row3Right = if (zh) "？！." else "!'\""
         return listOf(
@@ -289,17 +368,122 @@ object Layouts {
                 ),
             ),
             KeyRow(
-                keys = listOf(Key("none", "", FN_WEIGHT, fn = true)) +
+                keys = listOf(Key("sym_page", "1/2", FN_WEIGHT, fn = true)) +
                     letters(row3Left + row3Right) +
                     Key("del", "", FN_WEIGHT, fn = true),
                 split = SplitRowSpec(
-                    leftKeys = listOf(Key("none", "", FN_WEIGHT, fn = true)) + letters(row3Left),
+                    leftKeys = listOf(Key("sym_page", "1/2", FN_WEIGHT, fn = true)) + letters(row3Left),
                     rightKeys = letters(row3Right) + Key("del", "", SPLIT_DEL_WEIGHT, fn = true),
                     leftAlign = SplitHalfAlign.OUTER,
                     rightAlign = SplitHalfAlign.OUTER,
                 ),
             ),
-            bottom(if (zh) "拼音" else "ABC", zh, returnLabel),
+            symbolBottom(zh, returnLabel),
+        )
+    }
+
+    private fun symbolsPage2(zh: Boolean, returnLabel: String): List<KeyRow> {
+        if (zh) {
+            val row1 = "【】《》#%^*+="
+            val row2 = "_\\|~「」『』&￥"
+            val row3Left = listOf(Key("……"), Key("——"), Key("·"), Key("$"))
+            val row3Right = listOf(Key("`"), Key("‘"), Key("’"))
+            return listOf(
+                KeyRow(
+                    keys = letters(row1),
+                    split = SplitRowSpec(
+                        leftKeys = letters(row1.substring(0, 5)),
+                        rightKeys = letters(row1.substring(5)),
+                        leftAlign = SplitHalfAlign.OUTER,
+                        rightAlign = SplitHalfAlign.OUTER,
+                    ),
+                ),
+                KeyRow(
+                    keys = letters(row2),
+                    split = SplitRowSpec(
+                        leftKeys = letters(row2.substring(0, 5)),
+                        rightKeys = letters(row2.substring(5)),
+                        leftAlign = SplitHalfAlign.OUTER,
+                        rightAlign = SplitHalfAlign.OUTER,
+                    ),
+                ),
+                KeyRow(
+                    keys = listOf(Key("sym_page", "2/2", FN_WEIGHT, fn = true)) +
+                        row3Left +
+                        row3Right +
+                        Key("del", "", FN_WEIGHT, fn = true),
+                    split = SplitRowSpec(
+                        leftKeys = listOf(Key("sym_page", "2/2", FN_WEIGHT, fn = true)) + row3Left,
+                        rightKeys = row3Right + Key("del", "", SPLIT_DEL_WEIGHT, fn = true),
+                        leftAlign = SplitHalfAlign.OUTER,
+                        rightAlign = SplitHalfAlign.OUTER,
+                    ),
+                ),
+                symbolBottom(zh = true, returnLabel = returnLabel),
+            )
+        }
+        val row1 = "[]{}#%^*+="
+        val row2 = "_\\|~<>&$@`"
+        val row3Left = ".,?"
+        val row3Right = "!'\""
+        return listOf(
+            KeyRow(
+                keys = letters(row1),
+                split = SplitRowSpec(
+                    leftKeys = letters(row1.substring(0, 5)),
+                    rightKeys = letters(row1.substring(5)),
+                    leftAlign = SplitHalfAlign.OUTER,
+                    rightAlign = SplitHalfAlign.OUTER,
+                ),
+            ),
+            KeyRow(
+                keys = letters(row2),
+                split = SplitRowSpec(
+                    leftKeys = letters(row2.substring(0, 5)),
+                    rightKeys = letters(row2.substring(5)),
+                    leftAlign = SplitHalfAlign.OUTER,
+                    rightAlign = SplitHalfAlign.OUTER,
+                ),
+            ),
+            KeyRow(
+                keys = listOf(Key("sym_page", "2/2", FN_WEIGHT, fn = true)) +
+                    letters(row3Left + row3Right) +
+                    Key("del", "", FN_WEIGHT, fn = true),
+                split = SplitRowSpec(
+                    leftKeys = listOf(Key("sym_page", "2/2", FN_WEIGHT, fn = true)) + letters(row3Left),
+                    rightKeys = letters(row3Right) + Key("del", "", SPLIT_DEL_WEIGHT, fn = true),
+                    leftAlign = SplitHalfAlign.OUTER,
+                    rightAlign = SplitHalfAlign.OUTER,
+                ),
+            ),
+            symbolBottom(zh = false, returnLabel = returnLabel),
+        )
+    }
+
+    fun numpad(
+        variant: NumpadVariant = NumpadVariant.NUMBER,
+        zh: Boolean = true,
+        returnLabel: String = "完成",
+    ): List<KeyRow> {
+        val backLabel = if (zh) "返回" else "ABC"
+        if (variant == NumpadVariant.PHONE) {
+            val s = NUMPAD_PHONE_SIDE_WEIGHT
+            val d = NUMPAD_PHONE_DIGIT_WEIGHT
+            val a = NUMPAD_PHONE_ACTION_WEIGHT
+            return listOf(
+                numpadRow(listOf(Key("+", "+", s, fn = true), Key("1", "1", d), Key("2", "2", d), Key("3", "3", d), Key("del", "", a, fn = true))),
+                numpadRow(listOf(Key("*", "*", s, fn = true), Key("4", "4", d), Key("5", "5", d), Key("6", "6", d), Key("-", "-", a, fn = true))),
+                numpadRow(listOf(Key("#", "#", s, fn = true), Key("7", "7", d), Key("8", "8", d), Key("9", "9", d), Key(",", ",", a, fn = true))),
+                numpadRow(listOf(Key("numpad_back", backLabel, s, fn = true), Key("space", "", d), Key("0", "0", d), Key(".", ".", d), Key("ret", returnLabel, a, fn = true))),
+            )
+        }
+        val d = NUMPAD_DIGIT_WEIGHT
+        val a = NUMPAD_ACTION_WEIGHT
+        return listOf(
+            numpadRow(listOf(Key("1", "1", d), Key("2", "2", d), Key("3", "3", d), Key("del", "", a, fn = true))),
+            numpadRow(listOf(Key("4", "4", d), Key("5", "5", d), Key("6", "6", d), Key("-", "-", a, fn = true))),
+            numpadRow(listOf(Key("7", "7", d), Key("8", "8", d), Key("9", "9", d), Key(",", ",", a, fn = true))),
+            numpadRow(listOf(Key("numpad_back", backLabel, d, fn = true), Key("0", "0", d), Key(".", ".", d), Key("ret", returnLabel, a, fn = true))),
         )
     }
 }

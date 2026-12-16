@@ -160,6 +160,12 @@ class SilanImeService : InputMethodService() {
         if (key == null || key == FeelPrefs.KEY_TOOLBAR_COLLAPSED) {
             mainHandler.post(::syncIdleToolbarState)
         }
+        if (key == null || key == FeelPrefs.KEY_ENGLISH_AUTO_ASSIST) {
+            mainHandler.post {
+                englishAutoAssistEnabled = FeelPrefs.isEnglishAutoAssistEnabled(this)
+                if (updateAutoCap()) refresh()
+            }
+        }
     }
     private val clipboardPrefsListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
         if (key == null || key == ClipboardPrefs.KEY_ENABLED || key == ClipboardPrefs.KEY_DATA_REVISION) {
@@ -178,8 +184,12 @@ class SilanImeService : InputMethodService() {
     }
 
     private var zh = true
-    private var symbols = false
-    private var caps = false
+    private var board: KeyboardBoard = KeyboardBoard.LETTERS
+    private var numpadVariant: NumpadVariant = NumpadVariant.NUMBER
+    private val shiftStateMachine = ShiftStateMachine()
+    private var lastSpaceCommitMs: Long? = null
+    private var lastSpaceCursorPos: Int = -1
+    private var englishAutoAssistEnabled = FeelPrefs.DEFAULT_ENGLISH_AUTO_ASSIST
     private var composing = false
     private var gridExpanded = false
     private var clipboardPanelOpen = false
@@ -849,11 +859,20 @@ class SilanImeService : InputMethodService() {
         if (RimeEngine.ready) Rime.clearComposition()
         composing = false
         val profile = resolveInputFieldProfile(info.inputType)
-        symbols = profile.startInSymbols
+        numpadVariant = profile.numpadVariant ?: NumpadVariant.NUMBER
+        board = when {
+            profile.startInNumpad -> KeyboardBoard.NUMPAD
+            profile.startInSymbols -> KeyboardBoard.SYMBOLS_PAGE_1
+            else -> KeyboardBoard.LETTERS
+        }
         zh = profile.startInZh
         isPasswordField = profile.isPassword
         bottomRowVariant = profile.bottomRowVariant
-        caps = false
+        shiftStateMachine.reset()
+        lastSpaceCommitMs = null
+        lastSpaceCursorPos = -1
+        englishAutoAssistEnabled = FeelPrefs.isEnglishAutoAssistEnabled(this)
+        updateAutoCap(info)
         aiConfigured = AiBackendProvider.isConfigured(this)
         val signal = EditorSignal.from(info)
         currentEditorSignal = signal
@@ -936,6 +955,12 @@ class SilanImeService : InputMethodService() {
         lastSelStart = newSelStart
         lastSelEnd = newSelEnd
         lastComposingStart = candidatesStart
+        if (lastSpaceCommitMs != null &&
+            (newSelStart != newSelEnd || (lastSpaceCursorPos >= 0 && newSelStart != lastSpaceCursorPos))
+        ) {
+            lastSpaceCommitMs = null
+            lastSpaceCursorPos = -1
+        }
         if (editPanelOpen) {
             if (editSelectionMode && newSelStart == newSelEnd && newSelStart >= 0 && editSelectionAnchor < 0) {
                 editSelectionAnchor = newSelStart
@@ -978,6 +1003,9 @@ class SilanImeService : InputMethodService() {
         nextWordController.onSelectionChanged(oldSelStart, oldSelEnd, newSelStart, newSelEnd)
         completionController.onSelectionChanged(oldSelStart, oldSelEnd, newSelStart, newSelEnd)
         rewriteController.onSelectionChanged(newSelStart, newSelEnd, selectedText)
+        if ((oldSelStart != newSelStart || oldSelEnd != newSelEnd) && updateAutoCap()) {
+            refresh()
+        }
     }
 
     override fun onFinishInputView(finishingInput: Boolean) {
@@ -989,6 +1017,9 @@ class SilanImeService : InputMethodService() {
         editSelectionMode = false
         editSelectionAnchor = -1
         editPanel?.cancelPendingRepeats()
+        lastSpaceCommitMs = null
+        lastSpaceCursorPos = -1
+        shiftStateMachine.reset()
         currentEditorSignal = null
         quickPasteController.onKeyboardClosed()
         candidateDeleteController.reset()
@@ -1107,6 +1138,11 @@ class SilanImeService : InputMethodService() {
         if (instructionModeChanged) {
             if (RimeEngine.ready) Rime.clearComposition()
             composing = false
+            lastSpaceCommitMs = null
+            lastSpaceCursorPos = -1
+            if (nowInstructionTyping && board == KeyboardBoard.NUMPAD) {
+                board = KeyboardBoard.LETTERS
+            }
             if (gridExpanded) {
                 collapseCandidateGrid(rewindPage = false, refreshAfter = false)
             }
@@ -2069,21 +2105,58 @@ class SilanImeService : InputMethodService() {
         val ic = currentInputConnection ?: return
         val rime = zh && !isPasswordField && RimeEngine.ready
         var committedDirect = false
+        var shouldUpdateAutoCap = false
+        val nowMs = SystemClock.uptimeMillis()
+        if (code != "shift") {
+            shiftStateMachine.onNonShiftKey()
+        }
+        if (code != "space") {
+            lastSpaceCommitMs = null
+            lastSpaceCursorPos = -1
+        }
         when (code) {
             "shift" -> {
                 nextWordController.onDirectInputOrSpace()
-                caps = !caps
+                shiftStateMachine.onShiftTap(nowMs)
             }
             "sym" -> {
                 nextWordController.onDirectInputOrSpace()
                 commitRaw()
-                symbols = !symbols
+                board = if (board == KeyboardBoard.LETTERS) {
+                    KeyboardBoard.SYMBOLS_PAGE_1
+                } else {
+                    KeyboardBoard.LETTERS
+                }
+                shouldUpdateAutoCap = board == KeyboardBoard.LETTERS
+            }
+            "sym_page" -> {
+                nextWordController.onDirectInputOrSpace()
+                board = if (board == KeyboardBoard.SYMBOLS_PAGE_1) {
+                    KeyboardBoard.SYMBOLS_PAGE_2
+                } else {
+                    KeyboardBoard.SYMBOLS_PAGE_1
+                }
+            }
+            "numpad" -> {
+                nextWordController.onDirectInputOrSpace()
+                commitRaw()
+                board = KeyboardBoard.NUMPAD
+            }
+            "numpad_back" -> {
+                nextWordController.onDirectInputOrSpace()
+                board = KeyboardBoard.LETTERS
+                shouldUpdateAutoCap = true
             }
             "lang" -> {
                 nextWordController.onDirectInputOrSpace()
                 commitRaw()
                 if (!isPasswordField) zh = !zh
-                symbols = false
+                board = KeyboardBoard.LETTERS
+                if (zh) {
+                    shiftStateMachine.applyAutoCap(false)
+                } else {
+                    shouldUpdateAutoCap = true
+                }
             }
             "del" -> if (composing) {
                 rimeKey(Keysym.BACKSPACE)
@@ -2093,16 +2166,59 @@ class SilanImeService : InputMethodService() {
                 sendDownUpKeyEvents(KeyEvent.KEYCODE_DEL)
             }
             "space" -> if (composing) {
+                lastSpaceCommitMs = null
+                lastSpaceCursorPos = -1
                 rimeKey(Keysym.SPACE)
             } else {
                 nextWordController.onDirectInputOrSpace()
-                commitTextWithUndo(ic, " ", isTyping = true)
-                onHostTextCommitted(" ")
+                val inputType = currentInputEditorInfo?.inputType ?: 0
+                val isEnglishDirect = !zh
+                val textBefore = if (isEnglishDirect && lastSpaceCommitMs != null) {
+                    ic.getTextBeforeCursor(2, 0)?.toString()
+                } else {
+                    null
+                }
+                if (EnglishAutoAssist.shouldInsertDoubleSpacePeriod(
+                        enabled = englishAutoAssistEnabled,
+                        isEnglishDirectEntry = isEnglishDirect,
+                        isComposing = false,
+                        inputType = inputType,
+                        lastSpaceTapMs = lastSpaceCommitMs,
+                        nowMs = nowMs,
+                        textBeforeCursor = textBefore,
+                    )
+                ) {
+                    val baseStart = if (lastSelStart >= 1) lastSelStart - 1 else -1
+                    ic.beginBatchEdit()
+                    val replaced = try {
+                        ic.deleteSurroundingText(1, 0) && ic.commitText(". ", 1)
+                    } finally {
+                        ic.endBatchEdit()
+                    }
+                    if (replaced) {
+                        recordUndoCommit(committedText = ". ", replacedText = " ", baseStart = baseStart)
+                        onHostTextCommitted(". ")
+                    }
+                    lastSpaceCommitMs = null
+                    lastSpaceCursorPos = -1
+                } else {
+                    commitTextWithUndo(ic, " ", isTyping = true)
+                    onHostTextCommitted(" ")
+                    if (isEnglishDirect) {
+                        lastSpaceCommitMs = nowMs
+                        lastSpaceCursorPos = lastSelStart
+                    } else {
+                        lastSpaceCommitMs = null
+                        lastSpaceCursorPos = -1
+                    }
+                }
                 committedDirect = true
+                shouldUpdateAutoCap = true
             }
             "ret" -> {
                 nextWordController.onDirectInputOrSpace()
                 if (composing) commitRaw() else enter()
+                shouldUpdateAutoCap = true
             }
             "，" -> if (rime) {
                 rimeKey(','.code)
@@ -2112,20 +2228,23 @@ class SilanImeService : InputMethodService() {
                 commitTextWithUndo(ic, comma, isTyping = true)
                 onHostTextCommitted(comma)
                 committedDirect = true
+                shouldUpdateAutoCap = true
             }
             else -> when {
-                !symbols && code.length == 1 && code[0] in 'a'..'z' -> {
-                    if (rime && !caps) {
+                board == KeyboardBoard.LETTERS && code.length == 1 && code[0] in 'a'..'z' -> {
+                    val shifted = shiftStateMachine.isUpperCase
+                    if (rime && !shifted) {
                         nextWordController.onComposingStarted()
                         rimeKey(code[0].code)
                     } else {
                         nextWordController.onDirectInputOrSpace()
-                        val direct = if (caps) code.uppercase() else code
+                        val direct = if (shifted) code.uppercase() else code
                         commitTextWithUndo(ic, direct, isTyping = true)
                         onHostTextCommitted(direct)
                         committedDirect = true
                     }
-                    caps = false
+                    shiftStateMachine.onLetterCommitted()
+                    shouldUpdateAutoCap = !composing
                 }
                 else -> {
                     nextWordController.onDirectInputOrSpace()
@@ -2133,8 +2252,12 @@ class SilanImeService : InputMethodService() {
                     commitTextWithUndo(ic, code, isTyping = true)
                     onHostTextCommitted(code)
                     committedDirect = true
+                    shouldUpdateAutoCap = true
                 }
             }
+        }
+        if (shouldUpdateAutoCap) {
+            updateAutoCap()
         }
         refresh()
         if (committedDirect && !composing) {
@@ -2145,10 +2268,31 @@ class SilanImeService : InputMethodService() {
     /** Routes all keyboard and Rime input strictly into Ask Silan's [InstructionBuffer], never touching host IC. */
     private fun onInstructionKey(code: String) {
         val rime = zh && RimeEngine.ready
+        val nowMs = SystemClock.uptimeMillis()
+        if (code != "shift") {
+            shiftStateMachine.onNonShiftKey()
+        }
         when (code) {
-            "shift" -> caps = !caps
-            "sym" -> { commitRaw(); symbols = !symbols }
-            "lang" -> { commitRaw(); zh = !zh; symbols = false }
+            "shift" -> shiftStateMachine.onShiftTap(nowMs)
+            "sym" -> {
+                commitRaw()
+                board = if (board == KeyboardBoard.LETTERS) KeyboardBoard.SYMBOLS_PAGE_1 else KeyboardBoard.LETTERS
+            }
+            "sym_page" -> {
+                board = if (board == KeyboardBoard.SYMBOLS_PAGE_1) KeyboardBoard.SYMBOLS_PAGE_2 else KeyboardBoard.SYMBOLS_PAGE_1
+            }
+            "numpad" -> {
+                commitRaw()
+                board = KeyboardBoard.NUMPAD
+            }
+            "numpad_back" -> {
+                board = KeyboardBoard.LETTERS
+            }
+            "lang" -> {
+                commitRaw()
+                zh = !zh
+                board = KeyboardBoard.LETTERS
+            }
             "del" -> if (composing) rimeKey(Keysym.BACKSPACE) else askSilanController.deleteInstructionBackward()
             "space" -> if (composing) {
                 rimeKey(Keysym.SPACE)
@@ -2174,13 +2318,14 @@ class SilanImeService : InputMethodService() {
                 askSilanController.commitInstructionText(if (zh) "，" else ",")
             }
             else -> when {
-                !symbols && code.length == 1 && code[0] in 'a'..'z' -> {
-                    if (rime && !caps) {
+                board == KeyboardBoard.LETTERS && code.length == 1 && code[0] in 'a'..'z' -> {
+                    val shifted = shiftStateMachine.isUpperCase
+                    if (rime && !shifted) {
                         rimeKey(code[0].code)
                     } else {
-                        askSilanController.commitInstructionText(if (caps) code.uppercase() else code)
+                        askSilanController.commitInstructionText(if (shifted) code.uppercase() else code)
                     }
-                    caps = false
+                    shiftStateMachine.onLetterCommitted()
                 }
                 else -> {
                     commitRaw()
@@ -2215,10 +2360,14 @@ class SilanImeService : InputMethodService() {
             commitRaw()
             refresh()
         }
+        lastSpaceCommitMs = null
+        lastSpaceCursorPos = -1
         sendDownUpKeyEvents(if (delta > 0) KeyEvent.KEYCODE_DPAD_RIGHT else KeyEvent.KEYCODE_DPAD_LEFT)
     }
 
     private fun onClearSwipe() {
+        lastSpaceCommitMs = null
+        lastSpaceCursorPos = -1
         if (voiceController.finishLatchedForTyping { onClearSwipe() }) return
         if (voiceController.state.blocksKeyboardTouch) return
         if (askSilanController.isInstructionTyping) {
@@ -2407,6 +2556,26 @@ class SilanImeService : InputMethodService() {
         }
     }
 
+    private fun updateAutoCap(editorInfo: EditorInfo? = currentInputEditorInfo): Boolean {
+        if (zh || composing || board != KeyboardBoard.LETTERS || askSilanController.isInstructionTyping) {
+            return shiftStateMachine.applyAutoCap(false)
+        }
+        val inputType = editorInfo?.inputType ?: 0
+        val mask = EnglishAutoAssist.requiredCapsMask(inputType)
+        val cursorCapsMode = if (englishAutoAssistEnabled && mask != 0) {
+            currentInputConnection?.getCursorCapsMode(inputType) ?: 0
+        } else {
+            0
+        }
+        val shouldCap = EnglishAutoAssist.shouldAutoCapitalize(
+            enabled = englishAutoAssistEnabled,
+            isEnglishDirectEntry = !zh,
+            inputType = inputType,
+            cursorCapsMode = cursorCapsMode,
+        )
+        return shiftStateMachine.applyAutoCap(shouldCap)
+    }
+
     private fun refresh() {
         if (!composing && gridExpanded) {
             collapseCandidateGrid(rewindPage = false, refreshAfter = false)
@@ -2414,10 +2583,16 @@ class SilanImeService : InputMethodService() {
         val keyboard = keyboard ?: return
         val inInstructionTyping = askSilanController.isInstructionTyping
         val label = returnLabel()
-        keyboard.rows = if (symbols) Layouts.symbols(zh, label) else Layouts.letters(zh, label, bottomRowVariant)
+        keyboard.rows = when (board) {
+            KeyboardBoard.LETTERS -> Layouts.letters(zh, label, bottomRowVariant)
+            KeyboardBoard.SYMBOLS_PAGE_1 -> Layouts.symbols(zh, label, page = 0)
+            KeyboardBoard.SYMBOLS_PAGE_2 -> Layouts.symbols(zh, label, page = 1)
+            KeyboardBoard.NUMPAD -> Layouts.numpad(numpadVariant, zh, label)
+        }
         keyboard.upperCaseLabels = false
         keyboard.zhMode = zh
-        keyboard.capsOn = caps
+        keyboard.shiftState = shiftStateMachine.state
+        keyboard.numpadMode = board == KeyboardBoard.NUMPAD
         keyboard.returnActive = if (inInstructionTyping) {
             askSilanController.canSubmitInstruction || composing
         } else {

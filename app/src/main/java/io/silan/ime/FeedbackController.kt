@@ -22,7 +22,7 @@ fun feedbackKindForKey(code: String): KeyFeedbackKind = when (code) {
     "space" -> KeyFeedbackKind.SPACE
     "del" -> KeyFeedbackKind.DELETE
     "ret" -> KeyFeedbackKind.RETURN
-    "shift", "sym", "lang" -> KeyFeedbackKind.MODIFIER
+    "shift", "sym", "sym_page", "numpad", "numpad_back", "lang" -> KeyFeedbackKind.MODIFIER
     else -> KeyFeedbackKind.LETTER
 }
 
