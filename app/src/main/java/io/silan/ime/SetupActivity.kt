@@ -54,6 +54,8 @@ class SetupActivity : Activity() {
     private var aiTestButton: Button? = null
     private var aiClearKeyButton: Button? = null
     private var aiTestStatus: TextView? = null
+    private var aiCompletionSwitch: Switch? = null
+    private var updatingCompletionSwitch: Boolean = false
     private var activeHealthCheck: AiCallHandle? = null
     private var isDarkTheme: Boolean = false
     private var currentPalette: Palette? = null
@@ -583,9 +585,11 @@ class SetupActivity : Activity() {
                 ),
             )
             setOnCheckedChangeListener { _, isChecked ->
+                if (updatingCompletionSwitch) return@setOnCheckedChangeListener
                 AiPrefs.setCompletionEnabled(context, isChecked)
             }
         }
+        aiCompletionSwitch = completionSwitch
         val completionRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -877,6 +881,11 @@ class SetupActivity : Activity() {
         aiClearKeyButton?.apply {
             isEnabled = hasKey
             alpha = if (hasKey) 1f else 0.45f
+        }
+        aiCompletionSwitch?.let { toggle ->
+            updatingCompletionSwitch = true
+            toggle.isChecked = AiPrefs.isCompletionEnabled(this)
+            updatingCompletionSwitch = false
         }
     }
 

@@ -20,7 +20,12 @@ import android.widget.LinearLayout
 import io.silan.ime.ai.AiBackendProvider
 import io.silan.ime.ai.AiMetricsLogger
 import io.silan.ime.ai.AiPrefs
+import io.silan.ime.ai.CompletionBarState
+import io.silan.ime.ai.CompletionController
+import io.silan.ime.ai.CompletionEditorBridge
+import io.silan.ime.ai.CompletionScheduler
 import io.silan.ime.ai.EditorSignal
+import io.silan.ime.ai.RewriteBarState
 import io.silan.ime.ai.RewriteController
 import io.silan.ime.ai.RewriteEditorBridge
 import io.silan.ime.ai.RewritePanelState
@@ -42,6 +47,7 @@ class SilanImeService : InputMethodService() {
     private lateinit var perf: PerfTracker
     private lateinit var aiMetrics: AiMetricsLogger
     private lateinit var rewriteController: RewriteController
+    private lateinit var completionController: CompletionController
     private val mainHandler = Handler(Looper.getMainLooper())
     private val candidatePager = CandidateGridPager(PAGE_SIZE)
     private val rimePageSource = object : CandidatePageSource {
@@ -79,12 +85,29 @@ class SilanImeService : InputMethodService() {
         feedback = FeedbackController(this)
         perf = PerfTracker.forContext(this)
         aiMetrics = AiMetricsLogger.forContext(this)
+        val mainScheduler = MainHandlerScheduler(mainHandler)
         rewriteController = RewriteController(
             backendProvider = { AiBackendProvider.createOrNull(this, aiMetrics) },
             editorBridge = createRewriteEditorBridge(),
-            scheduler = MainHandlerRewriteScheduler(mainHandler),
+            scheduler = mainScheduler,
             metricsLogger = aiMetrics,
             onStateChanged = ::applyRewriteUiState,
+        )
+        completionController = CompletionController(
+            backendProvider = { AiBackendProvider.createOrNull(this, aiMetrics) },
+            editorBridge = createCompletionEditorBridge(),
+            scheduler = mainScheduler,
+            quotaStore = AiPrefs.completionDailyQuotaStore(this),
+            dailyLimitProvider = { AiPrefs.completionDailyLimit(this) },
+            isSuppressed = {
+                composing ||
+                    gridExpanded ||
+                    rewriteController.isPanelVisible ||
+                    rewriteController.state.bar != RewriteBarState.Hidden
+            },
+            onDisableCompletionPermanently = { AiPrefs.setCompletionEnabled(this, false) },
+            metricsLogger = aiMetrics,
+            onStateChanged = { state -> bar?.setCompletionBarState(state) },
         )
         FeelPrefs.prefs(this).registerOnSharedPreferenceChangeListener(prefsListener)
         RimeEngine.start(this) { refresh() }
@@ -92,6 +115,7 @@ class SilanImeService : InputMethodService() {
 
     override fun onDestroy() {
         rewriteController.onInputViewFinished()
+        completionController.onInputViewFinished()
         RimeEngine.syncUserData(force = true)
         FeelPrefs.prefs(this).unregisterOnSharedPreferenceChangeListener(prefsListener)
         super.onDestroy()
@@ -107,6 +131,7 @@ class SilanImeService : InputMethodService() {
             this, palette,
             onPick = { i ->
                 rewriteController.onUserTypingAction()
+                completionController.onUserKeyOrAction()
                 if (RimeEngine.ready) Rime.selectCandidate(i)
                 sync()
             },
@@ -115,6 +140,20 @@ class SilanImeService : InputMethodService() {
             onRewriteAction = { action, tone -> rewriteController.startRewrite(action, tone) },
             onRewriteToneBack = { rewriteController.setToneExpanded(false) },
             onRewriteUndo = { rewriteController.undoReplacement() },
+            onCompletionAccept = {
+                if (completionController.acceptSuggestion()) {
+                    this.bar?.let { feedback.play(it, KeyFeedbackKind.SPACE) }
+                    refresh()
+                }
+            },
+            onCompletionDismiss = { completionController.dismissSuggestion() },
+            onCompletionLongPress = {
+                this.bar?.let { feedback.play(it, KeyFeedbackKind.LONG_PRESS) }
+                completionController.openQuickDisable()
+            },
+            onCompletionQuickBack = { completionController.closeQuickDisable() },
+            onCompletionPauseSession = { completionController.pauseForSession() },
+            onCompletionDisable = { completionController.disablePermanently() },
         ).apply {
             maxWidthDp = spec.maxWidthDp
             candidateRowHeightDp = spec.candidateBarHeightDp
@@ -165,6 +204,7 @@ class SilanImeService : InputMethodService() {
         this.popupOverlay = overlay
         refresh()
         applyRewriteUiState(rewriteController.state)
+        bar.setCompletionBarState(completionController.state)
         val topBorder = View(this).apply {
             setBackgroundColor(palette.topBorder)
         }
@@ -348,7 +388,13 @@ class SilanImeService : InputMethodService() {
         bottomRowVariant = profile.bottomRowVariant
         caps = false
         aiConfigured = AiPrefs.isConfigured(this)
-        rewriteController.onEditorChanged(EditorSignal.from(info), aiConfigured)
+        val signal = EditorSignal.from(info)
+        rewriteController.onEditorChanged(signal, aiConfigured)
+        completionController.onEditorChanged(
+            signal = signal,
+            configured = aiConfigured,
+            enabled = AiPrefs.isCompletionEnabled(this),
+        )
         refresh()
         if (aiConfigured &&
             info.initialSelStart >= 0 &&
@@ -370,6 +416,7 @@ class SilanImeService : InputMethodService() {
     ) {
         super.onUpdateSelection(oldSelStart, oldSelEnd, newSelStart, newSelEnd, candidatesStart, candidatesEnd)
         if (composing || gridExpanded) return
+        completionController.onSelectionChanged(oldSelStart, oldSelEnd, newSelStart, newSelEnd)
         val hasSelection = newSelStart != newSelEnd && newSelStart >= 0 && newSelEnd >= 0
         val selectedText = if (hasSelection && (aiConfigured || rewriteController.isPanelVisible)) {
             currentInputConnection?.getSelectedText(0)?.toString()
@@ -384,6 +431,7 @@ class SilanImeService : InputMethodService() {
         perf.clearPending()
         popupOverlay?.clearAll()
         rewriteController.onInputViewFinished()
+        completionController.onInputViewFinished()
         collapseCandidateGrid(rewindPage = false, refreshAfter = false)
         if (RimeEngine.ready) Rime.clearComposition()
         composing = false
@@ -394,6 +442,10 @@ class SilanImeService : InputMethodService() {
         if (keyCode == KeyEvent.KEYCODE_BACK && event.repeatCount == 0) {
             if (rewriteController.isPanelVisible) {
                 rewriteController.cancelPanel()
+                return true
+            }
+            if (completionController.state is CompletionBarState.QuickDisable) {
+                completionController.closeQuickDisable()
                 return true
             }
             if (gridExpanded) {
@@ -413,6 +465,9 @@ class SilanImeService : InputMethodService() {
 
     private fun applyRewriteUiState(state: RewriteUiState) {
         val panelState = state.panel
+        if (state.bar != RewriteBarState.Hidden || panelState is RewritePanelState.Visible) {
+            completionController.onSuppressed()
+        }
         if (panelState is RewritePanelState.Visible) {
             popupOverlay?.clearAll()
             if (gridExpanded) {
@@ -475,9 +530,27 @@ class SilanImeService : InputMethodService() {
         }
     }
 
-    private class MainHandlerRewriteScheduler(
+    private fun createCompletionEditorBridge(): CompletionEditorBridge = object : CompletionEditorBridge {
+        override fun getTextBeforeCursor(maxChars: Int): String =
+            currentInputConnection?.getTextBeforeCursor(maxChars, 0)?.toString().orEmpty()
+
+        override fun getTextAfterCursor(maxChars: Int): String =
+            currentInputConnection?.getTextAfterCursor(maxChars, 0)?.toString().orEmpty()
+
+        override fun commitText(text: String): Boolean {
+            val ic = currentInputConnection ?: return false
+            ic.beginBatchEdit()
+            return try {
+                ic.commitText(text, 1)
+            } finally {
+                ic.endBatchEdit()
+            }
+        }
+    }
+
+    private class MainHandlerScheduler(
         private val handler: Handler,
-    ) : RewriteScheduler {
+    ) : RewriteScheduler, CompletionScheduler {
         override fun postMain(action: () -> Unit) {
             if (Looper.myLooper() == Looper.getMainLooper()) {
                 action()
@@ -500,6 +573,7 @@ class SilanImeService : InputMethodService() {
     private fun expandCandidateGrid() {
         if (!composing || !RimeEngine.ready || gridExpanded) return
         rewriteController.onUserTypingAction()
+        completionController.onSuppressed()
         popupOverlay?.clearAll()
         val items = candidatePager.open(rimePageSource)
         if (items.isEmpty()) return
@@ -517,6 +591,7 @@ class SilanImeService : InputMethodService() {
 
     private fun onPickGridCandidate(globalIndex: Int) {
         if (!RimeEngine.ready) return
+        completionController.onUserKeyOrAction()
         gridExpanded = false
         candidatePager.select(rimePageSource, globalIndex)
         updateSurfaceVisibility()
@@ -545,30 +620,55 @@ class SilanImeService : InputMethodService() {
 
     private fun onKey(code: String) {
         rewriteController.onUserTypingAction()
+        completionController.onUserKeyOrAction()
         val ic = currentInputConnection ?: return
         val rime = zh && !isPasswordField && RimeEngine.ready
+        var committedDirect = false
         when (code) {
             "shift" -> caps = !caps
             "sym" -> { commitRaw(); symbols = !symbols }
             "lang" -> { commitRaw(); if (!isPasswordField) zh = !zh; symbols = false }
             "del" -> if (composing) rimeKey(Keysym.BACKSPACE) else sendDownUpKeyEvents(KeyEvent.KEYCODE_DEL)
-            "space" -> if (composing) rimeKey(Keysym.SPACE) else ic.commitText(" ", 1)
+            "space" -> if (composing) {
+                rimeKey(Keysym.SPACE)
+            } else {
+                ic.commitText(" ", 1)
+                committedDirect = true
+            }
             "ret" -> if (composing) commitRaw() else enter()
-            "，" -> if (rime) rimeKey(','.code) else ic.commitText(if (zh) "，" else ",", 1)
+            "，" -> if (rime) {
+                rimeKey(','.code)
+            } else {
+                ic.commitText(if (zh) "，" else ",", 1)
+                committedDirect = true
+            }
             else -> when {
                 !symbols && code.length == 1 && code[0] in 'a'..'z' -> {
-                    if (rime && !caps) rimeKey(code[0].code) else ic.commitText(if (caps) code.uppercase() else code, 1)
+                    if (rime && !caps) {
+                        rimeKey(code[0].code)
+                    } else {
+                        ic.commitText(if (caps) code.uppercase() else code, 1)
+                        committedDirect = true
+                    }
                     caps = false
                 }
-                else -> { commitRaw(); ic.commitText(code, 1) }
+                else -> {
+                    commitRaw()
+                    ic.commitText(code, 1)
+                    committedDirect = true
+                }
             }
         }
         refresh()
+        if (committedDirect && !composing) {
+            completionController.onTextCommitted()
+        }
     }
 
     private fun onMoveCursor(delta: Int) {
         if (delta == 0) return
         rewriteController.onUserTypingAction()
+        completionController.onUserKeyOrAction()
         if (composing) {
             commitRaw()
             refresh()
@@ -578,6 +678,7 @@ class SilanImeService : InputMethodService() {
 
     private fun onClearSwipe() {
         rewriteController.onUserTypingAction()
+        completionController.onUserKeyOrAction()
         val ic = currentInputConnection ?: return
         if (composing) {
             if (RimeEngine.ready) Rime.clearComposition()
@@ -603,11 +704,18 @@ class SilanImeService : InputMethodService() {
     private fun sync(refreshUi: Boolean = true) {
         val ic = currentInputConnection ?: return
         if (!RimeEngine.ready) return
-        Rime.takeCommit()?.let { ic.commitText(it, 1) }
+        var committed = false
+        Rime.takeCommit()?.let {
+            ic.commitText(it, 1)
+            committed = true
+        }
         val preedit = Rime.preedit()
         composing = preedit.isNotEmpty()
         if (composing) ic.setComposingText(preedit, 1) else ic.finishComposingText()
         if (refreshUi) refresh()
+        if (committed && !composing) {
+            completionController.onTextCommitted()
+        }
     }
 
     private fun commitRaw() {
