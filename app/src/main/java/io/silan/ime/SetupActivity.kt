@@ -38,7 +38,18 @@ import io.silan.ime.ai.AiPrefs
 import io.silan.ime.ai.AiProviderPreset
 import io.silan.ime.ai.OpenAiCompatBackend
 import io.silan.ime.ai.SecretStore
+import io.silan.ime.pairing.SilanAuthClient
+import io.silan.ime.pairing.SilanAuthResult
+import io.silan.ime.pairing.SilanPairingPrefs
+import io.silan.ime.pairing.SilanPairingSectionView
+import io.silan.ime.pairing.SilanPairingStatus
+import io.silan.ime.pairing.SilanPairingTarget
+import io.silan.ime.pairing.SilanPairingUiState
+import io.silan.ime.pairing.SilanPairingUiStatus
+import io.silan.ime.pairing.SilanQrScanActivity
 import io.silan.ime.rime.RimeEngine
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
 import io.silan.ime.voice.MicPermissionUiState
 import io.silan.ime.voice.VoiceDownloadState
 import io.silan.ime.voice.VoiceModelDownloader
@@ -70,6 +81,14 @@ class SetupActivity : Activity() {
     private var aiCompletionSwitch: Switch? = null
     private var updatingCompletionSwitch: Boolean = false
     private var activeHealthCheck: AiCallHandle? = null
+    private var pairingSection: SilanPairingSectionView? = null
+    private var pairingPrefs: SilanPairingPrefs? = null
+    private var pairingAuthClient: SilanAuthClient? = null
+    private val pairingExecutor: ExecutorService = Executors.newSingleThreadExecutor()
+    private var pairingInFlight: Boolean = false
+    private var pairingTestingLatency: Boolean = false
+    private var pairingErrorMessage: String? = null
+    private var pairingStatusMessage: String? = null
     private var voiceSection: VoiceSettingsSectionView? = null
     private var voiceDownloader: VoiceModelDownloader? = null
     private var voiceDownloadListener: ((VoiceDownloadState) -> Unit)? = null
@@ -301,6 +320,17 @@ class SetupActivity : Activity() {
                     bottomMargin = dp(16f)
                 },
             )
+            addView(buildPairingSettingsSection(palette, isDark))
+            addView(
+                View(context).apply { setBackgroundColor(palette.candDivider) },
+                LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    dp(1f).coerceAtLeast(1),
+                ).apply {
+                    topMargin = dp(16f)
+                    bottomMargin = dp(16f)
+                },
+            )
             addView(buildAiSettingsSection(palette, isDark))
             addView(
                 View(context).apply { setBackgroundColor(palette.candDivider) },
@@ -344,6 +374,7 @@ class SetupActivity : Activity() {
         )
 
         syncFuzzyPinyinUi(loadFailed = false)
+        syncPairingSettingsUi()
         syncAiConfiguredUi()
         attachVoiceDownloader()
         RimeEngine.start(this) {
@@ -358,6 +389,7 @@ class SetupActivity : Activity() {
         if (RimeEngine.ready) {
             syncFuzzyPinyinUi(loadFailed = false)
         }
+        syncPairingSettingsUi()
         syncAiConfiguredUi()
         voiceDownloader?.refreshState()
         syncVoiceSettingsUi()
@@ -372,12 +404,22 @@ class SetupActivity : Activity() {
         isDestroyedFlag = true
         activeHealthCheck?.cancel()
         activeHealthCheck = null
+        pairingExecutor.shutdownNow()
         val listener = voiceDownloadListener
         if (listener != null) {
             voiceDownloader?.removeListener(listener)
         }
         voiceDownloadListener = null
         super.onDestroy()
+    }
+
+    @Suppress("DEPRECATION")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == REQ_SILAN_PAIRING && resultCode == RESULT_OK) {
+            val target = SilanQrScanActivity.extractTarget(data) ?: return
+            startPairingWithTarget(target)
+        }
     }
 
     override fun onRequestPermissionsResult(
@@ -936,6 +978,151 @@ class SetupActivity : Activity() {
         syncVoiceSettingsUi()
     }
 
+    private fun buildPairingSettingsSection(palette: Palette, isDark: Boolean): SilanPairingSectionView {
+        pairingPrefs = SilanPairingPrefs.create(this)
+        pairingAuthClient = SilanAuthClient.create(this)
+        val section = SilanPairingSectionView(
+            context = this,
+            palette = palette,
+            isDark = isDark,
+            onScanClick = { launchQrPairing(manual = false) },
+            onPasteClick = { launchQrPairing(manual = true) },
+            onTestLatencyClick = { runPairingLatencyTest() },
+            onRepairClick = { launchQrPairing(manual = false) },
+            onDisconnectClick = { confirmDisconnectSilan() },
+            onTypingDataSyncChanged = { enabled ->
+                pairingPrefs?.setTypingDataSyncEnabled(enabled)
+                syncPairingSettingsUi()
+            },
+        )
+        pairingSection = section
+        return section
+    }
+
+    @Suppress("DEPRECATION")
+    private fun launchQrPairing(manual: Boolean) {
+        val intent = if (manual) {
+            SilanQrScanActivity.intentForManual(this)
+        } else {
+            SilanQrScanActivity.intentForScan(this)
+        }
+        startActivityForResult(intent, REQ_SILAN_PAIRING)
+    }
+
+    private fun startPairingWithTarget(target: SilanPairingTarget) {
+        val client = pairingAuthClient ?: return
+        pairingInFlight = true
+        pairingTestingLatency = false
+        pairingErrorMessage = null
+        pairingStatusMessage = null
+        syncPairingSettingsUi()
+
+        pairingExecutor.execute {
+            val result = client.pair(target)
+            runOnUiThread {
+                if (isDestroyedFlag || isFinishing) return@runOnUiThread
+                pairingInFlight = false
+                when (result) {
+                    is SilanAuthResult.Success -> {
+                        pairingErrorMessage = null
+                        val latency = result.value.health?.latencyMs
+                        pairingStatusMessage = if (latency != null && latency >= 0L) {
+                            "配对成功 · 延迟 $latency ms"
+                        } else {
+                            "配对成功 · 已绑定硬件密钥"
+                        }
+                    }
+                    is SilanAuthResult.Failure -> {
+                        pairingStatusMessage = null
+                        pairingErrorMessage = result.error.userMessage
+                    }
+                }
+                syncPairingSettingsUi()
+            }
+        }
+    }
+
+    private fun runPairingLatencyTest() {
+        val client = pairingAuthClient ?: return
+        if (pairingTestingLatency || pairingInFlight) return
+        pairingTestingLatency = true
+        pairingErrorMessage = null
+        syncPairingSettingsUi()
+
+        pairingExecutor.execute {
+            val result = client.checkHealth()
+            runOnUiThread {
+                if (isDestroyedFlag || isFinishing) return@runOnUiThread
+                pairingTestingLatency = false
+                when (result) {
+                    is SilanAuthResult.Success -> {
+                        pairingErrorMessage = null
+                        pairingStatusMessage = "连接正常 · 延迟 ${result.value.latencyMs} ms"
+                    }
+                    is SilanAuthResult.Failure -> {
+                        pairingStatusMessage = null
+                        pairingErrorMessage = result.error.userMessage
+                    }
+                }
+                syncPairingSettingsUi()
+            }
+        }
+    }
+
+    private fun confirmDisconnectSilan() {
+        val themeRes = if (isDarkTheme) {
+            android.R.style.Theme_Material_Dialog_Alert
+        } else {
+            android.R.style.Theme_Material_Light_Dialog_Alert
+        }
+        AlertDialog.Builder(this, themeRes)
+            .setTitle("断开与 Silan 的连接？")
+            .setMessage("断开后将立即清除本机访问令牌与硬件密钥，并尝试通知 Silan 撤销此设备会话。本地打字不受影响。")
+            .setNegativeButton("取消", null)
+            .setPositiveButton("断开") { _, _ ->
+                val client = pairingAuthClient ?: return@setPositiveButton
+                pairingExecutor.execute {
+                    client.disconnect()
+                    runOnUiThread {
+                        if (isDestroyedFlag || isFinishing) return@runOnUiThread
+                        pairingInFlight = false
+                        pairingTestingLatency = false
+                        pairingErrorMessage = null
+                        pairingStatusMessage = null
+                        syncPairingSettingsUi()
+                    }
+                }
+            }
+            .show()
+    }
+
+    private fun syncPairingSettingsUi() {
+        val section = pairingSection ?: return
+        val record = pairingPrefs?.load() ?: return
+        val uiStatus = when {
+            pairingInFlight -> SilanPairingUiStatus.PAIRING
+            record.status == SilanPairingStatus.REVOKED -> SilanPairingUiStatus.REVOKED
+            !pairingErrorMessage.isNullOrBlank() -> SilanPairingUiStatus.ERROR
+            record.isPaired -> SilanPairingUiStatus.PAIRED
+            else -> SilanPairingUiStatus.UNPAIRED
+        }
+        section.render(
+            SilanPairingUiState(
+                status = uiStatus,
+                environmentName = record.environmentName,
+                serverBaseUrl = record.serverBaseUrl,
+                transportKind = record.transportKind,
+                grantedScopes = record.grantedScopes,
+                testingConnection = pairingTestingLatency,
+                latencyMs = record.lastLatencyMs.takeIf { it >= 0L },
+                statusMessage = pairingStatusMessage,
+                errorMessage = pairingErrorMessage,
+                showDataSyncOptInCard = record.isPaired,
+                typingDataSyncEnabled = record.typingDataSyncEnabled,
+            ),
+        )
+    }
+
     private fun buildVoiceSettingsSection(palette: Palette, isDark: Boolean): VoiceSettingsSectionView {
         val section = VoiceSettingsSectionView(
             context = this,
@@ -1203,6 +1390,7 @@ class SetupActivity : Activity() {
 
     private companion object {
         const val REQ_MIC_PERMISSION = 4001
+        const val REQ_SILAN_PAIRING = 4002
         const val MODEL_HINT = "点「获取模型列表」选择，或手动填写"
         const val MAX_CONTENT_WIDTH_DP = 520f
         const val FUZZY_PINYIN_DESC = "z/zh、c/ch、s/sh、n/l、前后鼻音"
