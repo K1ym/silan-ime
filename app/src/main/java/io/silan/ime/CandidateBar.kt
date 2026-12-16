@@ -4,17 +4,20 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.StateListDrawable
 import android.text.TextUtils
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
+import android.view.ViewGroup
 import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
+import io.silan.ime.ai.CompletionBarState
 import io.silan.ime.ai.RewriteAction
 import io.silan.ime.ai.RewriteBarState
 import io.silan.ime.ai.TonePreset
@@ -35,6 +38,12 @@ class CandidateBar(
     private val onRewriteAction: (RewriteAction, TonePreset?) -> Unit = { _, _ -> },
     private val onRewriteToneBack: () -> Unit = {},
     private val onRewriteUndo: () -> Unit = {},
+    private val onCompletionAccept: () -> Unit = {},
+    private val onCompletionDismiss: () -> Unit = {},
+    private val onCompletionLongPress: () -> Unit = {},
+    private val onCompletionQuickBack: () -> Unit = {},
+    private val onCompletionPauseSession: () -> Unit = {},
+    private val onCompletionDisable: () -> Unit = {},
 ) : LinearLayout(context) {
     private val density = resources.displayMetrics.density
     private fun dp(v: Float) = (v * density).toInt()
@@ -43,6 +52,7 @@ class CandidateBar(
     private var statusMessage: String = ""
     private var onboardingHint: String? = null
     private var rewriteBarState: RewriteBarState = RewriteBarState.Hidden
+    private var completionBarState: CompletionBarState = CompletionBarState.Hidden
 
     var maxWidthDp: Float? = null
         set(value) {
@@ -63,7 +73,7 @@ class CandidateBar(
                 lp.height = targetH
                 candContainer.layoutParams = lp
             }
-            if (rewriteBarState != RewriteBarState.Hidden) {
+            if (rewriteBarState != RewriteBarState.Hidden || completionBarState != CompletionBarState.Hidden) {
                 renderIdleMiddle()
             }
             requestLayout()
@@ -183,6 +193,82 @@ class CandidateBar(
         addView(undoButton, LayoutParams(LayoutParams.WRAP_CONTENT, chipHeightPx()))
     }
 
+    private val completionSparkle = SparkleIconView(context, palette)
+    private val completionText = TextView(context).apply {
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, FeelDimens.COMPLETION_TEXT_SIZE_SP)
+        typeface = ImeTypefaces.regular
+        setTextColor(palette.ink)
+        gravity = Gravity.CENTER_VERTICAL
+        isSingleLine = true
+        ellipsize = TextUtils.TruncateAt.END
+    }
+    private val completionCapsule = LinearLayout(context).apply {
+        orientation = HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+        isClickable = true
+        isFocusable = false
+        contentDescription = "采纳补全建议"
+        setPadding(
+            dp(FeelDimens.COMPLETION_CAPSULE_PAD_START_DP),
+            0,
+            dp(FeelDimens.COMPLETION_CAPSULE_PAD_END_DP),
+            0,
+        )
+        background = chipBackground(
+            normalFill = palette.accentSoft,
+            pressedFill = palette.keyPressed,
+            borderColor = palette.accentBorder,
+        )
+        val sparklePx = dp(FeelDimens.COMPLETION_SPARKLE_SIZE_DP)
+        addView(
+            completionSparkle,
+            LayoutParams(sparklePx, sparklePx).apply {
+                marginEnd = dp(FeelDimens.COMPLETION_SPARKLE_GAP_DP)
+            },
+        )
+        addView(
+            completionText,
+            LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT),
+        )
+        setOnClickListener { onCompletionAccept() }
+        setOnLongClickListener {
+            onCompletionLongPress()
+            true
+        }
+    }
+    private val completionDismissButton = CompletionDismissButton(context, palette).apply {
+        contentDescription = "关闭补全建议"
+        setOnClickListener { onCompletionDismiss() }
+    }
+    private val completionRow = CompletionRowLayout(context).apply {
+        visibility = View.GONE
+        val gapStart = (dp(FeelDimens.CANDIDATE_HINT_GAP_DP) - markPadPx).coerceAtLeast(0)
+        setPadding(gapStart, 0, dp(4f), 0)
+        addView(completionCapsule)
+        addView(completionDismissButton)
+    }
+
+    private val completionQuickDisableList = LinearLayout(context).apply {
+        orientation = HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+    }
+    private val completionQuickDisableScroller = HorizontalScrollView(context).apply {
+        isHorizontalScrollBarEnabled = false
+        isHorizontalFadingEdgeEnabled = true
+        setFadingEdgeLength(dp(12f))
+        visibility = View.GONE
+        val gapStart = (dp(FeelDimens.CANDIDATE_HINT_GAP_DP) - markPadPx).coerceAtLeast(0)
+        setPadding(gapStart, 0, dp(4f), 0)
+        clipToPadding = false
+        addView(
+            completionQuickDisableList,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                FrameLayout.LayoutParams.MATCH_PARENT,
+            ),
+        )
+    }
+
     private val idleMiddle = FrameLayout(context).apply {
         addView(
             status,
@@ -201,6 +287,20 @@ class CandidateBar(
         )
         addView(
             undoRow,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT,
+            ),
+        )
+        addView(
+            completionRow,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT,
+            ),
+        )
+        addView(
+            completionQuickDisableScroller,
             FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.MATCH_PARENT,
@@ -317,6 +417,12 @@ class CandidateBar(
         renderIdleMiddle()
     }
 
+    fun setCompletionBarState(state: CompletionBarState) {
+        if (completionBarState == state) return
+        completionBarState = state
+        renderIdleMiddle()
+    }
+
     private fun chipHeightPx(): Int =
         dp(
             if (candidateRowHeightDp < 40f) {
@@ -329,16 +435,37 @@ class CandidateBar(
     private fun renderIdleMiddle() {
         when (val s = rewriteBarState) {
             RewriteBarState.Hidden -> {
-                status.visibility = View.VISIBLE
                 rewriteChipsScroller.visibility = View.GONE
                 undoRow.visibility = View.GONE
-                status.setTextColor(palette.hintInk)
-                status.text = statusMessage.ifEmpty { onboardingHint.orEmpty() }
+                when (val c = completionBarState) {
+                    CompletionBarState.Hidden -> {
+                        completionRow.visibility = View.GONE
+                        completionQuickDisableScroller.visibility = View.GONE
+                        status.visibility = View.VISIBLE
+                        status.setTextColor(palette.hintInk)
+                        status.text = statusMessage.ifEmpty { onboardingHint.orEmpty() }
+                    }
+                    is CompletionBarState.Suggestion -> {
+                        status.visibility = View.GONE
+                        completionQuickDisableScroller.visibility = View.GONE
+                        completionRow.visibility = View.VISIBLE
+                        completionText.text = c.displayText
+                        completionRow.requestLayout()
+                    }
+                    is CompletionBarState.QuickDisable -> {
+                        status.visibility = View.GONE
+                        completionRow.visibility = View.GONE
+                        completionQuickDisableScroller.visibility = View.VISIBLE
+                        rebuildCompletionQuickDisableChips()
+                    }
+                }
             }
             is RewriteBarState.SelectionTooLong -> {
                 status.visibility = View.VISIBLE
                 rewriteChipsScroller.visibility = View.GONE
                 undoRow.visibility = View.GONE
+                completionRow.visibility = View.GONE
+                completionQuickDisableScroller.visibility = View.GONE
                 status.setTextColor(palette.ink2)
                 status.text = "选中内容过长（上限 ${s.maxChars} 字）"
             }
@@ -346,12 +473,16 @@ class CandidateBar(
                 status.visibility = View.VISIBLE
                 rewriteChipsScroller.visibility = View.GONE
                 undoRow.visibility = View.GONE
+                completionRow.visibility = View.GONE
+                completionQuickDisableScroller.visibility = View.GONE
                 status.setTextColor(palette.ink2)
                 status.text = s.message
             }
             is RewriteBarState.UndoAvailable -> {
                 status.visibility = View.GONE
                 rewriteChipsScroller.visibility = View.GONE
+                completionRow.visibility = View.GONE
+                completionQuickDisableScroller.visibility = View.GONE
                 undoRow.visibility = View.VISIBLE
                 undoLabel.text = "已替换 · ${s.actionLabel}"
                 val targetH = chipHeightPx()
@@ -364,10 +495,57 @@ class CandidateBar(
             is RewriteBarState.Actions -> {
                 status.visibility = View.GONE
                 undoRow.visibility = View.GONE
+                completionRow.visibility = View.GONE
+                completionQuickDisableScroller.visibility = View.GONE
                 rewriteChipsScroller.visibility = View.VISIBLE
                 rebuildRewriteChips(s)
             }
         }
+    }
+
+    private fun rebuildCompletionQuickDisableChips() {
+        completionQuickDisableList.removeAllViews()
+        val gap = dp(FeelDimens.REWRITE_CHIP_GAP_DP)
+        val heightPx = chipHeightPx()
+
+        fun addQuickChip(
+            label: String,
+            subtle: Boolean = false,
+            compactPad: Boolean = false,
+            onClick: () -> Unit,
+        ) {
+            val isFirst = completionQuickDisableList.childCount == 0
+            val padX = dp(if (compactPad) FeelDimens.REWRITE_CHIP_BACK_PAD_X_DP else FeelDimens.REWRITE_CHIP_PAD_X_DP)
+            val fill = if (subtle) palette.fn else palette.key
+            val pressed = if (subtle) palette.fnPressed else palette.keyPressed
+            val border = if (subtle) palette.fnBorder else palette.keyBorder
+            val textColor = if (subtle) palette.ink2 else palette.ink
+            val chip = TextView(context).apply {
+                text = label
+                setTextSize(
+                    TypedValue.COMPLEX_UNIT_SP,
+                    if (compactPad) FeelDimens.REWRITE_CHIP_TEXT_SIZE_SP + 2f else FeelDimens.REWRITE_CHIP_TEXT_SIZE_SP,
+                )
+                typeface = ImeTypefaces.medium
+                setTextColor(textColor)
+                gravity = Gravity.CENTER
+                isSingleLine = true
+                setPadding(padX, 0, padX, 0)
+                background = chipBackground(normalFill = fill, pressedFill = pressed, borderColor = border)
+                setOnClickListener { onClick() }
+            }
+            completionQuickDisableList.addView(
+                chip,
+                LayoutParams(LayoutParams.WRAP_CONTENT, heightPx).apply {
+                    if (!isFirst) marginStart = gap
+                },
+            )
+        }
+
+        addQuickChip(label = "←", subtle = true, compactPad = true, onClick = onCompletionQuickBack)
+        addQuickChip(label = "暂停本次补全", onClick = onCompletionPauseSession)
+        addQuickChip(label = "关闭整句补全", onClick = onCompletionDisable)
+        completionQuickDisableScroller.scrollTo(0, 0)
     }
 
     private fun rebuildRewriteChips(state: RewriteBarState.Actions) {
@@ -549,6 +727,147 @@ class CandidateBar(
                 val top = height - bottomMargin - barH
                 canvas.drawRoundRect(left, top, left + barW, top + barH, barR, barR, barPaint)
             }
+        }
+    }
+
+    /**
+     * Measures the completion capsule up to available width (minus `[×]` dismiss button) so long
+     * suggestions ellipsize cleanly on phones while short suggestions hug their text on tablets.
+     */
+    private inner class CompletionRowLayout(context: Context) : ViewGroup(context) {
+        override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+            val totalW = MeasureSpec.getSize(widthMeasureSpec)
+            val innerW = (totalW - paddingLeft - paddingRight).coerceAtLeast(0)
+            val chipH = chipHeightPx()
+            val dismissSize = dp(FeelDimens.COMPLETION_DISMISS_TOUCH_DP)
+            val dismissGap = dp(FeelDimens.COMPLETION_DISMISS_GAP_DP)
+
+            completionDismissButton.measure(
+                MeasureSpec.makeMeasureSpec(dismissSize, MeasureSpec.EXACTLY),
+                MeasureSpec.makeMeasureSpec(chipH.coerceAtLeast(dismissSize), MeasureSpec.EXACTLY),
+            )
+
+            val maxCapsuleW = minOf(
+                (innerW - dismissSize - dismissGap).coerceAtLeast(0),
+                dp(FeelDimens.COMPLETION_CAPSULE_MAX_WIDTH_DP),
+            )
+            val sparkleW = dp(FeelDimens.COMPLETION_SPARKLE_SIZE_DP)
+            val sparkleGap = dp(FeelDimens.COMPLETION_SPARKLE_GAP_DP)
+            val maxTextW = (
+                maxCapsuleW -
+                    completionCapsule.paddingLeft -
+                    completionCapsule.paddingRight -
+                    sparkleW -
+                    sparkleGap
+                ).coerceAtLeast(0)
+            if (completionText.maxWidth != maxTextW) {
+                completionText.maxWidth = maxTextW
+            }
+
+            completionCapsule.measure(
+                MeasureSpec.makeMeasureSpec(maxCapsuleW, MeasureSpec.AT_MOST),
+                MeasureSpec.makeMeasureSpec(chipH, MeasureSpec.EXACTLY),
+            )
+
+            setMeasuredDimension(totalW, resolveSize(chipH, heightMeasureSpec))
+        }
+
+        override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
+            val h = b - t
+            val capW = completionCapsule.measuredWidth
+            val capH = completionCapsule.measuredHeight
+            val capTop = (h - capH) / 2
+            val capLeft = paddingLeft
+            completionCapsule.layout(capLeft, capTop, capLeft + capW, capTop + capH)
+
+            val disW = completionDismissButton.measuredWidth
+            val disH = completionDismissButton.measuredHeight
+            val disTop = (h - disH) / 2
+            val disLeft = capLeft + capW + dp(FeelDimens.COMPLETION_DISMISS_GAP_DP)
+            completionDismissButton.layout(disLeft, disTop, disLeft + disW, disTop + disH)
+        }
+    }
+
+    /** Quiet cobalt 4-point sparkle glyph rendered inside the completion capsule. */
+    private inner class SparkleIconView(
+        context: Context,
+        pal: Palette,
+    ) : View(context) {
+        private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.FILL
+            color = pal.accent
+        }
+        private val path = Path().apply {
+            moveTo(12f, 2f)
+            cubicTo(12f, 8.2f, 15.8f, 12f, 22f, 12f)
+            cubicTo(15.8f, 12f, 12f, 15.8f, 12f, 22f)
+            cubicTo(12f, 15.8f, 8.2f, 12f, 2f, 12f)
+            cubicTo(8.2f, 12f, 12f, 8.2f, 12f, 2f)
+            close()
+        }
+
+        override fun onDraw(canvas: Canvas) {
+            val size = minOf(width, height).toFloat()
+            if (size <= 0f) return
+            canvas.save()
+            canvas.translate((width - size) * 0.5f, (height - size) * 0.5f)
+            canvas.scale(size / 24f, size / 24f)
+            canvas.drawPath(path, paint)
+            canvas.restore()
+        }
+    }
+
+    /** Quiet circular `[×]` dismiss button matching Direction A's stroke weight. */
+    private inner class CompletionDismissButton(
+        context: Context,
+        private val pal: Palette,
+    ) : View(context) {
+        private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.FILL
+        }
+        private val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = dpf(FeelDimens.REWRITE_CHIP_BORDER_DP)
+            color = pal.fnBorder
+        }
+        private val iconPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeCap = Paint.Cap.ROUND
+            color = pal.ink2
+            strokeWidth = FeelDimens.KEY_ICON_STROKE_WIDTH
+        }
+        private val iconPath = Path().apply {
+            moveTo(7f, 7f)
+            lineTo(17f, 17f)
+            moveTo(17f, 7f)
+            lineTo(7f, 17f)
+        }
+
+        init {
+            isClickable = true
+            isFocusable = false
+        }
+
+        override fun drawableStateChanged() {
+            super.drawableStateChanged()
+            invalidate()
+        }
+
+        override fun onDraw(canvas: Canvas) {
+            val cx = width * 0.5f
+            val cy = height * 0.5f
+            val r = (dpf(FeelDimens.COMPLETION_DISMISS_CIRCLE_DP) * 0.5f)
+                .coerceAtMost(minOf(width, height) * 0.5f)
+            bgPaint.color = if (isPressed) pal.fnPressed else pal.fn
+            canvas.drawCircle(cx, cy, r, bgPaint)
+            canvas.drawCircle(cx, cy, r - borderPaint.strokeWidth * 0.5f, borderPaint)
+
+            val iconSize = dpf(FeelDimens.COMPLETION_DISMISS_ICON_DP)
+            canvas.save()
+            canvas.translate(cx - iconSize * 0.5f, cy - iconSize * 0.5f)
+            canvas.scale(iconSize / 24f, iconSize / 24f)
+            canvas.drawPath(iconPath, iconPaint)
+            canvas.restore()
         }
     }
 }

@@ -170,6 +170,18 @@ object FeelDimens {
     const val REWRITE_UNDO_TEXT_SIZE_SP = 13.5f
     const val REWRITE_UNDO_GAP_DP = 10f
 
+    // AI Sentence completion capsule (dp / sp)
+    const val COMPLETION_TEXT_SIZE_SP = 13.5f
+    const val COMPLETION_CAPSULE_PAD_START_DP = 10f
+    const val COMPLETION_CAPSULE_PAD_END_DP = 12f
+    const val COMPLETION_SPARKLE_SIZE_DP = 12f
+    const val COMPLETION_SPARKLE_GAP_DP = 6f
+    const val COMPLETION_DISMISS_GAP_DP = 6f
+    const val COMPLETION_DISMISS_TOUCH_DP = 30f
+    const val COMPLETION_DISMISS_CIRCLE_DP = 24f
+    const val COMPLETION_DISMISS_ICON_DP = 13f
+    const val COMPLETION_CAPSULE_MAX_WIDTH_DP = 440f
+
     // AI Rewrite preview panel (dp / sp)
     const val REWRITE_PANEL_PAD_X_DP = 12f
     const val REWRITE_PANEL_PAD_X_WIDE_DP = 16f
