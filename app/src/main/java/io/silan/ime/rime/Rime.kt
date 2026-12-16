@@ -20,6 +20,7 @@ object Rime {
     external fun preedit(): String
     external fun candidates(): Array<String>
     external fun selectCandidate(index: Int): Boolean
+    external fun deleteCandidate(index: Int): Boolean
     external fun changePage(backward: Boolean): Boolean
     external fun rawInput(): String
     external fun clearComposition()
@@ -28,6 +29,25 @@ object Rime {
     external fun getOption(option: String): Boolean
     external fun selectSchema(schemaId: String): Boolean
     external fun currentSchema(): String
+}
+
+/** Narrow candidate-operations surface over [Rime] so deletion and refresh flows stay JVM-testable. */
+interface RimeCandidateApi {
+    val isReady: Boolean
+    fun candidates(): Array<String>
+    fun preedit(): String
+    fun selectCandidate(index: Int): Boolean
+    fun deleteCandidate(index: Int): Boolean
+    fun changePage(backward: Boolean): Boolean
+}
+
+object LiveRimeCandidateApi : RimeCandidateApi {
+    override val isReady: Boolean get() = RimeEngine.ready
+    override fun candidates(): Array<String> = if (RimeEngine.ready) Rime.candidates() else emptyArray()
+    override fun preedit(): String = if (RimeEngine.ready) Rime.preedit() else ""
+    override fun selectCandidate(index: Int): Boolean = RimeEngine.ready && Rime.selectCandidate(index)
+    override fun deleteCandidate(index: Int): Boolean = RimeEngine.ready && Rime.deleteCandidate(index)
+    override fun changePage(backward: Boolean): Boolean = RimeEngine.ready && Rime.changePage(backward)
 }
 
 /** X11 keysyms Rime expects for non-printable keys. */
@@ -132,6 +152,7 @@ object RimeEngine {
             // Clear stale shared schemas/dicts from previous installs; never touch user/ (keeps userdb).
             shared.listFiles()?.forEach { it.deleteRecursively() }
             for (name in context.assets.list("rime").orEmpty()) {
+                if (name.endsWith(".tsv") || name == ".rev") continue
                 val dest = File(if (name.endsWith(".custom.yaml")) user else shared, name)
                 context.assets.open("rime/$name").use { input -> dest.outputStream().use { input.copyTo(it) } }
             }

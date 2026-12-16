@@ -132,6 +132,14 @@ JNIEXPORT jboolean JNICALL Java_io_silan_ime_rime_Rime_selectCandidate(JNIEnv*, 
   return session && rime()->select_candidate_on_current_page(session, index) ? JNI_TRUE : JNI_FALSE;
 }
 
+JNIEXPORT jboolean JNICALL Java_io_silan_ime_rime_Rime_deleteCandidate(JNIEnv*, jobject, jint index) {
+  std::lock_guard<std::mutex> lock(mu);
+  if (!session || index < 0) return JNI_FALSE;
+  auto* api = rime();
+  if (!RIME_API_AVAILABLE(api, delete_candidate_on_current_page)) return JNI_FALSE;
+  return api->delete_candidate_on_current_page(session, static_cast<size_t>(index)) ? JNI_TRUE : JNI_FALSE;
+}
+
 JNIEXPORT jboolean JNICALL Java_io_silan_ime_rime_Rime_changePage(JNIEnv*, jobject, jboolean backward) {
   std::lock_guard<std::mutex> lock(mu);
   return session && rime()->change_page(session, backward ? True : False) ? JNI_TRUE : JNI_FALSE;

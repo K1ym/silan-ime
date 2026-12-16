@@ -31,6 +31,7 @@ import io.silan.ime.ai.RewriteBarState
 import io.silan.ime.ai.TonePreset
 import io.silan.ime.clipboard.QuickPasteAiChip
 import io.silan.ime.clipboard.QuickPasteBarState
+import io.silan.ime.prediction.CandidateDeleteSource
 import io.silan.ime.voice.VoiceBarAction
 import io.silan.ime.voice.VoiceBarPresentation
 import io.silan.ime.voice.VoiceBarStripModel
@@ -86,14 +87,21 @@ class CandidateBar(
     private val onQuickPasteTap: () -> Unit = {},
     private val onQuickPasteDismiss: () -> Unit = {},
     private val onQuickPasteAiAction: (QuickPasteAiChip) -> Unit = {},
+    private val onCandidateLongPress: (index: Int, word: String, anchorView: View) -> Unit = { _, _, _ -> },
+    private val onNextWordPick: (Int) -> Unit = {},
+    private val onNextWordLongPress: (index: Int, word: String, anchorView: View) -> Unit = { _, _, _ -> },
 ) : LinearLayout(context) {
     private val density = resources.displayMetrics.density
     private fun dp(v: Float) = (v * density).toInt()
     private fun dpf(v: Float) = v * density
 
     private var statusMessage: String = ""
+    private var candidateNotice: String? = null
     private var onboardingHint: String? = null
     private var lastPreedit: String = ""
+    private var composingCandidates: Array<String> = emptyArray()
+    private var nextWordSuggestions: List<String> = emptyList()
+    private var highlightedCandidate: Pair<CandidateDeleteSource, Int>? = null
     private var askSilanBarState: AskSilanBarState = AskSilanBarState.Hidden
     private var rewriteBarState: RewriteBarState = RewriteBarState.Hidden
     private var completionBarState: CompletionBarState = CompletionBarState.Hidden
@@ -268,11 +276,27 @@ class CandidateBar(
         val px = dp(FeelDimens.PREEDIT_PAD_X_DP)
         setPadding(px, 0, px, 0)
     }
+    private val preeditNoticeText = TextView(context).apply {
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, FeelDimens.PREEDIT_TEXT_SIZE_SP)
+        typeface = ImeTypefaces.regular
+        setTextColor(palette.ink2)
+        gravity = Gravity.CENTER_VERTICAL or Gravity.END
+        isSingleLine = true
+        ellipsize = TextUtils.TruncateAt.END
+        setPadding(dp(8f), 0, dp(FeelDimens.PREEDIT_PAD_X_DP), 0)
+        visibility = View.GONE
+    }
+    private val preeditRow = LinearLayout(context).apply {
+        orientation = HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+        addView(preeditText, LayoutParams(0, LayoutParams.MATCH_PARENT, 1f))
+        addView(preeditNoticeText, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.MATCH_PARENT))
+    }
     private val preeditContainer = FrameLayout(context).apply {
         setBackgroundColor(palette.preeditBg)
         visibility = View.GONE
         preeditInner.addView(
-            preeditText,
+            preeditRow,
             FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT),
         )
         addView(
@@ -753,6 +777,7 @@ class CandidateBar(
         updateRightActionSlot()
         updateVoiceHalo()
         renderIdleMiddle()
+        updateActiveRowVisibility()
     }
 
     private val list = LinearLayout(context).apply {
@@ -781,6 +806,11 @@ class CandidateBar(
             expandButton,
             LayoutParams(dp(FeelDimens.CANDIDATE_EXPAND_BTN_WIDTH_DP), LayoutParams.MATCH_PARENT),
         )
+    }
+    private val predictionRow = FittingCandidateRow(context).apply {
+        visibility = View.GONE
+        val pad = dp(FeelDimens.CANDIDATE_LIST_PAD_X_DP)
+        setPadding(pad, 0, pad, 0)
     }
     private val candInner = CappedWidthFrameLayout(context)
     private val candContainer = FrameLayout(context).apply {
@@ -816,6 +846,7 @@ class CandidateBar(
             FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT),
         )
         candInner.addView(idle, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+        candInner.addView(predictionRow, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
         candInner.addView(composingRow, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
 
         candContainer.addView(
@@ -846,6 +877,42 @@ class CandidateBar(
     fun setStatus(message: String) {
         statusMessage = message
         renderIdleMiddle()
+        updateActiveRowVisibility()
+    }
+
+    fun setCandidateNotice(message: String?) {
+        val normalized = message?.takeIf { it.isNotEmpty() }
+        if (candidateNotice == normalized) return
+        candidateNotice = normalized
+        syncPreeditNotice()
+        renderIdleMiddle()
+        updateActiveRowVisibility()
+    }
+
+    fun setNextWordSuggestions(suggestions: List<String>) {
+        if (nextWordSuggestions == suggestions) return
+        nextWordSuggestions = suggestions
+        if (highlightedCandidate?.first == CandidateDeleteSource.NEXT_WORD_SUGGESTION) {
+            highlightedCandidate = null
+        }
+        rebuildPredictionRow()
+        updateActiveRowVisibility()
+    }
+
+    fun setHighlightedCandidate(source: CandidateDeleteSource?, index: Int) {
+        val next = if (source != null && index >= 0) source to index else null
+        if (highlightedCandidate == next) return
+        highlightedCandidate = next
+        applyHighlightStates()
+    }
+
+    fun candidateItemViewFor(source: CandidateDeleteSource, index: Int): View? {
+        if (index < 0) return null
+        val container: ViewGroup = when (source) {
+            CandidateDeleteSource.RIME_COMPOSING -> list
+            CandidateDeleteSource.NEXT_WORD_SUGGESTION -> predictionRow
+        }
+        return container.getChildAt(index * 2)
     }
 
     fun setOnboardingHint(hint: String?) {
@@ -860,18 +927,21 @@ class CandidateBar(
         updateRightActionSlot()
         updateVoiceHalo()
         renderIdleMiddle()
+        updateActiveRowVisibility()
     }
 
     fun setRewriteBarState(state: RewriteBarState) {
         if (rewriteBarState == state) return
         rewriteBarState = state
         renderIdleMiddle()
+        updateActiveRowVisibility()
     }
 
     fun setCompletionBarState(state: CompletionBarState) {
         if (completionBarState == state) return
         completionBarState = state
         renderIdleMiddle()
+        updateActiveRowVisibility()
     }
 
     fun setIdleToolbarState(state: IdleToolbarState) {
@@ -914,11 +984,13 @@ class CandidateBar(
             instructionContainer.visibility = View.GONE
             markView.visibility = View.VISIBLE
             preeditContainer.visibility = if (lastPreedit.isNotEmpty()) View.VISIBLE else View.GONE
+            syncPreeditNotice()
             return
         }
         instructionContainer.visibility = View.VISIBLE
         markView.visibility = View.GONE
         preeditContainer.visibility = View.GONE
+        syncPreeditNotice()
         instructionClipTag.visibility = if (typing.hasClipboard) View.VISIBLE else View.GONE
 
         if (typing.isEmpty) {
@@ -1350,6 +1422,12 @@ class CandidateBar(
                             val qp = quickPasteBarState as? QuickPasteBarState.Visible
                             val tb = idleToolbarState as? IdleToolbarState.Visible
                             when {
+                                !candidateNotice.isNullOrEmpty() -> {
+                                    hideToolbarAndQuickPaste()
+                                    status.visibility = View.VISIBLE
+                                    status.setTextColor(palette.ink2)
+                                    status.text = candidateNotice.orEmpty()
+                                }
                                 statusMessage.isNotEmpty() || lastPreedit.isNotEmpty() -> {
                                     hideToolbarAndQuickPaste()
                                     status.visibility = View.VISIBLE
@@ -1607,24 +1685,96 @@ class CandidateBar(
     }
 
     fun show(candidates: Array<String>, preedit: String = "") {
+        composingCandidates = candidates
         val composing = candidates.isNotEmpty()
         val preeditEmptyChanged = lastPreedit.isEmpty() != preedit.isEmpty()
         lastPreedit = preedit
         preeditText.text = preedit
         val inInstructionTyping = askSilanBarState is AskSilanBarState.InstructionTyping
         preeditContainer.visibility = if (preedit.isNotEmpty() && !inInstructionTyping) View.VISIBLE else View.GONE
-        idle.visibility = if (composing) View.GONE else View.VISIBLE
-        composingRow.visibility = if (composing) View.VISIBLE else View.GONE
-        if (preeditEmptyChanged && !composing) {
-            renderIdleMiddle()
+        syncPreeditNotice()
+        if (highlightedCandidate?.first == CandidateDeleteSource.RIME_COMPOSING) {
+            highlightedCandidate = null
         }
-        updateVoiceHalo()
         list.removeAllViews()
         candidates.forEachIndexed { i, word ->
             if (i > 0) list.addView(separator())
-            list.addView(candidateItem(word, isFirst = i == 0) { onPick(i) })
+            list.addView(
+                candidateItem(
+                    label = word,
+                    isFirst = i == 0,
+                    usePrimaryInk = i == 0,
+                    onClick = { onPick(i) },
+                    onLongClick = { anchor -> onCandidateLongPress(i, word, anchor) },
+                ),
+            )
         }
         scroller.scrollTo(0, 0)
+        if (preeditEmptyChanged && !composing) {
+            renderIdleMiddle()
+        }
+        updateActiveRowVisibility()
+        updateVoiceHalo()
+    }
+
+    private fun rebuildPredictionRow() {
+        predictionRow.removeAllViews()
+        nextWordSuggestions.forEachIndexed { i, word ->
+            if (i > 0) predictionRow.addView(separator())
+            predictionRow.addView(
+                candidateItem(
+                    label = word,
+                    isFirst = false,
+                    usePrimaryInk = true,
+                    onClick = { onNextWordPick(i) },
+                    onLongClick = { anchor -> onNextWordLongPress(i, word, anchor) },
+                ),
+            )
+        }
+        applyHighlightStates()
+        predictionRow.requestLayout()
+    }
+
+    private fun syncPreeditNotice() {
+        val notice = candidateNotice
+        if (!notice.isNullOrEmpty() && preeditContainer.visibility == View.VISIBLE) {
+            preeditNoticeText.text = notice
+            preeditNoticeText.visibility = View.VISIBLE
+        } else {
+            preeditNoticeText.text = ""
+            preeditNoticeText.visibility = View.GONE
+        }
+    }
+
+    private fun updateActiveRowVisibility() {
+        val composing = composingCandidates.isNotEmpty()
+        val voiceStrip = VoiceBarPresentation.resolveStrip(voiceUiState.phase, isZh = zhMode)
+        val hasPriorityIdle =
+            askSilanBarState != AskSilanBarState.Hidden ||
+                voiceStrip != null ||
+                rewriteBarState != RewriteBarState.Hidden ||
+                completionBarState != CompletionBarState.Hidden ||
+                !candidateNotice.isNullOrEmpty() ||
+                statusMessage.isNotEmpty()
+        val showPredictions = !composing && !hasPriorityIdle && nextWordSuggestions.isNotEmpty()
+        composingRow.visibility = if (composing) View.VISIBLE else View.GONE
+        predictionRow.visibility = if (showPredictions) View.VISIBLE else View.GONE
+        idle.visibility = if (!composing && !showPredictions) View.VISIBLE else View.GONE
+        updateVoiceHalo()
+    }
+
+    private fun applyHighlightStates() {
+        val active = highlightedCandidate
+        for (i in 0 until list.childCount) {
+            val child = list.getChildAt(i) as? CandidateItemView ?: continue
+            child.highlightedForDelete =
+                active?.first == CandidateDeleteSource.RIME_COMPOSING && active.second == i / 2
+        }
+        for (i in 0 until predictionRow.childCount) {
+            val child = predictionRow.getChildAt(i) as? CandidateItemView ?: continue
+            child.highlightedForDelete =
+                active?.first == CandidateDeleteSource.NEXT_WORD_SUGGESTION && active.second == i / 2
+        }
     }
 
     private fun dividerView(color: Int) = View(context).apply {
@@ -1641,19 +1791,31 @@ class CandidateBar(
         }
     }
 
-    private fun candidateItem(label: String, isFirst: Boolean, onClick: () -> Unit) =
-        CandidateItemView(context, isFirst, palette).apply {
-            text = label
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, FeelDimens.CANDIDATE_TEXT_SIZE_SP)
-            typeface = if (isFirst) ImeTypefaces.medium else ImeTypefaces.regular
-            setTextColor(if (isFirst) palette.ink else palette.ink2)
-            gravity = Gravity.CENTER
-            minWidth = dp(FeelDimens.CANDIDATE_ITEM_MIN_WIDTH_DP)
-            val padX = dp(FeelDimens.CANDIDATE_ITEM_PAD_X_DP)
-            setPadding(padX, 0, padX, 0)
-            layoutParams = LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.MATCH_PARENT)
-            setOnClickListener { onClick() }
+    private fun candidateItem(
+        label: String,
+        isFirst: Boolean,
+        usePrimaryInk: Boolean = isFirst,
+        onClick: () -> Unit,
+        onLongClick: ((View) -> Unit)? = null,
+    ) = CandidateItemView(context, isFirst, palette).apply {
+        text = label
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, FeelDimens.CANDIDATE_TEXT_SIZE_SP)
+        typeface = if (isFirst) ImeTypefaces.medium else ImeTypefaces.regular
+        setTextColor(if (usePrimaryInk) palette.ink else palette.ink2)
+        gravity = Gravity.CENTER
+        maxLines = 1
+        minWidth = dp(FeelDimens.CANDIDATE_ITEM_MIN_WIDTH_DP)
+        val padX = dp(FeelDimens.CANDIDATE_ITEM_PAD_X_DP)
+        setPadding(padX, 0, padX, 0)
+        layoutParams = LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.MATCH_PARENT)
+        setOnClickListener { onClick() }
+        if (onLongClick != null) {
+            setOnLongClickListener {
+                onLongClick(this)
+                true
+            }
         }
+    }
 
     private inner class CandidateItemView(
         context: Context,
@@ -1664,8 +1826,33 @@ class CandidateBar(
             style = Paint.Style.FILL
             color = palette.accent
         }
+        private val highlightPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.FILL
+            color = palette.keyPressed
+        }
+
+        var highlightedForDelete: Boolean = false
+            set(value) {
+                if (field == value) return
+                field = value
+                invalidate()
+            }
 
         override fun onDraw(canvas: Canvas) {
+            if (highlightedForDelete) {
+                val insetX = dpf(2f)
+                val insetY = dpf(5f)
+                val r = dpf(6f)
+                canvas.drawRoundRect(
+                    insetX,
+                    insetY,
+                    width - insetX,
+                    height - insetY,
+                    r,
+                    r,
+                    highlightPaint,
+                )
+            }
             super.onDraw(canvas)
             if (isFirst && palette.style.firstCandidateStyle == FirstCandidateStyle.UNDERLINE_BAR) {
                 val barW = dpf(FeelDimens.CANDIDATE_FIRST_BAR_WIDTH_DP)
@@ -1679,6 +1866,85 @@ class CandidateBar(
                 val top = height - bottomMargin - barH
                 canvas.drawRoundRect(left, top, left + barW, top + barH, barR, barR, barPaint)
             }
+        }
+    }
+
+    /**
+     * Lays out next-word suggestions left-to-right and stops before any item would overflow,
+     * showing at most the whole candidates the candidate bar already fits without clipping.
+     */
+    private inner class FittingCandidateRow(context: Context) : ViewGroup(context) {
+        private var visibleChildCount: Int = 0
+
+        override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+            val totalW = MeasureSpec.getSize(widthMeasureSpec)
+            val totalH = MeasureSpec.getSize(heightMeasureSpec)
+            val availW = (totalW - paddingLeft - paddingRight).coerceAtLeast(0)
+            val sepW = dp(FeelDimens.CANDIDATE_SEP_WIDTH_DP).coerceAtLeast(1)
+            val sepH = dp(FeelDimens.CANDIDATE_SEP_HEIGHT_DP).coerceAtMost(totalH)
+
+            var usedW = 0
+            var keptChildren = 0
+            var idx = 0
+            while (idx < childCount) {
+                if (idx == 0) {
+                    val item = getChildAt(0)
+                    item.measure(
+                        MeasureSpec.makeMeasureSpec(availW, MeasureSpec.AT_MOST),
+                        MeasureSpec.makeMeasureSpec(totalH, MeasureSpec.EXACTLY),
+                    )
+                    usedW = item.measuredWidth
+                    keptChildren = 1
+                    idx = 1
+                } else {
+                    val sep = getChildAt(idx)
+                    val item = getChildAt(idx + 1) ?: break
+                    sep.measure(
+                        MeasureSpec.makeMeasureSpec(sepW, MeasureSpec.EXACTLY),
+                        MeasureSpec.makeMeasureSpec(sepH, MeasureSpec.EXACTLY),
+                    )
+                    item.measure(
+                        MeasureSpec.makeMeasureSpec(availW, MeasureSpec.AT_MOST),
+                        MeasureSpec.makeMeasureSpec(totalH, MeasureSpec.EXACTLY),
+                    )
+                    val needed = sep.measuredWidth + item.measuredWidth
+                    if (usedW + needed > availW) break
+                    usedW += needed
+                    keptChildren = idx + 2
+                    idx += 2
+                }
+            }
+            visibleChildCount = keptChildren
+            setMeasuredDimension(totalW, totalH)
+        }
+
+        override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
+            val h = b - t
+            var x = paddingLeft
+            for (i in 0 until childCount) {
+                val child = getChildAt(i)
+                if (i < visibleChildCount) {
+                    val cw = child.measuredWidth
+                    val ch = child.measuredHeight
+                    val top = (h - ch) / 2
+                    child.layout(x, top, x + cw, top + ch)
+                    if (i % 2 == 0) {
+                        child.isClickable = true
+                        child.isLongClickable = true
+                    }
+                    x += cw
+                } else {
+                    child.layout(0, 0, 0, 0)
+                    child.isClickable = false
+                    child.isLongClickable = false
+                }
+            }
+        }
+
+        override fun drawChild(canvas: Canvas, child: View, drawingTime: Long): Boolean {
+            val idx = indexOfChild(child)
+            if (idx < 0 || idx >= visibleChildCount) return false
+            return super.drawChild(canvas, child, drawingTime)
         }
     }
 

@@ -61,6 +61,7 @@ import io.silan.ime.pairing.SilanPairingTarget
 import io.silan.ime.pairing.SilanPairingUiState
 import io.silan.ime.pairing.SilanPairingUiStatus
 import io.silan.ime.pairing.SilanQrScanActivity
+import io.silan.ime.prediction.PredictionRuntime
 import io.silan.ime.rime.RimeEngine
 import java.nio.charset.StandardCharsets
 import java.text.SimpleDateFormat
@@ -85,6 +86,10 @@ class SetupActivity : Activity() {
     private var fuzzySubtitle: TextView? = null
     private var fuzzySwitch: Switch? = null
     private var updatingFuzzySwitch = false
+    private var predictionSubtitle: TextView? = null
+    private var clearPredictionButton: TextView? = null
+    private var predictionLearnedCount: Int = 0
+    private var predictionSuppressedCount: Int = 0
     private var splitMarginSection: SplitMarginSettingsSectionView? = null
     private var clipboardSection: ClipboardSettingsSectionView? = null
 
@@ -336,6 +341,7 @@ class SetupActivity : Activity() {
                 ),
             )
             addView(fuzzyContainer)
+            addView(buildPredictionSettingsRow(palette))
             addView(buildSplitMarginSection(palette, isDark))
             addView(buildClipboardSettingsSection(palette, isDark))
             addView(
@@ -413,6 +419,7 @@ class SetupActivity : Activity() {
         )
 
         syncFuzzyPinyinUi(loadFailed = false)
+        refreshPredictionStatsAndUi()
         syncSplitMarginUi()
         syncClipboardSettingsUi()
         syncPairingSettingsUi()
@@ -431,6 +438,7 @@ class SetupActivity : Activity() {
         if (RimeEngine.ready) {
             syncFuzzyPinyinUi(loadFailed = false)
         }
+        refreshPredictionStatsAndUi()
         syncSplitMarginUi()
         syncClipboardSettingsUi()
         syncPairingSettingsUi()
@@ -481,6 +489,114 @@ class SetupActivity : Activity() {
         if (requestCode == REQ_MIC_PERMISSION) {
             syncVoiceSettingsUi()
         }
+    }
+
+    private fun buildPredictionSettingsRow(palette: Palette): LinearLayout {
+        val density = resources.displayMetrics.density
+        fun dp(v: Float) = (v * density).toInt()
+        fun dpf(v: Float) = v * density
+
+        val sub = TextView(this).apply {
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+            typeface = ImeTypefaces.regular
+            setTextColor(palette.hintInk)
+            setPadding(0, dp(2f), 0, 0)
+        }
+        val clearBtn = TextView(this).apply {
+            text = "清空联想记录"
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+            typeface = ImeTypefaces.regular
+            gravity = Gravity.CENTER
+            minHeight = dp(32f)
+            setPadding(dp(12f), dp(5f), dp(12f), dp(5f))
+            background = pressableRoundedRect(
+                normalColor = palette.key,
+                pressedColor = palette.keyPressed,
+                borderColor = palette.keyBorder,
+                borderWidthPx = dp(1f).coerceAtLeast(1),
+                radiusPx = dpf(FeelDimens.KEY_CORNER_RADIUS_DP),
+            )
+            setOnClickListener {
+                if (!isEnabled) return@setOnClickListener
+                confirmClearPredictionData()
+            }
+        }
+        predictionSubtitle = sub
+        clearPredictionButton = clearBtn
+
+        val labels = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(
+                TextView(context).apply {
+                    text = "上屏后联想"
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+                    typeface = ImeTypefaces.regular
+                    setTextColor(palette.ink)
+                },
+            )
+            addView(sub)
+        }
+        return LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(14f), 0, dp(8f))
+            addView(
+                labels,
+                LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    marginEnd = dp(12f)
+                },
+            )
+            addView(clearBtn)
+        }
+    }
+
+    private fun refreshPredictionStatsAndUi() {
+        syncPredictionUi()
+        PredictionRuntime.ioExecutor.execute {
+            val store = PredictionRuntime.store(this)
+            val learned = store.learnedPairCount()
+            val suppressed = store.suppressedPairCount()
+            runOnUiThread {
+                if (isDestroyedFlag || isFinishing) return@runOnUiThread
+                predictionLearnedCount = learned
+                predictionSuppressedCount = suppressed
+                syncPredictionUi()
+            }
+        }
+    }
+
+    private fun syncPredictionUi() {
+        val palette = currentPalette ?: return
+        val sub = predictionSubtitle ?: return
+        val btn = clearPredictionButton ?: return
+        sub.text = if (predictionLearnedCount > 0) {
+            "本机加密学习常用词搭配，不联网（已学习 $predictionLearnedCount 组）"
+        } else {
+            "本机加密学习常用词搭配，不联网"
+        }
+        val canClear = predictionLearnedCount > 0 || predictionSuppressedCount > 0
+        btn.isEnabled = canClear
+        btn.alpha = if (canClear) 1f else 0.45f
+        btn.setTextColor(if (canClear) palette.errorInk else palette.hintInk)
+    }
+
+    private fun confirmClearPredictionData() {
+        AlertDialog.Builder(this, dialogThemeRes())
+            .setTitle("清空联想记录？")
+            .setMessage("将删除本机学习与屏蔽的所有词组联想记录，操作不可撤销。")
+            .setNegativeButton("取消", null)
+            .setPositiveButton("清空") { _, _ ->
+                PredictionRuntime.ioExecutor.execute {
+                    PredictionRuntime.clearAll(this)
+                    runOnUiThread {
+                        if (isDestroyedFlag || isFinishing) return@runOnUiThread
+                        predictionLearnedCount = 0
+                        predictionSuppressedCount = 0
+                        syncPredictionUi()
+                    }
+                }
+            }
+            .show()
     }
 
     private fun buildClipboardSettingsSection(palette: Palette, isDark: Boolean): ClipboardSettingsSectionView {
@@ -1407,12 +1523,16 @@ class SetupActivity : Activity() {
             .setPositiveButton("清空") { _, _ ->
                 TypingDataRuntime.ioExecutor.execute {
                     TypingDataRuntime.buffer(this).clear()
+                    PredictionRuntime.clearAll(this)
                     runOnUiThread {
                         if (isDestroyedFlag || isFinishing) return@runOnUiThread
                         typingBufferStats = TypingBufferStats()
-                        typingFeedbackMessage = "已清空本机未上传缓存"
+                        predictionLearnedCount = 0
+                        predictionSuppressedCount = 0
+                        typingFeedbackMessage = "已清空本机未上传缓存与联想记录"
                         typingFeedbackIsError = false
                         syncTypingDataSettingsUi()
+                        syncPredictionUi()
                     }
                 }
             }

@@ -60,6 +60,17 @@ object FeelDimens {
     const val CANDIDATE_GRID_CELL_PAD_X_DP = 11f
     const val ONBOARDING_HINT_MAX_OPENS = 3
 
+    // Inline long-press candidate delete popup (dp / sp)
+    const val CANDIDATE_DELETE_POP_HEIGHT_DP = 36f
+    const val CANDIDATE_DELETE_POP_RADIUS_DP = 10f
+    const val CANDIDATE_DELETE_POP_PAD_X_DP = 12f
+    const val CANDIDATE_DELETE_POP_OFFSET_Y_DP = 4f
+    const val CANDIDATE_DELETE_POP_EDGE_MARGIN_DP = 8f
+    const val CANDIDATE_DELETE_POP_TEXT_SIZE_SP = 13f
+    const val CANDIDATE_DELETE_POP_ICON_DP = 14f
+    const val CANDIDATE_DELETE_POP_ICON_GAP_DP = 5f
+    const val CANDIDATE_DELETE_POP_ELEVATION_DP = 4f
+
     // Key preview bubble & unclipped top overflow (dp / ms)
     const val PREVIEW_TOP_OVERFLOW_DP = 28f
     const val PREVIEW_WIDTH_SCALE = 1.35f

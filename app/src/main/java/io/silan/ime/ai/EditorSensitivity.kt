@@ -376,6 +376,26 @@ object EditorSensitivity {
     fun isHardBlockedTypingPackage(packageName: String?): Boolean =
         isSensitivePackage(packageName) || isFinanceOrPaymentPackage(packageName)
 
+    /**
+     * Hard circuit breaker for local next-word bigram learning.
+     * Fails closed on null, password fields, incognito (`IME_FLAG_NO_PERSONALIZED_LEARNING`),
+     * password managers/authenticators, finance/payment apps, and sensitive hints/labels.
+     */
+    fun isPredictionLearningBlocked(info: EditorInfo?): Boolean {
+        if (info == null) return true
+        return isPredictionLearningBlocked(EditorSignal.from(info))
+    }
+
+    fun isPredictionLearningBlocked(
+        signal: EditorSignal?,
+        extraBlockedPackages: Set<String> = emptySet(),
+    ): Boolean {
+        if (signal == null) return true
+        if (isAiBlocked(signal, extraBlockedPackages)) return true
+        if (isFinanceOrPaymentPackage(signal.packageName)) return true
+        return false
+    }
+
     fun isFinanceOrPaymentPackage(packageName: String?): Boolean {
         val normalized = packageName?.trim()?.lowercase(Locale.US) ?: return false
         if (normalized.isEmpty()) return false

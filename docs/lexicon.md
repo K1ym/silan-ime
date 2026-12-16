@@ -18,6 +18,7 @@
 | `silan_en_ext.dict.yaml` | 现代科技/常用品牌英文补充 | Silan 自维护（`app/src/main/rime/silan_en_ext.dict.yaml`） | **MIT** | 63 条现代开发与产品词（如 `GitHub`、`Docker`、`Silan`、`iPhone`） |
 | `default.yaml` / `default.custom.yaml` | 方案注册、分页大小与中文标点预设 | Silan 自维护（`app/src/main/rime/default.yaml`） | **MIT** | 精简原创移动端配置，替代原 `rime-prelude` |
 | `rime.lua` | 中英不加空格连打过滤器（`mixed_en_filter`） | Silan 自维护（`app/src/main/rime/rime.lua`） | **MIT** | 基于 `librime-lua` 在拼音后追加英文词组合候选，不抢中文首选 |
+| `silan_predict_seed.tsv` | 上屏后联想词种子表 | [amzxyz/rime-wanxiang-data](https://github.com/amzxyz/rime-wanxiang-data) `@f9aca0d3e2c578fc1d471454d6ff06832f124e55` | **CC-BY-4.0** | 由 `dicts/{jichu,zi}.dict.yaml` 前 30 万词按最大联合词频切分生成的 12,000 前缀 × 最多 8 后续词（55,608 对，零手写） |
 
 **说明**：
 - 已彻底移除 `rime-essay`（5.6 MB，LGPL-3.0）、`rime-prelude`（LGPL-3.0）、旧版 `rime-pinyin-simp`（6.5 万旧词表）和 `rime-stroke`（3.4 MB 五笔画 LGPL 词表），当前 APK 资产做到 **零 GPL / 零 LGPL**。
@@ -65,6 +66,7 @@
 | `silan_pinyin.thuocl.dict.yaml` | 34,701 | 1.11 MB（1,158,808 B） | 514 KB（526,319 B） |
 | `silan_en.aosp.dict.yaml` | 40,000 | 803 KB（822,382 B） | 319 KB（326,301 B） |
 | `silan_en_ext.dict.yaml` | 63 | 1.2 KB（1,211 B） | 0.7 KB（704 B） |
+| `silan_predict_seed.tsv` | 12,000 前缀 / 55,608 对 | 381 KB（389,901 B） | 204 KB（209,205 B） |
 | **合计（新增词库）** | **582,965**（中文 542,902 + 英文 40,063） | **14.40 MB** | **6.76 MB** |
 
 ### 3.2 首次部署产物与 APK 体积前后对比

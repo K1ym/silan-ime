@@ -12,6 +12,7 @@ Outputs (written to --out):
   silan_pinyin.ext.dict.yaml
   silan_pinyin.thuocl.dict.yaml
   silan_en.aosp.dict.yaml
+  silan_predict_seed.tsv
 """
 
 from __future__ import annotations
@@ -54,6 +55,14 @@ THUOCL_FILES = (
 THUOCL_FALLBACK_MIN_DF = 50
 THUOCL_CHAR_DOMINANCE = 0.85
 EN_TOP_N = 40_000
+
+# Next-word prediction seed derived from Wanxiang jichu + zi (CC-BY-4.0).
+PREDICT_SEED_PHRASE_TOP_N = 300_000
+PREDICT_SEED_MIN_PHRASE_WEIGHT = 500
+PREDICT_SEED_MIN_CHAR_WEIGHT = 50_000
+PREDICT_SEED_CHAR_WEIGHT_SCALE = 0.05
+PREDICT_SEED_MAX_PREFIXES = 12_000
+PREDICT_SEED_MAX_NEXT_PER_PREFIX = 8
 
 
 def strip_tone(raw_pinyin: str) -> str | None:
@@ -152,6 +161,88 @@ def build_english_entries(aosp_gz: Path) -> list[tuple[str, str, int]]:
 
     ranked = sorted(best_by_word.items(), key=lambda kv: (-kv[1], kv[0].lower(), kv[0]))[:EN_TOP_N]
     return [(word, word.lower(), freq) for word, freq in ranked]
+
+
+def build_prediction_seed(
+    jichu_map: dict[tuple[str, str], int],
+    zi_map: dict[tuple[str, str], int],
+    out_path: Path,
+) -> dict[str, int]:
+    """Derive a compact next-word seed TSV from Wanxiang compound phrases (CC-BY-4.0)."""
+    word_weights: dict[str, int] = {}
+    for (w, _), wt in jichu_map.items():
+        if is_pure_cjk(w):
+            word_weights[w] = word_weights.get(w, 0) + wt
+
+    char_weights: dict[str, int] = {}
+    for (w, _), wt in zi_map.items():
+        if len(w) == 1 and is_pure_cjk(w):
+            char_weights[w] = char_weights.get(w, 0) + wt
+
+    top_phrases = sorted(
+        word_weights.items(),
+        key=lambda kv: (-kv[1], kv[0]),
+    )[:PREDICT_SEED_PHRASE_TOP_N]
+    vocab_multi = {
+        w: wt for w, wt in top_phrases
+        if len(w) >= 2 and wt >= PREDICT_SEED_MIN_PHRASE_WEIGHT
+    }
+    vocab_char = {
+        ch: wt for ch, wt in char_weights.items()
+        if wt >= PREDICT_SEED_MIN_CHAR_WEIGHT
+    }
+
+    next_map: dict[str, dict[str, int]] = {}
+    for phrase, wt in top_phrases:
+        length = len(phrase)
+        if not (2 <= length <= 5) or wt < PREDICT_SEED_MIN_PHRASE_WEIGHT:
+            continue
+        best_split: tuple[str, str] | None = None
+        best_score = -1.0
+        for cut in range(1, length):
+            left, right = phrase[:cut], phrase[cut:]
+            wl = vocab_char.get(left, 0) if len(left) == 1 else vocab_multi.get(left, 0)
+            wr = vocab_char.get(right, 0) if len(right) == 1 else vocab_multi.get(right, 0)
+            if wl <= 0 or wr <= 0:
+                continue
+            nl = wl * (PREDICT_SEED_CHAR_WEIGHT_SCALE if len(left) == 1 else 1.0)
+            nr = wr * (PREDICT_SEED_CHAR_WEIGHT_SCALE if len(right) == 1 else 1.0)
+            score = nl * nr
+            if score > best_score:
+                best_score = score
+                best_split = (left, right)
+        if best_split is None:
+            continue
+        left, right = best_split
+        bucket = next_map.setdefault(left, {})
+        bucket[right] = bucket.get(right, 0) + wt
+
+    ranked_prefixes = sorted(
+        next_map.items(),
+        key=lambda kv: (-sum(kv[1].values()), kv[0]),
+    )[:PREDICT_SEED_MAX_PREFIXES]
+
+    total_pairs = 0
+    with out_path.open("w", encoding="utf-8", newline="\n") as fh:
+        fh.write("# Silan IME next-word prediction seed (UTF-8 TSV: prefix\\tnext1,next2,...)\n")
+        fh.write("# Derived from amzxyz/rime-wanxiang-data dicts/{jichu,zi}.dict.yaml (CC-BY-4.0).\n")
+        for prefix, continuations in ranked_prefixes:
+            top_next = [
+                word for word, _ in sorted(
+                    continuations.items(),
+                    key=lambda kv: (-kv[1], kv[0]),
+                )[:PREDICT_SEED_MAX_NEXT_PER_PREFIX]
+            ]
+            if not top_next:
+                continue
+            fh.write(f"{prefix}\t{','.join(top_next)}\n")
+            total_pairs += len(top_next)
+
+    return {
+        "prefixes": len(ranked_prefixes),
+        "pairs": total_pairs,
+        "bytes": out_path.stat().st_size,
+    }
 
 
 def build_all(src_dir: Path, out_dir: Path) -> dict[str, object]:
@@ -323,6 +414,13 @@ def build_all(src_dir: Path, out_dir: Path) -> dict[str, object]:
         "min_freq": en_entries[-1][2] if en_entries else 0,
         "bytes": en_bytes,
     }
+
+    # 6. Next-word prediction seed derived from Wanxiang jichu + zi (CC-BY-4.0)
+    stats["predict_seed"] = build_prediction_seed(
+        jichu_map=jichu_map,
+        zi_map=zi_map,
+        out_path=out_dir / "silan_predict_seed.tsv",
+    )
 
     return stats
 
