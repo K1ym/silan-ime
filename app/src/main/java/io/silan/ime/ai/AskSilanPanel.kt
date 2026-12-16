@@ -26,6 +26,10 @@ import io.silan.ime.KeyboardLayoutSpec
 import io.silan.ime.Palette
 import io.silan.ime.R
 import io.silan.ime.resolveKeyboardLayoutSpec
+import io.silan.ime.voice.VoiceInlineProgressBar
+import io.silan.ime.voice.VoiceLevelView
+import io.silan.ime.voice.VoiceMicButton
+import io.silan.ime.voice.VoiceMicVisualState
 
 /**
  * Equal-height replacement for [io.silan.ime.CandidateBar] + [io.silan.ime.KeyboardView] displaying
@@ -50,6 +54,14 @@ class AskSilanPanel(
     private val onShorter: () -> Unit = {},
     private val onRetry: () -> Unit = {},
     private val onSwitchDraft: (Int) -> Unit = {},
+    private val onVoiceMicPressDown: () -> Boolean = { false },
+    private val onVoiceMicDrag: (Float) -> Unit = {},
+    private val onVoiceMicRelease: () -> Unit = {},
+    private val onVoiceMicCancel: () -> Unit = {},
+    private val onVoiceRequestPermission: () -> Unit = {},
+    private val onVoiceConfirmModelDownload: () -> Unit = {},
+    private val onVoiceCancelModelDownload: () -> Unit = {},
+    private val onVoiceDismissPrompt: () -> Unit = {},
 ) : LinearLayout(context) {
     private val density = resources.displayMetrics.density
     private fun dp(v: Float) = (v * density).toInt()
@@ -63,6 +75,7 @@ class AskSilanPanel(
         }
 
     private var lastRenderedState: AskSilanPanelState.Visible? = null
+    private var activeVoiceGuidanceAction: AskVoiceGuidanceAction? = null
     private var isWideLayout: Boolean = false
     private var isCompactLayout: Boolean = false
 
@@ -238,6 +251,95 @@ class AskSilanPanel(
         setPadding(dp(10f), dp(4f), dp(10f), dp(4f))
     }
 
+    private val voiceGuidanceText = TextView(context).apply {
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, FeelDimens.REWRITE_PANEL_META_TEXT_SIZE_SP)
+        typeface = ImeTypefaces.regular
+        setTextColor(palette.ink2)
+        isSingleLine = true
+        ellipsize = TextUtils.TruncateAt.END
+    }
+
+    private val voiceGuidanceProgress = VoiceInlineProgressBar(context, palette).apply {
+        visibility = View.GONE
+    }
+
+    private val voiceGuidanceTextColumn = LinearLayout(context).apply {
+        orientation = VERTICAL
+        gravity = Gravity.CENTER_VERTICAL
+        addView(voiceGuidanceText, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+        addView(
+            voiceGuidanceProgress,
+            LayoutParams(
+                LayoutParams.MATCH_PARENT,
+                dp(FeelDimens.VOICE_PROGRESS_BAR_HEIGHT_DP).coerceAtLeast(2),
+            ).apply {
+                topMargin = dp(FeelDimens.VOICE_PROGRESS_BAR_TOP_GAP_DP)
+            },
+        )
+    }
+
+    private val voiceGuidanceActionChip = TextView(context).apply {
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, FeelDimens.REWRITE_PANEL_META_TEXT_SIZE_SP)
+        typeface = ImeTypefaces.medium
+        gravity = Gravity.CENTER
+        isSingleLine = true
+        visibility = View.GONE
+        val padX = dp(FeelDimens.ASK_PANEL_VOICE_GUIDANCE_CHIP_PAD_X_DP)
+        setPadding(padX, 0, padX, 0)
+        setOnClickListener {
+            when (activeVoiceGuidanceAction) {
+                AskVoiceGuidanceAction.REQUEST_PERMISSION -> onVoiceRequestPermission()
+                AskVoiceGuidanceAction.CONFIRM_DOWNLOAD -> onVoiceConfirmModelDownload()
+                AskVoiceGuidanceAction.CANCEL_DOWNLOAD -> onVoiceCancelModelDownload()
+                null -> Unit
+            }
+        }
+    }
+
+    private val voiceGuidanceDismissBtn = TextView(context).apply {
+        text = "×"
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+        typeface = ImeTypefaces.regular
+        setTextColor(palette.ink2)
+        gravity = Gravity.CENTER
+        contentDescription = "关闭提示"
+        visibility = View.GONE
+        setOnClickListener { onVoiceDismissPrompt() }
+    }
+
+    private val voiceGuidanceRow = LinearLayout(context).apply {
+        orientation = HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+        visibility = View.GONE
+        setPadding(dp(10f), dp(5f), dp(6f), dp(5f))
+        addView(
+            voiceGuidanceTextColumn,
+            LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginEnd = dp(8f)
+            },
+        )
+        addView(
+            voiceGuidanceActionChip,
+            LayoutParams(
+                LayoutParams.WRAP_CONTENT,
+                dp(FeelDimens.ASK_PANEL_VOICE_GUIDANCE_CHIP_HEIGHT_DP),
+            ),
+        )
+        addView(
+            voiceGuidanceDismissBtn,
+            LayoutParams(
+                dp(FeelDimens.ASK_PANEL_VOICE_GUIDANCE_CHIP_HEIGHT_DP),
+                dp(FeelDimens.ASK_PANEL_VOICE_GUIDANCE_CHIP_HEIGHT_DP),
+            ).apply {
+                marginStart = dp(4f)
+            },
+        )
+    }
+
+    private val hearingLevelView = VoiceLevelView(context, palette).apply {
+        visibility = View.GONE
+    }
+
     private val instructionEntryText = TextView(context).apply {
         setTextSize(TypedValue.COMPLEX_UNIT_SP, FeelDimens.ASK_PANEL_INPUT_TEXT_SIZE_SP)
         typeface = ImeTypefaces.regular
@@ -253,28 +355,73 @@ class AskSilanPanel(
         isSingleLine = true
     }
 
-    private val instructionEntryRow = LinearLayout(context).apply {
+    private val instructionTapZone = LinearLayout(context).apply {
         orientation = HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
         isClickable = true
         isFocusable = false
         contentDescription = "输入自定义指令"
-        val padX = dp(FeelDimens.ASK_PANEL_INPUT_PAD_X_DP)
-        setPadding(padX, 0, padX, 0)
-        background = stateRoundedBg(
-            normalFill = palette.key,
-            pressedFill = palette.keyPressed,
-            borderColor = palette.keyBorder,
-            radiusDp = FeelDimens.ASK_PANEL_INPUT_RADIUS_DP,
+        setPadding(dp(FeelDimens.ASK_PANEL_INPUT_PAD_X_DP), 0, dp(6f), 0)
+        addView(
+            hearingLevelView,
+            LayoutParams(
+                dp(FeelDimens.VOICE_LEVEL_VIEW_WIDTH_DP),
+                dp(FeelDimens.VOICE_LEVEL_VIEW_HEIGHT_DP),
+            ).apply {
+                marginEnd = dp(FeelDimens.VOICE_INLINE_GAP_DP)
+            },
         )
         addView(
             instructionEntryText,
             LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f).apply {
-                marginEnd = dp(8f)
+                marginEnd = dp(6f)
             },
         )
         addView(instructionEntryHint, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
         setOnClickListener { onEnterInstructionTyping() }
+    }
+
+    private val voiceMicButton = VoiceMicButton(
+        context = context,
+        pal = palette,
+        onPressDown = { onVoiceMicPressDown() },
+        onDrag = { dyDp -> onVoiceMicDrag(dyDp) },
+        onRelease = { onVoiceMicRelease() },
+        onCancel = { onVoiceMicCancel() },
+    ).apply {
+        contentDescription = "按住说出指令"
+        activeCircleDp = FeelDimens.ASK_PANEL_MIC_ACTIVE_CIRCLE_DP
+        iconSizeDp = FeelDimens.ASK_PANEL_MIC_ICON_SIZE_DP
+    }
+
+    private val instructionEntryRow = LinearLayout(context).apply {
+        orientation = HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+        background = roundedBg(
+            fill = palette.key,
+            border = palette.keyBorder,
+            radiusDp = FeelDimens.ASK_PANEL_INPUT_RADIUS_DP,
+        )
+        addView(instructionTapZone, LayoutParams(0, LayoutParams.MATCH_PARENT, 1f))
+        addView(
+            voiceMicButton,
+            LayoutParams(dp(FeelDimens.ASK_PANEL_MIC_TOUCH_DP), LayoutParams.MATCH_PARENT),
+        )
+    }
+
+    private val hearingFeedbackText = TextView(context).apply {
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, FeelDimens.ASK_PANEL_CTX_TEXT_SIZE_SP)
+        typeface = ImeTypefaces.regular
+        setTextColor(palette.hintInk)
+        gravity = Gravity.CENTER
+        isSingleLine = true
+    }
+
+    private val hearingStatusArea = LinearLayout(context).apply {
+        orientation = VERTICAL
+        gravity = Gravity.CENTER
+        visibility = View.GONE
+        addView(hearingFeedbackText, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
     }
 
     private val quickCommandsList = LinearLayout(context).apply {
@@ -309,6 +456,12 @@ class AskSilanPanel(
             },
         )
         addView(
+            voiceGuidanceRow,
+            LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+                bottomMargin = dp(5f)
+            },
+        )
+        addView(
             instructionEntryRow,
             LayoutParams(LayoutParams.MATCH_PARENT, dp(FeelDimens.ASK_PANEL_INPUT_HEIGHT_DP)).apply {
                 bottomMargin = dp(6f)
@@ -316,6 +469,10 @@ class AskSilanPanel(
         )
         addView(
             quickCommandsScroller,
+            LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f),
+        )
+        addView(
+            hearingStatusArea,
             LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f),
         )
     }
@@ -532,14 +689,25 @@ class AskSilanPanel(
         val prev = lastRenderedState
         lastRenderedState = state
 
-        val inMenu = state.stage == AskSilanPanelState.Visible.Stage.ASK_MENU
+        val inMenu = state.stage == AskSilanPanelState.Visible.Stage.ASK_MENU ||
+            state.stage == AskSilanPanelState.Visible.Stage.HEARING
         backButton.visibility = if (inMenu) View.GONE else View.VISIBLE
 
         when (state.stage) {
+            AskSilanPanelState.Visible.Stage.HEARING -> {
+                statusBadge.text = when {
+                    state.hearingCancelPending -> "松手取消"
+                    state.hearingFlushing -> "识别中…"
+                    else -> "正在听…"
+                }
+                statusBadge.setTextColor(if (state.hearingCancelPending) palette.errorInk else palette.accent)
+                statusBadge.visibility = View.VISIBLE
+            }
             AskSilanPanelState.Visible.Stage.LOADING,
             AskSilanPanelState.Visible.Stage.STREAMING,
             -> {
                 statusBadge.text = if (state.isMakingShorter) "精简中…" else "生成中…"
+                statusBadge.setTextColor(palette.accent)
                 statusBadge.visibility = View.VISIBLE
             }
             else -> {
@@ -563,6 +731,8 @@ class AskSilanPanel(
             draftContainer.visibility = View.GONE
             renderMenu(state, prev)
         } else {
+            voiceMicButton.resetTouchTracking()
+            hearingLevelView.setLevel(0f)
             menuContainer.visibility = View.GONE
             draftContainer.visibility = View.VISIBLE
             renderDraft(state, prev)
@@ -573,11 +743,14 @@ class AskSilanPanel(
         state: AskSilanPanelState.Visible,
         prev: AskSilanPanelState.Visible?,
     ) {
+        val isHearing = state.stage == AskSilanPanelState.Visible.Stage.HEARING
         contextText.text = state.contextPreview
 
         val showClipChip = state.clipboardAvailable || state.quotedClipboard != null
         clipboardChip.visibility = if (showClipChip) View.VISIBLE else View.GONE
         if (showClipChip) {
+            clipboardChip.isEnabled = !isHearing
+            clipboardChip.alpha = if (isHearing) 0.55f else 1f
             clipboardChip.maxWidth = dp(if (isWideLayout) 320f else 176f)
             if (state.quotedClipboard != null) {
                 clipboardChip.text = "✓ 剪贴板：${state.quotedClipboardExcerpt.orEmpty()}"
@@ -600,24 +773,234 @@ class AskSilanPanel(
             }
         }
 
-        val notice = state.clipboardNotice
+        renderMenuNoticeOrVoiceGuidance(state, isHearing)
+        renderInstructionEntry(state, isHearing)
+
+        if (isHearing) {
+            quickCommandsScroller.visibility = View.GONE
+            hearingStatusArea.visibility = View.VISIBLE
+            renderHearingFeedback(state)
+        } else {
+            hearingStatusArea.visibility = View.GONE
+            quickCommandsScroller.visibility = View.VISIBLE
+            if (prev?.quickCommands != state.quickCommands || quickCommandsList.childCount == 0) {
+                rebuildQuickCommands(state.quickCommands)
+            }
+        }
+    }
+
+    private fun renderMenuNoticeOrVoiceGuidance(
+        state: AskSilanPanelState.Visible,
+        isHearing: Boolean,
+    ) {
+        val guidance = if (isHearing) null else state.voiceGuidance
+        if (guidance != null) {
+            clipboardNoticeText.visibility = View.GONE
+            voiceGuidanceRow.visibility = View.VISIBLE
+            activeVoiceGuidanceAction = guidance.action
+            voiceGuidanceRow.background = roundedBg(
+                fill = if (guidance.isError) palette.errorSoft else palette.fn,
+                border = if (guidance.isError) 0 else palette.fnBorder,
+                radiusDp = FeelDimens.REWRITE_PANEL_WARN_RADIUS_DP,
+            )
+            voiceGuidanceText.text = guidance.message
+            voiceGuidanceText.setTextColor(if (guidance.isError) palette.errorInk else palette.ink2)
+
+            val progress = guidance.downloadProgressFraction
+            if (progress != null) {
+                voiceGuidanceProgress.visibility = View.VISIBLE
+                voiceGuidanceProgress.progress = progress
+            } else {
+                voiceGuidanceProgress.visibility = View.GONE
+            }
+
+            if (guidance.actionLabel != null && guidance.action != null) {
+                voiceGuidanceActionChip.visibility = View.VISIBLE
+                voiceGuidanceActionChip.text = guidance.actionLabel
+                val isCancel = guidance.action == AskVoiceGuidanceAction.CANCEL_DOWNLOAD
+                voiceGuidanceActionChip.setTextColor(if (isCancel) palette.ink2 else palette.accent)
+                voiceGuidanceActionChip.background = stateRoundedBg(
+                    normalFill = if (isCancel) palette.key else palette.accentSoft,
+                    pressedFill = palette.keyPressed,
+                    borderColor = if (isCancel) palette.keyBorder else palette.accentBorder,
+                    radiusDp = 12f,
+                )
+            } else {
+                voiceGuidanceActionChip.visibility = View.GONE
+            }
+            voiceGuidanceDismissBtn.visibility = if (guidance.showDismiss) View.VISIBLE else View.GONE
+            return
+        }
+
+        activeVoiceGuidanceAction = null
+        voiceGuidanceRow.visibility = View.GONE
+        val notice = if (isHearing) null else state.clipboardNotice
         if (notice.isNullOrBlank()) {
             clipboardNoticeText.visibility = View.GONE
         } else {
             clipboardNoticeText.visibility = View.VISIBLE
             clipboardNoticeText.text = notice
         }
+    }
+
+    private fun renderInstructionEntry(
+        state: AskSilanPanelState.Visible,
+        isHearing: Boolean,
+    ) {
+        val showMic = state.voiceMicVisible || isHearing
+        voiceMicButton.visibility = if (showMic) View.VISIBLE else View.GONE
+        instructionTapZone.setPadding(
+            dp(FeelDimens.ASK_PANEL_INPUT_PAD_X_DP),
+            0,
+            dp(if (showMic) 4f else FeelDimens.ASK_PANEL_INPUT_PAD_X_DP),
+            0,
+        )
+
+        if (isHearing) {
+            instructionTapZone.isClickable = false
+            instructionEntryRow.background = if (state.hearingCancelPending) {
+                roundedBg(
+                    fill = palette.errorSoft,
+                    border = palette.errorBorder,
+                    radiusDp = FeelDimens.ASK_PANEL_INPUT_RADIUS_DP,
+                    strokeDp = FeelDimens.ASK_PANEL_HEARING_BORDER_DP,
+                )
+            } else {
+                roundedBg(
+                    fill = palette.key,
+                    border = palette.accentBorder,
+                    radiusDp = FeelDimens.ASK_PANEL_INPUT_RADIUS_DP,
+                    strokeDp = FeelDimens.ASK_PANEL_HEARING_BORDER_DP,
+                )
+            }
+
+            voiceMicButton.visualState = when {
+                state.hearingCancelPending -> VoiceMicVisualState.CANCEL_PENDING
+                state.hearingFlushing -> VoiceMicVisualState.DISABLED
+                else -> VoiceMicVisualState.LISTENING
+            }
+
+            val showLevel = !state.hearingCancelPending && !state.hearingFlushing
+            if (showLevel) {
+                hearingLevelView.visibility = View.VISIBLE
+                hearingLevelView.setLevel(state.hearingRmsLevel)
+            } else {
+                hearingLevelView.setLevel(0f)
+                hearingLevelView.visibility = View.GONE
+            }
+
+            when {
+                state.hearingCancelPending -> {
+                    instructionEntryText.ellipsize = TextUtils.TruncateAt.END
+                    instructionEntryText.typeface = ImeTypefaces.medium
+                    instructionEntryText.setTextColor(palette.errorInk)
+                    instructionEntryText.text = "松手取消语音"
+                    instructionEntryHint.visibility = View.GONE
+                }
+                state.hearingFlushing -> {
+                    instructionEntryText.ellipsize = TextUtils.TruncateAt.START
+                    instructionEntryText.typeface = ImeTypefaces.regular
+                    instructionEntryText.setTextColor(palette.ink2)
+                    instructionEntryText.text = if (state.hearingText.isNotBlank()) {
+                        "${state.hearingText}…"
+                    } else {
+                        "正在识别…"
+                    }
+                    instructionEntryHint.visibility = View.GONE
+                }
+                state.hearingZeroAudioWarning -> {
+                    instructionEntryText.ellipsize = TextUtils.TruncateAt.END
+                    instructionEntryText.typeface = ImeTypefaces.medium
+                    instructionEntryText.setTextColor(palette.warnInk)
+                    instructionEntryText.text = "未检测到声音，请检查麦克风"
+                    instructionEntryHint.visibility = View.GONE
+                }
+                state.hearingNearingMaxDuration -> {
+                    instructionEntryText.ellipsize = TextUtils.TruncateAt.END
+                    instructionEntryText.typeface = ImeTypefaces.medium
+                    instructionEntryText.setTextColor(palette.warnInk)
+                    instructionEntryText.text = "即将到达单次上限 · 松手结束"
+                    instructionEntryHint.visibility = View.GONE
+                }
+                state.hearingText.isNotBlank() -> {
+                    instructionEntryText.ellipsize = TextUtils.TruncateAt.START
+                    instructionEntryText.typeface = ImeTypefaces.regular
+                    instructionEntryText.setTextColor(palette.ink)
+                    instructionEntryText.text = "${state.hearingText}…"
+                    instructionEntryHint.text = "上滑取消"
+                    instructionEntryHint.visibility = View.VISIBLE
+                }
+                else -> {
+                    instructionEntryText.ellipsize = TextUtils.TruncateAt.END
+                    instructionEntryText.typeface = ImeTypefaces.regular
+                    instructionEntryText.setTextColor(palette.ink2)
+                    instructionEntryText.text = "正在听…松手即生成"
+                    instructionEntryHint.text = "上滑取消"
+                    instructionEntryHint.visibility = View.VISIBLE
+                }
+            }
+            return
+        }
+
+        instructionTapZone.isClickable = true
+        instructionEntryRow.background = roundedBg(
+            fill = palette.key,
+            border = palette.keyBorder,
+            radiusDp = FeelDimens.ASK_PANEL_INPUT_RADIUS_DP,
+        )
+        voiceMicButton.visualState = VoiceMicVisualState.IDLE
+        hearingLevelView.setLevel(0f)
+        hearingLevelView.visibility = View.GONE
+        instructionEntryText.ellipsize = TextUtils.TruncateAt.END
+        instructionEntryText.typeface = ImeTypefaces.regular
 
         if (state.instructionDraft.isNotBlank()) {
             instructionEntryText.text = state.instructionDraft
             instructionEntryText.setTextColor(palette.ink)
         } else {
-            instructionEntryText.text = AskSilanController.INSTRUCTION_PLACEHOLDER
+            instructionEntryText.text = if (showMic) {
+                AskSilanController.INSTRUCTION_VOICE_PLACEHOLDER
+            } else {
+                AskSilanController.INSTRUCTION_PLACEHOLDER
+            }
             instructionEntryText.setTextColor(palette.hintInk)
         }
 
-        if (prev?.quickCommands != state.quickCommands || quickCommandsList.childCount == 0) {
-            rebuildQuickCommands(state.quickCommands)
+        if (showMic) {
+            instructionEntryHint.visibility = View.GONE
+        } else {
+            instructionEntryHint.text = "输入 ›"
+            instructionEntryHint.visibility = View.VISIBLE
+        }
+    }
+
+    private fun renderHearingFeedback(state: AskSilanPanelState.Visible) {
+        when {
+            state.hearingCancelPending -> {
+                hearingFeedbackText.text = "松手取消语音指令"
+                hearingFeedbackText.typeface = ImeTypefaces.medium
+                hearingFeedbackText.setTextColor(palette.errorInk)
+                hearingFeedbackText.background = roundedBg(
+                    fill = palette.errorSoft,
+                    border = palette.errorBorder,
+                    radiusDp = 14f,
+                )
+                hearingFeedbackText.setPadding(dp(14f), dp(6f), dp(14f), dp(6f))
+            }
+            state.hearingFlushing -> {
+                hearingFeedbackText.text = "正在识别指令，稍候自动生成…"
+                hearingFeedbackText.typeface = ImeTypefaces.regular
+                hearingFeedbackText.setTextColor(palette.ink2)
+                hearingFeedbackText.background = null
+                hearingFeedbackText.setPadding(0, 0, 0, 0)
+            }
+            else -> {
+                hearingFeedbackText.text = "松手直接生成草稿 · 上滑取消"
+                hearingFeedbackText.typeface = ImeTypefaces.regular
+                hearingFeedbackText.setTextColor(palette.hintInk)
+                hearingFeedbackText.background = null
+                hearingFeedbackText.setPadding(0, 0, 0, 0)
+            }
         }
     }
 
@@ -772,7 +1155,9 @@ class AskSilanPanel(
                 }
                 draftScroller.scrollTo(0, 0)
             }
-            AskSilanPanelState.Visible.Stage.ASK_MENU -> Unit
+            AskSilanPanelState.Visible.Stage.ASK_MENU,
+            AskSilanPanelState.Visible.Stage.HEARING,
+            -> Unit
         }
 
         renderDraftActions(state)
@@ -865,7 +1250,9 @@ class AskSilanPanel(
                 setSecondaryEnabled(shorterButton, enabled = true)
                 shorterButton.setOnClickListener { onReturnToMenu() }
             }
-            AskSilanPanelState.Visible.Stage.ASK_MENU -> Unit
+            AskSilanPanelState.Visible.Stage.ASK_MENU,
+            AskSilanPanelState.Visible.Stage.HEARING,
+            -> Unit
         }
     }
 
@@ -934,6 +1321,21 @@ class AskSilanPanel(
             lp.height = inputH
             instructionEntryRow.layoutParams = lp
         }
+        val micTouch = dp(if (compact) FeelDimens.ASK_PANEL_MIC_TOUCH_COMPACT_DP else FeelDimens.ASK_PANEL_MIC_TOUCH_DP)
+        (voiceMicButton.layoutParams as? LayoutParams)?.let { lp ->
+            lp.width = micTouch
+            voiceMicButton.layoutParams = lp
+        }
+        voiceMicButton.activeCircleDp = if (compact) {
+            FeelDimens.ASK_PANEL_MIC_ACTIVE_CIRCLE_COMPACT_DP
+        } else {
+            FeelDimens.ASK_PANEL_MIC_ACTIVE_CIRCLE_DP
+        }
+        voiceMicButton.iconSizeDp = if (compact) {
+            FeelDimens.ASK_PANEL_MIC_ICON_SIZE_COMPACT_DP
+        } else {
+            FeelDimens.ASK_PANEL_MIC_ICON_SIZE_DP
+        }
 
         val actionH = dp(if (compact) FeelDimens.REWRITE_PANEL_ACTION_HEIGHT_COMPACT_DP else FeelDimens.REWRITE_PANEL_ACTION_HEIGHT_DP)
         (actionRow.layoutParams as? LayoutParams)?.let { lp ->
@@ -955,7 +1357,9 @@ class AskSilanPanel(
 
         if (layoutKindChanged) {
             lastRenderedState?.let { st ->
-                if (st.stage == AskSilanPanelState.Visible.Stage.ASK_MENU) {
+                if (st.stage == AskSilanPanelState.Visible.Stage.ASK_MENU ||
+                    st.stage == AskSilanPanelState.Visible.Stage.HEARING
+                ) {
                     rebuildQuickCommands(st.quickCommands)
                 }
             }
@@ -993,13 +1397,18 @@ class AskSilanPanel(
             }
         }
 
-    private fun roundedBg(fill: Int, border: Int, radiusDp: Float): GradientDrawable =
+    private fun roundedBg(
+        fill: Int,
+        border: Int,
+        radiusDp: Float,
+        strokeDp: Float = FeelDimens.REWRITE_CHIP_BORDER_DP,
+    ): GradientDrawable =
         GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
             cornerRadius = dpf(radiusDp)
             setColor(fill)
             if (border != 0) {
-                setStroke(dp(FeelDimens.REWRITE_CHIP_BORDER_DP).coerceAtLeast(1), border)
+                setStroke(dp(strokeDp).coerceAtLeast(1), border)
             }
         }
 

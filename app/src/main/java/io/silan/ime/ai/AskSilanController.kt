@@ -1,5 +1,9 @@
 package io.silan.ime.ai
 
+import io.silan.ime.voice.VoiceBarPresentation
+import io.silan.ime.voice.VoicePhase
+import io.silan.ime.voice.VoiceTarget
+import io.silan.ime.voice.VoiceUiState
 import kotlin.math.abs
 
 /** Host editor state captured when the user opens the Ask Silan panel. */
@@ -167,6 +171,26 @@ sealed interface AskSilanBarState {
     ) : AskSilanBarState
 }
 
+/** Action triggered from an inline voice permission or model-download prompt in [AskSilanPanel]. */
+enum class AskVoiceGuidanceAction {
+    REQUEST_PERMISSION,
+    CONFIRM_DOWNLOAD,
+    CANCEL_DOWNLOAD,
+}
+
+/** Inline voice permission, model download, or status guidance rendered inside [AskSilanPanel]. */
+data class AskVoiceGuidance(
+    val message: String,
+    val actionLabel: String? = null,
+    val action: AskVoiceGuidanceAction? = null,
+    val showDismiss: Boolean = false,
+    val isError: Boolean = false,
+    val downloadProgressFraction: Float? = null,
+) {
+    val isDownloading: Boolean
+        get() = downloadProgressFraction != null
+}
+
 /** State of the equal-height [AskSilanPanel] that replaces CandidateBar + KeyboardView. */
 sealed interface AskSilanPanelState {
     data object Hidden : AskSilanPanelState
@@ -192,9 +216,18 @@ sealed interface AskSilanPanelState {
         val selectionChanged: Boolean = false,
         val isMakingShorter: Boolean = false,
         val error: AiError? = null,
+        val voiceMicVisible: Boolean = true,
+        val voiceGuidance: AskVoiceGuidance? = null,
+        val hearingText: String = "",
+        val hearingRmsLevel: Float = 0f,
+        val hearingCancelPending: Boolean = false,
+        val hearingFlushing: Boolean = false,
+        val hearingNearingMaxDuration: Boolean = false,
+        val hearingZeroAudioWarning: Boolean = false,
     ) : AskSilanPanelState {
         enum class Stage {
             ASK_MENU,
+            HEARING,
             LOADING,
             STREAMING,
             READY,
@@ -211,7 +244,10 @@ sealed interface AskSilanPanelState {
             get() = stage == Stage.READY && !currentDraft.isNullOrEmpty()
 
         val canSwitchVersion: Boolean
-            get() = drafts.size > 1 && stage != Stage.LOADING && stage != Stage.STREAMING
+            get() = drafts.size > 1 &&
+                stage != Stage.LOADING &&
+                stage != Stage.STREAMING &&
+                stage != Stage.HEARING
 
         val canReturnToDraftFromError: Boolean
             get() = stage == Stage.ERROR && drafts.isNotEmpty()
@@ -226,7 +262,9 @@ sealed interface AskSilanPanelState {
         override fun toString(): String =
             "AskSilanPanelState.Visible(stage=$stage, scene=$scene, fieldMode=$fieldMode, " +
                 "hasClipboard=${quotedClipboard != null}, drafts=${drafts.size}, citations=${citations.size}, " +
-                "backfillMode=$backfillMode, selectionChanged=$selectionChanged)"
+                "backfillMode=$backfillMode, selectionChanged=$selectionChanged, " +
+                "hearingChars=${hearingText.length}, hearingCancelPending=$hearingCancelPending, " +
+                "hearingFlushing=$hearingFlushing, hasVoiceGuidance=${voiceGuidance != null})"
     }
 }
 
@@ -253,6 +291,7 @@ class AskSilanController(
     private val scheduler: AskSilanScheduler,
     private val metricsLogger: AiMetricsLogger = AiMetricsLogger.NOOP,
     private val onOpenSettings: () -> Unit = {},
+    private val onCancelVoice: () -> Unit = {},
     private val onStateChanged: (AskSilanUiState) -> Unit = {},
 ) {
     private data class ContextSnapshot(
@@ -279,6 +318,9 @@ class AskSilanController(
     val isPanelVisible: Boolean
         get() = state.panel is AskSilanPanelState.Visible
 
+    val isHearing: Boolean
+        get() = (state.panel as? AskSilanPanelState.Visible)?.stage == AskSilanPanelState.Visible.Stage.HEARING
+
     val isInstructionTyping: Boolean
         get() = state.bar is AskSilanBarState.InstructionTyping
 
@@ -293,6 +335,7 @@ class AskSilanController(
     private var editorBlocked: Boolean = true
     private var latestSelStart: Int = -1
     private var latestSelEnd: Int = -1
+    private var lastVoiceUiState: VoiceUiState = VoiceUiState(micVisible = true)
 
     private var activeContext: ContextSnapshot? = null
     private var suspendedMenuPanel: AskSilanPanelState.Visible? = null
@@ -329,6 +372,7 @@ class AskSilanController(
         editorBlocked = signal == null || EditorSensitivity.isAiBlocked(signal)
         latestSelStart = initialSelStart
         latestSelEnd = initialSelEnd
+        lastVoiceUiState = VoiceUiState(micVisible = !editorBlocked)
 
         emitState(AskSilanUiState())
     }
@@ -377,6 +421,8 @@ class AskSilanController(
         val preview = buildContextPreview(snapshot)
         val quickCommands = buildQuickCommands(snapshot.fieldMode, hasClipboard = false)
 
+        val initialGuidance = mapVoiceGuidance(lastVoiceUiState.phase)?.takeIf { it.isDownloading }
+
         emitState(
             AskSilanUiState(
                 bar = AskSilanBarState.Hidden,
@@ -393,6 +439,8 @@ class AskSilanController(
                     activeInstruction = "",
                     quickCommands = quickCommands,
                     backfillMode = snapshot.backfillMode,
+                    voiceMicVisible = lastVoiceUiState.micVisible,
+                    voiceGuidance = initialGuidance,
                 ),
             ),
         )
@@ -495,19 +543,25 @@ class AskSilanController(
     /** Enters custom instruction typing mode, routing keyboard + Rime input into [instructionBuffer]. */
     fun enterInstructionTyping() {
         val panel = state.panel as? AskSilanPanelState.Visible ?: return
+        if (panel.stage == AskSilanPanelState.Visible.Stage.HEARING) return
         cancelInFlightCall()
+        val dismissVoicePrompt = panel.voiceGuidance != null && !panel.voiceGuidance.isDownloading
 
         val initialText = when (panel.stage) {
             AskSilanPanelState.Visible.Stage.ASK_MENU -> panel.instructionDraft
             else -> panel.activeInstruction.ifBlank { panel.instructionDraft }
         }
-        suspendedMenuPanel = panel.copy(
+        suspendedMenuPanel = clearHearingFields(panel).copy(
             stage = AskSilanPanelState.Visible.Stage.ASK_MENU,
             instructionDraft = initialText,
+            voiceGuidance = panel.voiceGuidance?.takeIf { it.isDownloading },
             error = null,
         )
         instructionBuffer.setText(initialText)
         emitInstructionTypingBar()
+        if (dismissVoicePrompt) {
+            onCancelVoice()
+        }
     }
 
     /** Routes committed text (from keyboard or Rime candidate selection) into [instructionBuffer]. */
@@ -598,25 +652,194 @@ class AskSilanController(
     /** Runs one of the dynamic quick commands directly from [AskSilanPanelState.Visible.Stage.ASK_MENU]. */
     fun selectQuickCommand(command: String) {
         val panel = state.panel as? AskSilanPanelState.Visible ?: return
+        if (panel.stage == AskSilanPanelState.Visible.Stage.HEARING) return
         val trimmed = command.trim()
         if (trimmed.isEmpty()) return
+        val dismissVoicePrompt = panel.voiceGuidance != null && !panel.voiceGuidance.isDownloading
         dispatchAsk(
-            basePanel = panel,
+            basePanel = clearHearingFields(panel).copy(
+                voiceGuidance = panel.voiceGuidance?.takeIf { it.isDownloading },
+            ),
             instruction = trimmed,
             previousDraft = null,
             makeShorter = false,
             existingDrafts = emptyList(),
         )
+        if (dismissVoicePrompt) {
+            onCancelVoice()
+        }
+    }
+
+    /**
+     * Synchronizes [VoiceUiState] from [io.silan.ime.voice.VoiceController] into the Ask Silan
+     * panel: drives [AskSilanPanelState.Visible.Stage.HEARING] for `ASK_PANEL` capture/cancel/flush
+     * and maps permission/model-download/notice phases into inline panel guidance.
+     */
+    fun onVoiceUiStateChanged(voiceState: VoiceUiState) {
+        lastVoiceUiState = voiceState
+        suspendedMenuPanel = suspendedMenuPanel?.copy(
+            voiceMicVisible = voiceState.micVisible,
+            voiceGuidance = mapVoiceGuidance(voiceState.phase)?.takeIf { it.isDownloading },
+        )
+
+        val panel = state.panel as? AskSilanPanelState.Visible ?: return
+        when (val phase = voiceState.phase) {
+            is VoicePhase.Listening -> {
+                if (phase.target != VoiceTarget.ASK_PANEL) return
+                if (panel.stage != AskSilanPanelState.Visible.Stage.ASK_MENU &&
+                    panel.stage != AskSilanPanelState.Visible.Stage.HEARING
+                ) {
+                    return
+                }
+                emitState(
+                    state.copy(
+                        panel = panel.copy(
+                            stage = AskSilanPanelState.Visible.Stage.HEARING,
+                            voiceMicVisible = voiceState.micVisible,
+                            voiceGuidance = null,
+                            clipboardNotice = null,
+                            hearingText = phase.partialText,
+                            hearingRmsLevel = phase.rmsLevel,
+                            hearingCancelPending = false,
+                            hearingFlushing = false,
+                            hearingNearingMaxDuration = phase.nearingMaxDuration,
+                            hearingZeroAudioWarning = phase.zeroAudioWarning,
+                        ),
+                    ),
+                )
+            }
+            is VoicePhase.CancelPending -> {
+                if (phase.target != VoiceTarget.ASK_PANEL) return
+                if (panel.stage != AskSilanPanelState.Visible.Stage.ASK_MENU &&
+                    panel.stage != AskSilanPanelState.Visible.Stage.HEARING
+                ) {
+                    return
+                }
+                emitState(
+                    state.copy(
+                        panel = panel.copy(
+                            stage = AskSilanPanelState.Visible.Stage.HEARING,
+                            voiceMicVisible = voiceState.micVisible,
+                            voiceGuidance = null,
+                            hearingText = phase.partialText,
+                            hearingRmsLevel = 0f,
+                            hearingCancelPending = true,
+                            hearingFlushing = false,
+                        ),
+                    ),
+                )
+            }
+            is VoicePhase.Flushing -> {
+                if (phase.target != VoiceTarget.ASK_PANEL) return
+                if (panel.stage != AskSilanPanelState.Visible.Stage.ASK_MENU &&
+                    panel.stage != AskSilanPanelState.Visible.Stage.HEARING
+                ) {
+                    return
+                }
+                emitState(
+                    state.copy(
+                        panel = panel.copy(
+                            stage = AskSilanPanelState.Visible.Stage.HEARING,
+                            voiceMicVisible = voiceState.micVisible,
+                            voiceGuidance = null,
+                            hearingText = phase.partialText,
+                            hearingRmsLevel = 0f,
+                            hearingCancelPending = false,
+                            hearingFlushing = true,
+                        ),
+                    ),
+                )
+            }
+            is VoicePhase.PermissionRequired,
+            is VoicePhase.ModelDownloadConfirm,
+            is VoicePhase.ModelDownloading,
+            is VoicePhase.Notice,
+            -> {
+                val guidance = mapVoiceGuidance(phase)
+                val base = if (panel.stage == AskSilanPanelState.Visible.Stage.HEARING) {
+                    clearHearingFields(panel).copy(stage = AskSilanPanelState.Visible.Stage.ASK_MENU)
+                } else {
+                    panel
+                }
+                emitState(
+                    state.copy(
+                        panel = base.copy(
+                            voiceMicVisible = voiceState.micVisible,
+                            voiceGuidance = guidance,
+                            clipboardNotice = if (guidance != null) null else base.clipboardNotice,
+                        ),
+                    ),
+                )
+            }
+            VoicePhase.Idle,
+            is VoicePhase.Polishing,
+            is VoicePhase.TidiedToggle,
+            is VoicePhase.RawCommittedUndo,
+            -> {
+                val base = if (panel.stage == AskSilanPanelState.Visible.Stage.HEARING) {
+                    clearHearingFields(panel).copy(stage = AskSilanPanelState.Visible.Stage.ASK_MENU)
+                } else {
+                    panel
+                }
+                emitState(
+                    state.copy(
+                        panel = base.copy(
+                            voiceMicVisible = voiceState.micVisible,
+                            voiceGuidance = null,
+                        ),
+                    ),
+                )
+            }
+        }
+    }
+
+    /**
+     * Submits a raw spoken instruction captured via the panel's `pmic` button.
+     * Skips cloud speech polishing and dispatches draft generation directly (Section 5.6).
+     * Blank transcripts never trigger generation and cleanly return to [ASK_MENU].
+     */
+    fun submitVoiceInstruction(rawInstruction: String): Boolean {
+        val panel = state.panel as? AskSilanPanelState.Visible ?: return false
+        if (panel.stage != AskSilanPanelState.Visible.Stage.ASK_MENU &&
+            panel.stage != AskSilanPanelState.Visible.Stage.HEARING
+        ) {
+            return false
+        }
+        val trimmed = rawInstruction.trim()
+        if (trimmed.isEmpty()) {
+            if (panel.stage == AskSilanPanelState.Visible.Stage.HEARING) {
+                emitState(
+                    state.copy(
+                        panel = clearHearingFields(panel).copy(
+                            stage = AskSilanPanelState.Visible.Stage.ASK_MENU,
+                        ),
+                    ),
+                )
+            }
+            return false
+        }
+        dispatchAsk(
+            basePanel = clearHearingFields(panel).copy(
+                instructionDraft = trimmed,
+                voiceGuidance = null,
+            ),
+            instruction = trimmed,
+            previousDraft = null,
+            makeShorter = false,
+            existingDrafts = emptyList(),
+        )
+        return true
     }
 
     /** Returns from draft/error view to [AskSilanPanelState.Visible.Stage.ASK_MENU], cancelling any active stream. */
     fun returnToMenu() {
         val panel = state.panel as? AskSilanPanelState.Visible ?: return
+        val wasHearing = panel.stage == AskSilanPanelState.Visible.Stage.HEARING
         cancelInFlightCall()
         emitState(
             AskSilanUiState(
                 bar = AskSilanBarState.Hidden,
-                panel = panel.copy(
+                panel = clearHearingFields(panel).copy(
                     stage = AskSilanPanelState.Visible.Stage.ASK_MENU,
                     streamingText = "",
                     error = null,
@@ -624,6 +847,9 @@ class AskSilanController(
                 ),
             ),
         )
+        if (wasHearing) {
+            onCancelVoice()
+        }
     }
 
     /** Requests an alternative phrasing ("换个说法"), retaining up to [MAX_DRAFTS] variants. */
@@ -830,8 +1056,14 @@ class AskSilanController(
         }
     }
 
-    /** Closes the Ask Silan panel or instruction typing mode and cancels any in-flight request. */
+    /** Closes the Ask Silan panel or instruction typing mode and cancels any in-flight request or voice capture. */
     fun closePanel() {
+        val panel = state.panel as? AskSilanPanelState.Visible
+        val shouldCancelVoice = panel != null && (
+            panel.stage == AskSilanPanelState.Visible.Stage.HEARING ||
+                (panel.voiceGuidance != null && !panel.voiceGuidance.isDownloading) ||
+                lastVoiceUiState.blocksKeyboardTouch
+            )
         cancelInFlightCall()
         cancelAllTimers()
         instructionBuffer.clear()
@@ -842,6 +1074,9 @@ class AskSilanController(
         undoRecord = null
         restoredExpectedCursor = null
         emitState(AskSilanUiState())
+        if (shouldCancelVoice) {
+            onCancelVoice()
+        }
     }
 
     /**
@@ -1134,6 +1369,62 @@ class AskSilanController(
         )
     }
 
+    private fun clearHearingFields(panel: AskSilanPanelState.Visible): AskSilanPanelState.Visible =
+        panel.copy(
+            hearingText = "",
+            hearingRmsLevel = 0f,
+            hearingCancelPending = false,
+            hearingFlushing = false,
+            hearingNearingMaxDuration = false,
+            hearingZeroAudioWarning = false,
+        )
+
+    private fun mapVoiceGuidance(phase: VoicePhase): AskVoiceGuidance? = when (phase) {
+        is VoicePhase.PermissionRequired -> {
+            val strip = VoiceBarPresentation.resolveStrip(phase) ?: return null
+            AskVoiceGuidance(
+                message = strip.primaryText,
+                actionLabel = strip.actionLabel,
+                action = AskVoiceGuidanceAction.REQUEST_PERMISSION,
+                showDismiss = strip.showDismiss,
+            )
+        }
+        is VoicePhase.ModelDownloadConfirm -> {
+            val totalMb = VoiceBarPresentation.formatWholeMiB(phase.modelBytes, allowZero = false)
+            val (msg, btn) = when {
+                phase.isMeteredNetwork -> "当前为流量，模型约 $totalMb MB" to "仍要下载"
+                phase.hasPartialCache && phase.cachedBytes > 0L -> {
+                    val cachedMb = VoiceBarPresentation.formatWholeMiB(phase.cachedBytes, allowZero = true)
+                        .coerceAtMost(totalMb)
+                    "语音离线模型（已下 $cachedMb/$totalMb MB）" to "继续下载"
+                }
+                else -> "语音需下载离线模型（$totalMb MB）" to "去下载"
+            }
+            AskVoiceGuidance(
+                message = msg,
+                actionLabel = btn,
+                action = AskVoiceGuidanceAction.CONFIRM_DOWNLOAD,
+                showDismiss = true,
+            )
+        }
+        is VoicePhase.ModelDownloading -> {
+            val strip = VoiceBarPresentation.resolveStrip(phase) ?: return null
+            AskVoiceGuidance(
+                message = strip.primaryText,
+                actionLabel = strip.actionLabel,
+                action = AskVoiceGuidanceAction.CANCEL_DOWNLOAD,
+                showDismiss = false,
+                downloadProgressFraction = strip.downloadProgressFraction,
+            )
+        }
+        is VoicePhase.Notice -> AskVoiceGuidance(
+            message = phase.message,
+            showDismiss = phase.isError,
+            isError = phase.isError,
+        )
+        else -> null
+    }
+
     private fun emitState(newState: AskSilanUiState) {
         if (state == newState) return
         state = newState
@@ -1148,6 +1439,7 @@ class AskSilanController(
         const val CONTEXT_EXCERPT_MAX_CHARS = 18
         const val CLIPBOARD_EXCERPT_MAX_CHARS = 16
         const val INSTRUCTION_PLACEHOLDER = "告诉 Silan 想写什么…"
+        const val INSTRUCTION_VOICE_PLACEHOLDER = "告诉 Silan 想写什么，或按住说话…"
 
         private val CLIPBOARD_QUICK_COMMANDS = listOf(
             "帮我礼貌回复",
