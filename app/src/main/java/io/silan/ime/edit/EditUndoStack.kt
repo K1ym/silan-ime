@@ -15,6 +15,7 @@ data class EditUndoEntry(
     val committedText: String,
     val replacedText: String = "",
     val expectedCursorPos: Int = -1,
+    val isTyping: Boolean = false,
 ) {
     /** Never include user text in string representations or diagnostic logs. */
     override fun toString(): String =
@@ -62,13 +63,23 @@ class EditUndoStack(
         committedText: String,
         replacedText: String = "",
         expectedCursorPos: Int = -1,
+        isTyping: Boolean = false,
     ) {
         if (committedText.isEmpty() && replacedText.isEmpty()) return
+        val top = entries.lastOrNull()
+        if (isTyping && replacedText.isEmpty() && top != null && canExtendTypingRun(top, committedText, expectedCursorPos)) {
+            entries[entries.lastIndex] = top.copy(
+                committedText = top.committedText + committedText,
+                expectedCursorPos = expectedCursorPos,
+            )
+            return
+        }
         entries.addLast(
             EditUndoEntry(
                 committedText = committedText,
                 replacedText = replacedText,
                 expectedCursorPos = expectedCursorPos,
+                isTyping = isTyping,
             ),
         )
         while (entries.size > maxSize) {
@@ -148,7 +159,17 @@ class EditUndoStack(
         entries.clear()
     }
 
+    // Consecutive keystrokes undo as one run, like iOS; a run ends after sentence punctuation.
+    private fun canExtendTypingRun(top: EditUndoEntry, next: String, nextCursor: Int): Boolean {
+        if (!top.isTyping || top.replacedText.isNotEmpty() || top.committedText.isEmpty()) return false
+        if (top.expectedCursorPos < 0 || nextCursor != top.expectedCursorPos + next.length) return false
+        if (top.committedText.length + next.length > MAX_TYPING_RUN_CHARS) return false
+        return top.committedText.last() !in TYPING_RUN_BREAKS
+    }
+
     companion object {
         const val DEFAULT_MAX_SIZE = 20
+        const val MAX_TYPING_RUN_CHARS = 200
+        private const val TYPING_RUN_BREAKS = "。！？.!?\n"
     }
 }

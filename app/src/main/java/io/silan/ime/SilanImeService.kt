@@ -176,6 +176,7 @@ class SilanImeService : InputMethodService() {
     private var editSelectionAnchor = -1
     private var lastSelStart = -1
     private var lastSelEnd = -1
+    private var lastComposingStart = -1
     private val editUndoStack = EditUndoStack()
     private var isPasswordField = false
     private var bottomRowVariant = BottomRowVariant.DEFAULT
@@ -862,6 +863,7 @@ class SilanImeService : InputMethodService() {
         super.onUpdateSelection(oldSelStart, oldSelEnd, newSelStart, newSelEnd, candidatesStart, candidatesEnd)
         lastSelStart = newSelStart
         lastSelEnd = newSelEnd
+        lastComposingStart = candidatesStart
         if (editPanelOpen) {
             if (editSelectionMode && newSelStart == newSelEnd && newSelStart >= 0 && editSelectionAnchor < 0) {
                 editSelectionAnchor = newSelStart
@@ -935,6 +937,7 @@ class SilanImeService : InputMethodService() {
         editUndoStack.onInputFinished()
         lastSelStart = -1
         lastSelEnd = -1
+        lastComposingStart = -1
         currentEditorSignal = null
         mainHandler.removeCallbacks(typingIdleFlushRunnable)
         if (::typingAccumulator.isInitialized) {
@@ -1800,6 +1803,8 @@ class SilanImeService : InputMethodService() {
     }
 
     private fun captureSelectionForUndo(ic: InputConnection): Pair<String, Int> {
+        // An inline Rime preedit is replaced by the commit, so the edit starts where it starts.
+        if (composing && lastComposingStart >= 0) return "" to lastComposingStart
         val hasSel = lastSelStart >= 0 && lastSelEnd >= 0 && lastSelStart != lastSelEnd
         val replaced = if (hasSel) ic.getSelectedText(0)?.toString().orEmpty() else ""
         val baseStart = if (lastSelStart >= 0 && lastSelEnd >= 0) {
@@ -1810,7 +1815,12 @@ class SilanImeService : InputMethodService() {
         return replaced to baseStart
     }
 
-    private fun recordUndoCommit(committedText: String, replacedText: String, baseStart: Int) {
+    private fun recordUndoCommit(
+        committedText: String,
+        replacedText: String,
+        baseStart: Int,
+        isTyping: Boolean = false,
+    ) {
         val expectedCursor = if (baseStart >= 0) baseStart + committedText.length else -1
         if (expectedCursor >= 0) {
             lastSelStart = expectedCursor
@@ -1820,10 +1830,16 @@ class SilanImeService : InputMethodService() {
             committedText = committedText,
             replacedText = replacedText,
             expectedCursorPos = expectedCursor,
+            isTyping = isTyping,
         )
     }
 
-    private fun commitTextWithUndo(ic: InputConnection, text: String, batchEdit: Boolean = false): Boolean {
+    private fun commitTextWithUndo(
+        ic: InputConnection,
+        text: String,
+        batchEdit: Boolean = false,
+        isTyping: Boolean = false,
+    ): Boolean {
         val (replaced, baseStart) = captureSelectionForUndo(ic)
         val ok = if (batchEdit) {
             ic.beginBatchEdit()
@@ -1836,7 +1852,7 @@ class SilanImeService : InputMethodService() {
             ic.commitText(text, 1)
         }
         if (ok) {
-            recordUndoCommit(committedText = text, replacedText = replaced, baseStart = baseStart)
+            recordUndoCommit(committedText = text, replacedText = replaced, baseStart = baseStart, isTyping = isTyping)
         }
         return ok
     }
@@ -1969,7 +1985,7 @@ class SilanImeService : InputMethodService() {
             "space" -> if (composing) {
                 rimeKey(Keysym.SPACE)
             } else {
-                commitTextWithUndo(ic, " ")
+                commitTextWithUndo(ic, " ", isTyping = true)
                 onHostTextCommitted(" ")
                 committedDirect = true
             }
@@ -1978,7 +1994,7 @@ class SilanImeService : InputMethodService() {
                 rimeKey(','.code)
             } else {
                 val comma = if (zh) "，" else ","
-                commitTextWithUndo(ic, comma)
+                commitTextWithUndo(ic, comma, isTyping = true)
                 onHostTextCommitted(comma)
                 committedDirect = true
             }
@@ -1988,7 +2004,7 @@ class SilanImeService : InputMethodService() {
                         rimeKey(code[0].code)
                     } else {
                         val direct = if (caps) code.uppercase() else code
-                        commitTextWithUndo(ic, direct)
+                        commitTextWithUndo(ic, direct, isTyping = true)
                         onHostTextCommitted(direct)
                         committedDirect = true
                     }
@@ -1996,7 +2012,7 @@ class SilanImeService : InputMethodService() {
                 }
                 else -> {
                     commitRaw()
-                    commitTextWithUndo(ic, code)
+                    commitTextWithUndo(ic, code, isTyping = true)
                     onHostTextCommitted(code)
                     committedDirect = true
                 }
@@ -2137,7 +2153,7 @@ class SilanImeService : InputMethodService() {
         val ic = currentInputConnection ?: return
         var committed = false
         Rime.takeCommit()?.let {
-            commitTextWithUndo(ic, it)
+            commitTextWithUndo(ic, it, isTyping = true)
             onHostTextCommitted(it)
             committed = true
         }
@@ -2158,7 +2174,7 @@ class SilanImeService : InputMethodService() {
         if (askSilanController.isInstructionTyping) {
             askSilanController.commitInstructionText(raw)
         } else {
-            currentInputConnection?.let { commitTextWithUndo(it, raw) }
+            currentInputConnection?.let { commitTextWithUndo(it, raw, isTyping = true) }
             onHostTextCommitted(raw)
         }
     }

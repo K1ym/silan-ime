@@ -277,4 +277,31 @@ class EditUndoStackTest {
         assertFalse(entryString.contains(secret))
         assertFalse(entryString.contains("OLD_SECRET"))
     }
+
+    @Test
+    fun consecutiveTypingUndoesAsOneRunUntilSentenceEnd() {
+        val stack = EditUndoStack()
+        stack.record("你好", expectedCursorPos = 2, isTyping = true)
+        stack.record("，", expectedCursorPos = 3, isTyping = true)
+        stack.record("世界", expectedCursorPos = 5, isTyping = true)
+        stack.record("。", expectedCursorPos = 6, isTyping = true)
+        stack.record("ok", expectedCursorPos = 8, isTyping = true)
+        assertEquals(2, stack.size)
+        assertEquals("ok", stack.peek()?.committedText)
+
+        stack.popApplicableUndo(false, 8) { "ok" }
+        val plan = stack.popApplicableUndo(false, 6) { "你好，世界。" } as UndoPlan.Apply
+        assertEquals(6, plan.deleteBeforeCursorChars)
+        assertEquals(0, plan.expectedCursorAfter)
+    }
+
+    @Test
+    fun pastesAndNonContiguousTypingStaySeparateSteps() {
+        val stack = EditUndoStack()
+        stack.record("ab", expectedCursorPos = 2, isTyping = true)
+        stack.record("粘贴", expectedCursorPos = 4)
+        stack.record("c", expectedCursorPos = 5, isTyping = true)
+        stack.record("d", expectedCursorPos = 9, isTyping = true)
+        assertEquals(4, stack.size)
+    }
 }
