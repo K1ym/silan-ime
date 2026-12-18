@@ -50,8 +50,8 @@ data class VoiceMetricEvent(
  */
 class VoiceMetricsLogger(
     val enabled: Boolean,
-    private val sink: (tag: String, message: String) -> Unit = DEFAULT_SINK,
     private val telemetry: TelemetryStore? = null,
+    private val sink: (tag: String, message: String) -> Unit = DEFAULT_SINK,
 ) {
     fun log(event: VoiceMetricEvent) {
         telemetry?.recordVoiceEvent(event, isRemoteSilan = event.isRemoteSilan)

@@ -91,7 +91,25 @@ class EnglishWordPredictor internal constructor(
             scanned++
         }
 
-        // 3. Common contraction / 1-edit typo fallback when prefix matches are sparse.
+        // 3. Built-in contraction shortcuts (including 2-letter "im" -> "I'm", "id" -> "I'd").
+        CONTRACTION_MAP[lower]?.let { target ->
+            val targetKey = target.lowercase(Locale.US)
+            if (seenKeys.add(targetKey)) {
+                matches.add(
+                    ScoredCandidate(
+                        WordEntry(
+                            lowerKey = targetKey,
+                            display = target,
+                            weight = 250,
+                            hasCanonicalCase = target.any { it.isUpperCase() },
+                        ),
+                        score = 240,
+                    ),
+                )
+            }
+        }
+
+        // 4. 1-edit typo fallback when prefix matches are sparse.
         if (matches.size < maxResults && lower.length >= 3) {
             collectEditDistance1Matches(lower, seenKeys, matches)
         }
@@ -125,18 +143,6 @@ class EnglishWordPredictor internal constructor(
             val hit = exactByKey[key] ?: return
             if (seenKeys.add(hit.lowerKey)) {
                 out.add(ScoredCandidate(hit, score = hit.weight - penalty))
-            }
-        }
-
-        // Built-in high-frequency contraction & typo shortcuts.
-        CONTRACTION_MAP[lower]?.let { target ->
-            if (seenKeys.add(target)) {
-                out.add(
-                    ScoredCandidate(
-                        WordEntry(lowerKey = target, display = target, weight = 250, hasCanonicalCase = false),
-                        score = 240,
-                    ),
-                )
             }
         }
 

@@ -25,11 +25,11 @@ enum class TypingEventKind(
     val displayLabel: String,
     val imeEventType: String,
 ) {
-    COMMITTED_TEXT("committed_text", "上屏文本", IME_TYPE_TYPING_CAPTURE),
-    AI_ASK("ai_ask", "叫 Silan", IME_TYPE_TYPING_CAPTURE),
-    AI_REWRITE("ai_rewrite", "AI 改写", IME_TYPE_TYPING_CAPTURE),
-    VOICE_POLISH("voice_polish", "语音润色", IME_TYPE_VOICE_MEMO),
-    AI_COMPLETION("ai_completion", "整句补全", IME_TYPE_TYPING_CAPTURE),
+    COMMITTED_TEXT("committed_text", "上屏文本", "typing_capture"),
+    AI_ASK("ai_ask", "叫 Silan", "typing_capture"),
+    AI_REWRITE("ai_rewrite", "AI 改写", "typing_capture"),
+    VOICE_POLISH("voice_polish", "语音润色", "voice_memo"),
+    AI_COMPLETION("ai_completion", "整句补全", "typing_capture"),
     ;
 
     companion object {

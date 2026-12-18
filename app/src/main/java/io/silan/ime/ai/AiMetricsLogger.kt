@@ -34,8 +34,8 @@ data class AiMetricEvent(
  */
 class AiMetricsLogger(
     val enabled: Boolean,
-    private val sink: (tag: String, message: String) -> Unit = DEFAULT_SINK,
     private val telemetry: TelemetryStore? = null,
+    private val sink: (tag: String, message: String) -> Unit = DEFAULT_SINK,
 ) {
     fun log(event: AiMetricEvent) {
         telemetry?.recordAiEvent(event)

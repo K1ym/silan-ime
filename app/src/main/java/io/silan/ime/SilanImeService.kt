@@ -2826,8 +2826,8 @@ class SilanImeService : InputMethodService() {
         }
         val committed = nextWordController.onSuggestionTapped(index) { word ->
             commitTextWithUndo(ic, word, isTyping = true)
-            editorHasTextBeforeCursor = true
         } ?: return
+        editorHasTextBeforeCursor = true
         telemetry.recordNextWordAccepted()
         onHostTextCommitted(committed)
         bar?.let { feedback.play(it, KeyFeedbackKind.LETTER) }
