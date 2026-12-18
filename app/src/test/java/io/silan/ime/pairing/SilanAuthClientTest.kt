@@ -730,6 +730,57 @@ class SilanAuthClientTest {
         assertEquals("space_work_01", client.selectedSpaceId())
     }
 
+    @Test
+    fun pairSupportsOmittingOrOverridingDeviceLabelAndMapsClockSkew401() {
+        val accessTok = "slime_at_label_override_0000000000000000001"
+        val refreshTok = "slime_rt_label_override_0000000000000000001"
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                v03TokenResponseJson(accessToken = accessTok, refreshToken = refreshTok),
+            ),
+        )
+        server.enqueue(MockResponse().setResponseCode(200).setBody(v03HealthResponseJson()))
+
+        val target = SilanPairingTarget(
+            serverBaseUrl = baseUrl(),
+            oneTimeToken = "PAIR_OMIT_LABEL_1234567890",
+        )
+        // Passing empty deviceLabelOverride omits device_label so server-side grant.device_label wins.
+        val omitRes = client.pair(target, deviceLabelOverride = "")
+        assertTrue("Expected Success, got $omitRes", omitRes is SilanAuthResult.Success)
+        val omitReq = server.takeRequest(1, TimeUnit.SECONDS)!!
+        val omitForm = parseFormBody(omitReq.body.readUtf8())
+        assertFalse("device_label must be omitted when override is empty", omitForm.containsKey("device_label"))
+        server.takeRequest(1, TimeUnit.SECONDS) // drain /api/ime/health
+
+        // Passing explicit deviceLabelOverride sends the exact label.
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                v03TokenResponseJson(accessToken = accessTok, refreshToken = refreshTok),
+            ),
+        )
+        server.enqueue(MockResponse().setResponseCode(200).setBody(v03HealthResponseJson()))
+        val customRes = client.pair(target, deviceLabelOverride = "Lenovo Pad TB324ZC")
+        assertTrue(customRes is SilanAuthResult.Success)
+        val customReq = server.takeRequest(1, TimeUnit.SECONDS)!!
+        val customForm = parseFormBody(customReq.body.readUtf8())
+        assertEquals("Lenovo Pad TB324ZC", customForm["device_label"])
+        server.takeRequest(1, TimeUnit.SECONDS) // drain /api/ime/health
+
+        // HTTP 401 with dpop_iat_out_of_window during pair maps to clock-skew Revoked error.
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(401)
+                .setBody("""{"error":"dpop_iat_out_of_window","message":"Clock skew exceeded"}"""),
+        )
+        val skewRes = client.pair(target)
+        assertTrue(skewRes is SilanAuthResult.Failure)
+        val skewErr = (skewRes as SilanAuthResult.Failure).error
+        assertTrue(skewErr is SilanAuthError.Revoked)
+        assertEquals("dpop_iat_out_of_window", (skewErr as SilanAuthError.Revoked).dpopFailureReason)
+        assertTrue(skewErr.userMessage.contains("系统时间"))
+    }
+
     private class TestSecretStorage : SecretStorage {
         private val map = HashMap<String, String>()
         override fun getString(key: String): String? = synchronized(map) { map[key] }

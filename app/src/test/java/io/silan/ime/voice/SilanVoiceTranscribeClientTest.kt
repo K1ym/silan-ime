@@ -193,6 +193,38 @@ class SilanVoiceTranscribeClientTest {
         assertTrue(routing.shouldUseRemote())
     }
 
+    @Test
+    fun mapsAsrUnconfigured503AudioValidation400AndHardensDefaultHttpClient() {
+        val http = SilanVoiceTranscribeClient.defaultHttpClient()
+        assertFalse("Voice transcribe client must not follow HTTP redirects", http.followRedirects)
+        assertFalse("Voice transcribe client must not follow SSL redirects", http.followSslRedirects)
+
+        val client = SilanVoiceTranscribeClient(authClient = authClient)
+        val pcm = ShortArray(320) { 123 }
+
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(503)
+                .setBody("""{"error":"asr_unconfigured","code":"asr_unconfigured","message":"No ASR provider is configured"}"""),
+        )
+        val unconfigured = client.transcribePcm16(samples = pcm, locale = "zh-CN")
+        assertTrue(unconfigured is SilanVoiceTranscribeOutcome.Failure)
+        val f503 = unconfigured as SilanVoiceTranscribeOutcome.Failure
+        assertEquals("asr_unconfigured", f503.errorCode)
+        assertEquals(503, f503.httpStatus)
+
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(400)
+                .setBody("""{"error":"invalid_audio_header","code":"invalid_audio_header","message":"Invalid WAV"}"""),
+        )
+        val invalid = client.transcribePcm16(samples = pcm, locale = "zh-CN")
+        assertTrue(invalid is SilanVoiceTranscribeOutcome.Failure)
+        val f400 = invalid as SilanVoiceTranscribeOutcome.Failure
+        assertEquals("invalid_audio_header", f400.errorCode)
+        assertEquals(400, f400.httpStatus)
+    }
+
     private class InMemoryVoiceSecrets : SecretStorage {
         private val map = HashMap<String, String>()
         override fun getString(key: String): String? = map[key]

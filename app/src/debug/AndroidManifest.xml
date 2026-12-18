@@ -5,5 +5,15 @@
             android:name=".TestInputActivity"
             android:exported="true"
             android:windowSoftInputMode="stateAlwaysVisible|adjustResize" />
+
+        <receiver
+            android:name=".DebugPairingReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="io.silan.ime.debug.ACTION_PAIR" />
+                <action android:name="io.silan.ime.debug.ACTION_HEALTH" />
+                <action android:name="io.silan.ime.debug.ACTION_PROBE_ASSIST" />
+            </intent-filter>
+        </receiver>
     </application>
 </manifest>

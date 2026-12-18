@@ -228,6 +228,7 @@ class SilanAuthClient internal constructor(
     fun pair(
         target: SilanPairingTarget,
         requestedScopes: List<String>? = DEFAULT_IME_SCOPES,
+        deviceLabelOverride: String? = null,
     ): SilanAuthResult<SilanPairOutcome> {
         val baseUrl = target.serverBaseUrl.trim().trimEnd('/')
         if (!SilanNetworkPolicy.isCleartextAllowedUrl(baseUrl)) {
@@ -248,7 +249,8 @@ class SilanAuthClient internal constructor(
                 if (!scopeValue.isNullOrBlank()) {
                     add("scope", scopeValue)
                 }
-                val deviceLabel = clientMetadata.label.trim().take(MAX_DEVICE_LABEL_CHARS)
+                val rawLabel = deviceLabelOverride ?: clientMetadata.label
+                val deviceLabel = rawLabel.trim().take(MAX_DEVICE_LABEL_CHARS)
                 if (deviceLabel.isNotEmpty()) {
                     add("device_label", deviceLabel)
                 }
@@ -269,6 +271,11 @@ class SilanAuthClient internal constructor(
         }
 
         if (resp.code == 401) {
+            val dpopReason = parseErrorField(resp.body, "dpopFailureReason")
+                ?: parseErrorField(resp.body, "error")
+            if (dpopReason == "time_window" || dpopReason == "dpop_iat_out_of_window") {
+                return SilanAuthResult.Failure(SilanAuthError.Revoked(dpopReason))
+            }
             return SilanAuthResult.Failure(SilanAuthError.PairingCredentialInvalid)
         }
         if (resp.code == 403) {

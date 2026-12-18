@@ -5,6 +5,7 @@ import io.silan.ime.ai.SecretStore
 import io.silan.ime.pairing.SilanAuthClient
 import io.silan.ime.pairing.SilanAuthError
 import io.silan.ime.pairing.SilanAuthResult
+import io.silan.ime.pairing.SilanNetworkPolicy
 import io.silan.ime.telemetry.OutboundCategory
 import io.silan.ime.telemetry.OutboundTargetKind
 import io.silan.ime.telemetry.TelemetryRuntime
@@ -110,14 +111,21 @@ class SilanVoiceTranscribeClient(
         )
 
         if (!succeeded) {
-            val code = when (resp.code) {
-                403 -> "missing_scope"
-                404, 502, 503, 504 -> "endpoint_unavailable"
-                else -> "http_${resp.code}"
+            val errObj = AiJson.parseObjectOrNull(resp.body)
+            val serverCode = ((errObj?.get("code") ?: errObj?.get("error")) as? String)
+                ?.trim()
+                ?.takeIf { it.isNotEmpty() }
+            val code = when {
+                resp.code == 403 -> "missing_scope"
+                resp.code == 503 && serverCode == "asr_unconfigured" -> "asr_unconfigured"
+                resp.code == 400 && serverCode != null -> serverCode
+                resp.code in setOf(404, 502, 503, 504) -> "endpoint_unavailable"
+                else -> serverCode ?: "http_${resp.code}"
             }
-            val msg = when (resp.code) {
-                403 -> "Silan 未授予语音转写权限（ime:voice:transcribe）"
-                404, 502, 503, 504 -> "Silan 语音转写服务暂不可用"
+            val msg = when {
+                resp.code == 403 -> "Silan 未授予语音转写权限（ime:voice:transcribe）"
+                resp.code == 503 && serverCode == "asr_unconfigured" -> "Silan 服务端尚未配置语音转写服务"
+                resp.code in setOf(404, 502, 503, 504) -> "Silan 语音转写服务暂不可用"
                 else -> "Silan 语音转写失败（HTTP ${resp.code}）"
             }
             return SilanVoiceTranscribeOutcome.Failure(code, msg, httpStatus = resp.code)
@@ -147,9 +155,15 @@ class SilanVoiceTranscribeClient(
         private const val READ_TIMEOUT_MS = 20_000L
         private const val CALL_TIMEOUT_MS = 25_000L
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
-        private val SHARED_CLIENT = OkHttpClient.Builder()
+        internal fun defaultHttpClient(): OkHttpClient = OkHttpClient.Builder()
             .retryOnConnectionFailure(false)
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .addInterceptor(SilanNetworkPolicy.cleartextGuard)
+            .addNetworkInterceptor(SilanNetworkPolicy.cleartextGuard)
             .build()
+
+        private val SHARED_CLIENT: OkHttpClient by lazy { defaultHttpClient() }
 
         /** Encodes signed 16-bit mono little-endian PCM samples into a canonical 44-byte RIFF WAV blob. */
         fun encodePcm16ToWav(
