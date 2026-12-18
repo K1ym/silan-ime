@@ -51,6 +51,22 @@ local function lookup_english(en_mem, word)
   return nil
 end
 
+-- Prefix expansion lookup in silan_en for mid-word English completion (e.g. "githu" -> "GitHub").
+local function lookup_english_prefix(en_mem, prefix)
+  if not en_mem or #prefix < 4 then
+    return nil
+  end
+  if not en_mem:dict_lookup(prefix, true, 3) then
+    return nil
+  end
+  for entry in en_mem:iter_dict() do
+    if entry.text and #entry.text > #prefix and entry.text:lower():sub(1, #prefix) == prefix then
+      return entry.text
+    end
+  end
+  return nil
+end
+
 -- True when every space-separated token in preedit is a complete pinyin syllable
 -- (i.e. no single-letter abbrev initials were needed to cover the input).
 local function all_full_syllables(preedit)
@@ -77,6 +93,29 @@ local function ends_with_full_syllable(preedit)
   return last ~= nil and PINYIN_SYLLABLES[last] == true
 end
 
+-- Helper to translate a pure Chinese pinyin slice and validate full-span coverage.
+local function translate_zh_span(zh_translator, slice, require_full_tail)
+  if not zh_translator or #slice < 2 then
+    return nil
+  end
+  local sub_seg = Segment(0, #slice)
+  sub_seg.tags = { abc = true }
+  local trans = zh_translator:query(slice, sub_seg)
+  if not trans then
+    return nil
+  end
+  for cand in trans:iter() do
+    if cand._end == #slice
+      and not cand.text:match("[A-Za-z]")
+      and (not require_full_tail or ends_with_full_syllable(cand.preedit))
+    then
+      return cand.text
+    end
+    break
+  end
+  return nil
+end
+
 local function find_abc_segment(context, start_pos)
   local comp = context.composition
   if not comp or comp:empty() then
@@ -98,7 +137,7 @@ end
 
 local function build_mixed_candidate(env, seg, raw, allow_abbrev_tail)
   local len = #raw
-  if len < 5 or not raw:match("^[a-z]+$") then
+  if len < 4 or len > 32 or not raw:match("^[a-z]+$") then
     return nil
   end
   -- Pure English words (e.g. "shopping", "github") are handled by table_translator@english.
@@ -106,31 +145,71 @@ local function build_mixed_candidate(env, seg, raw, allow_abbrev_tail)
     return nil
   end
 
+  -- Case 1: Pure English prefix completion (e.g. "githu" -> "GitHub", "kuber" -> "Kubernetes")
+  -- only when upstream pinyin cannot cover the input cleanly.
+  if allow_abbrev_tail and len >= 4 then
+    local en_prefix = lookup_english_prefix(env.en_mem, raw)
+    if en_prefix then
+      return Candidate("mixed_en", seg.start, seg._end, en_prefix, "")
+    end
+  end
+
+  if len < 5 then
+    return nil
+  end
+
   local min_prefix = 2
   local min_suffix = 3
+
+  -- Case 2: Chinese prefix + English suffix (e.g. "woxiangqushopping" -> "我想去shopping")
   for split = min_prefix, len - min_suffix do
     local suffix = raw:sub(split + 1)
     if not PINYIN_SYLLABLES[suffix] then
       local en_text = lookup_english(env.en_mem, suffix)
       if en_text then
-        local prefix = raw:sub(1, split)
-        local sub_seg = Segment(0, split)
-        sub_seg.tags = { abc = true }
-        local trans = env.zh_translator:query(prefix, sub_seg)
-        if trans then
-          for cand in trans:iter() do
-            if cand._end == split
-              and not cand.text:match("[A-Za-z]")
-              and (allow_abbrev_tail or ends_with_full_syllable(cand.preedit))
-            then
-              return Candidate("mixed_en", seg.start, seg._end, cand.text .. en_text, "")
+        local zh_text = translate_zh_span(env.zh_translator, raw:sub(1, split), not allow_abbrev_tail)
+        if zh_text then
+          return Candidate("mixed_en", seg.start, seg._end, zh_text .. en_text, "")
+        end
+      end
+    end
+  end
+
+  -- Case 3: English prefix + Chinese suffix (e.g. "githubtijiao" -> "GitHub提交")
+  for split = min_suffix, len - min_prefix do
+    local prefix = raw:sub(1, split)
+    if not PINYIN_SYLLABLES[prefix] then
+      local en_text = lookup_english(env.en_mem, prefix)
+      if en_text then
+        local zh_text = translate_zh_span(env.zh_translator, raw:sub(split + 1), not allow_abbrev_tail)
+        if zh_text then
+          return Candidate("mixed_en", seg.start, seg._end, en_text .. zh_text, "")
+        end
+      end
+    end
+  end
+
+  -- Case 4: Chinese + English + Chinese (e.g. "yonggithubtijiao" -> "用GitHub提交")
+  if len >= 8 then
+    for s1 = min_prefix, len - min_suffix - min_prefix do
+      for s2 = s1 + min_suffix, len - min_prefix do
+        local mid = raw:sub(s1 + 1, s2)
+        if #mid >= 3 and #mid <= 16 and not PINYIN_SYLLABLES[mid] then
+          local en_text = lookup_english(env.en_mem, mid)
+          if en_text then
+            local left_zh = translate_zh_span(env.zh_translator, raw:sub(1, s1), true)
+            if left_zh then
+              local right_zh = translate_zh_span(env.zh_translator, raw:sub(s2 + 1), not allow_abbrev_tail)
+              if right_zh then
+                return Candidate("mixed_en", seg.start, seg._end, left_zh .. en_text .. right_zh, "")
+              end
             end
-            break
           end
         end
       end
     end
   end
+
   return nil
 end
 

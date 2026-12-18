@@ -4,6 +4,9 @@ import io.silan.ime.pairing.SilanAuthClient
 import io.silan.ime.pairing.SilanAuthError
 import io.silan.ime.pairing.SilanAuthResult
 import io.silan.ime.pairing.SilanNetworkPolicy
+import io.silan.ime.telemetry.OutboundCategory
+import io.silan.ime.telemetry.OutboundTargetKind
+import io.silan.ime.telemetry.TelemetryRuntime
 import okhttp3.Call
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -91,7 +94,11 @@ class SilanPairedBackend(
         }
 
         val includeAppName = includeAppNameProvider()
-        val payloadJson = buildAssistRequestJson(request = request, includeAppName = includeAppName)
+        val payloadJson = buildAssistRequestJson(
+            request = request,
+            includeAppName = includeAppName,
+            spaceId = authClient.selectedSpaceId(),
+        )
         if (payloadJson == null) {
             emitImmediateFailure(listener, meta, AiError.Unknown("empty_input"))
             return NOOP_HANDLE
@@ -461,6 +468,14 @@ class SilanPairedBackend(
                         hasKey = true,
                     ),
                 )
+                TelemetryRuntime.storeIfInitialized()?.recordOutboundRequest(
+                    target = OutboundTargetKind.SILAN_PAIRED,
+                    category = OutboundCategory.ASSIST,
+                    payloadUnits = meta.inputChars,
+                    latencyMs = totalMs,
+                    httpStatus = httpCode,
+                    succeeded = true,
+                )
 
                 handle.emitComplete(
                     AiCompletedResult(
@@ -541,6 +556,14 @@ class SilanPairedBackend(
                 errorCategory = error.errorCategory,
                 hasKey = true,
             ),
+        )
+        TelemetryRuntime.storeIfInitialized()?.recordOutboundRequest(
+            target = OutboundTargetKind.SILAN_PAIRED,
+            category = OutboundCategory.ASSIST,
+            payloadUnits = meta.inputChars,
+            latencyMs = elapsedMs(startNs),
+            httpStatus = httpCode,
+            succeeded = false,
         )
         handle.emitError(error)
     }

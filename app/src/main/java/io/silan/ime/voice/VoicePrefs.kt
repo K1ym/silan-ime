@@ -12,6 +12,8 @@ object VoicePrefs {
     const val KEY_HAS_REQUESTED_MIC_PERMISSION = "has_requested_mic_permission"
     const val KEY_MIC_PERMISSION_PERMANENTLY_DENIED = "mic_permission_permanently_denied"
     const val KEY_SELECTED_MODEL_ID = "selected_model_id"
+    const val KEY_PREFER_SILAN_VOICE_TRANSCRIBE = "prefer_silan_voice_transcribe"
+    const val KEY_FGS_CAPTURE_FALLBACK = "fgs_capture_fallback"
 
     fun prefs(context: Context): SharedPreferences =
         context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -44,5 +46,21 @@ object VoicePrefs {
 
     fun setSelectedModelId(context: Context, modelId: String) {
         prefs(context).edit().putString(KEY_SELECTED_MODEL_ID, modelId).apply()
+    }
+
+    /** Optional preference to route voice ASR directly to paired Silan (`POST /api/ime/voice/transcribe`), OFF by default. */
+    fun isPreferSilanVoiceTranscribe(context: Context): Boolean =
+        prefs(context).getBoolean(KEY_PREFER_SILAN_VOICE_TRANSCRIBE, false)
+
+    fun setPreferSilanVoiceTranscribe(context: Context, prefer: Boolean) {
+        prefs(context).edit().putBoolean(KEY_PREFER_SILAN_VOICE_TRANSCRIBE, prefer).apply()
+    }
+
+    /** Auto-latched on Android 14-16 devices if OEM silent zero-audio occurs on direct AudioRecord. */
+    fun isFgsFallbackEnabled(context: Context): Boolean =
+        prefs(context).getBoolean(KEY_FGS_CAPTURE_FALLBACK, false)
+
+    fun setFgsFallbackEnabled(context: Context, enabled: Boolean) {
+        prefs(context).edit().putBoolean(KEY_FGS_CAPTURE_FALLBACK, enabled).apply()
     }
 }

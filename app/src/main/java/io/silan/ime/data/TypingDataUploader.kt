@@ -5,6 +5,9 @@ import io.silan.ime.pairing.SilanAuthClient
 import io.silan.ime.pairing.SilanAuthError
 import io.silan.ime.pairing.SilanAuthResult
 import io.silan.ime.pairing.SilanPairingStatus
+import io.silan.ime.telemetry.OutboundCategory
+import io.silan.ime.telemetry.OutboundTargetKind
+import io.silan.ime.telemetry.TelemetryRuntime
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.RequestBody.Companion.toRequestBody
 
@@ -38,6 +41,8 @@ data class RemoteDeleteAck(
 interface TypingEventsEndpoint {
     val eventsPath: String
     fun encodeEventPayload(event: TypingEventRecord, includeAppName: Boolean): String?
+    fun encodeEventPayload(event: TypingEventRecord, includeAppName: Boolean, spaceId: String?): String? =
+        encodeEventPayload(event, includeAppName)
     fun parseEventUploadResponse(jsonBody: String): TypingEventUploadAck?
     fun deleteEventsPath(range: RemoteDeleteRange): String
     fun parseDeleteResponse(code: Int, jsonBody: String, requestedRange: RemoteDeleteRange): RemoteDeleteAck?
@@ -47,7 +52,17 @@ object DefaultTypingEventsEndpoint : TypingEventsEndpoint {
     override val eventsPath: String = "/api/ime/events"
 
     override fun encodeEventPayload(event: TypingEventRecord, includeAppName: Boolean): String? =
-        TypingEventJson.encodeImeEventRequest(event, includeAppName = includeAppName)
+        encodeEventPayload(event, includeAppName = includeAppName, spaceId = null)
+
+    override fun encodeEventPayload(
+        event: TypingEventRecord,
+        includeAppName: Boolean,
+        spaceId: String?,
+    ): String? = TypingEventJson.encodeImeEventRequest(
+        record = event,
+        includeAppName = includeAppName,
+        spaceId = spaceId,
+    )
 
     override fun parseEventUploadResponse(jsonBody: String): TypingEventUploadAck? {
         val obj = AiJson.parseObjectOrNull(jsonBody) ?: return null
@@ -243,9 +258,12 @@ class TypingDataUploader internal constructor(
 
         val maxBatches = if (manual) MAX_MANUAL_DRAIN_BATCHES else 1
         val includeAppName = prefs.isIncludeAppNameEnabled()
+        val selectedSpaceId = authClient.selectedSpaceId()
         var totalAccepted = 0
         var totalDedup = 0
         var totalRejected = 0
+        var totalFailed = 0
+        var totalBufferFlushes = 0
 
         for (batchIndex in 0 until maxBatches) {
             val batch = buffer.peekBatch(
@@ -257,6 +275,14 @@ class TypingDataUploader internal constructor(
                 return@synchronized if (batchIndex == 0) {
                     TypingUploadResult.NothingToUpload
                 } else {
+                    TelemetryRuntime.storeIfInitialized()?.recordSyncBatchResult(
+                        accepted = totalAccepted,
+                        deduplicated = totalDedup,
+                        blocked = totalRejected,
+                        failed = totalFailed,
+                        bufferFlushes = totalBufferFlushes,
+                        remainingCount = 0,
+                    )
                     TypingUploadResult.Uploaded(
                         acceptedCount = totalAccepted,
                         deduplicatedCount = totalDedup,
@@ -266,76 +292,151 @@ class TypingDataUploader internal constructor(
                 }
             }
 
-            for (event in batch) {
-                val payloadJson = endpoints.encodeEventPayload(event, includeAppName = includeAppName)
-                if (payloadJson == null) {
-                    buffer.removeByIds(setOf(event.clientEventId))
-                    totalRejected++
-                    continue
-                }
-                val body = payloadJson.toRequestBody(JSON_MEDIA_TYPE)
-                val resp = when (
-                    val res = authClient.executeAuthenticated(
-                        method = "POST",
-                        path = endpoints.eventsPath,
-                        body = body,
-                    )
-                ) {
-                    is SilanAuthResult.Success -> res.value
-                    is SilanAuthResult.Failure -> return@synchronized handleUploadAuthFailureLocked(res.error)
-                }
+            // Batch buffer removals per chunk so draining N events triggers 1 atomic rewrite + fsync
+            // instead of N full-file rewrites, while still flushing partial progress on mid-batch errors.
+            val handledIds = LinkedHashSet<String>(batch.size)
+            var batchHadSuccess = false
+            var batchLatencyMs = 0L
+            var batchPayloadBytes = 0
+            var lastHttpCode: Int? = null
+            var terminalFailure: TypingUploadResult? = null
 
-                when (resp.code) {
-                    in 200..299 -> {
-                        val ack = endpoints.parseEventUploadResponse(resp.body)
-                        if (ack == null) {
-                            val until = recordFailureLocked()
-                            return@synchronized TypingUploadResult.Failed("服务端返回异常响应", until)
-                        }
-                        if (!ack.shouldAdvanceBuffer) {
-                            val until = recordFailureLocked()
-                            return@synchronized TypingUploadResult.Failed("服务端未确认任何事件", until)
-                        }
-                        buffer.removeByIds(setOf(event.clientEventId))
-                        consecutiveFailures = 0
-                        nextRetryAtMs = 0L
-                        prefs.setLastSyncedAtMs(clockMs())
-                        when {
-                            ack.blocked -> totalRejected++
-                            ack.deduplicated -> totalDedup++
-                            ack.accepted -> totalAccepted++
-                        }
+            try {
+                for (event in batch) {
+                    val payloadJson = endpoints.encodeEventPayload(
+                        event = event,
+                        includeAppName = includeAppName,
+                        spaceId = selectedSpaceId,
+                    )
+                    if (payloadJson == null) {
+                        handledIds.add(event.clientEventId)
+                        totalRejected++
+                        continue
                     }
-                    403 -> {
-                        return@synchronized TypingUploadResult.MissingScope
-                    }
-                    404 -> {
-                        val until = recordFailureLocked()
-                        return@synchronized TypingUploadResult.Failed(
-                            "服务端尚未启用打字数据接口（HTTP 404）",
-                            until,
+                    batchPayloadBytes += payloadJson.length
+                    val body = payloadJson.toRequestBody(JSON_MEDIA_TYPE)
+                    val resp = when (
+                        val res = authClient.executeAuthenticated(
+                            method = "POST",
+                            path = endpoints.eventsPath,
+                            body = body,
                         )
+                    ) {
+                        is SilanAuthResult.Success -> res.value
+                        is SilanAuthResult.Failure -> {
+                            totalFailed++
+                            terminalFailure = handleUploadAuthFailureLocked(res.error)
+                            break
+                        }
                     }
-                    429 -> {
-                        val until = recordFailureLocked()
-                        return@synchronized TypingUploadResult.Failed("请求过于频繁，稍后自动重试", until)
-                    }
-                    502, 503, 504 -> {
-                        val until = recordFailureLocked()
-                        return@synchronized TypingUploadResult.Failed(
-                            "Silan 服务端暂时不可用（HTTP ${resp.code}）",
-                            until,
-                        )
-                    }
-                    else -> {
-                        val until = recordFailureLocked()
-                        return@synchronized TypingUploadResult.Failed("同步失败（HTTP ${resp.code}）", until)
+                    lastHttpCode = resp.code
+                    batchLatencyMs += resp.latencyMs
+
+                    when (resp.code) {
+                        in 200..299 -> {
+                            val ack = endpoints.parseEventUploadResponse(resp.body)
+                            if (ack == null) {
+                                totalFailed++
+                                val until = recordFailureLocked()
+                                terminalFailure = TypingUploadResult.Failed("服务端返回异常响应", until)
+                                break
+                            }
+                            if (!ack.shouldAdvanceBuffer) {
+                                totalFailed++
+                                val until = recordFailureLocked()
+                                terminalFailure = TypingUploadResult.Failed("服务端未确认任何事件", until)
+                                break
+                            }
+                            handledIds.add(event.clientEventId)
+                            batchHadSuccess = true
+                            consecutiveFailures = 0
+                            nextRetryAtMs = 0L
+                            when {
+                                ack.blocked -> totalRejected++
+                                ack.deduplicated -> totalDedup++
+                                ack.accepted -> totalAccepted++
+                            }
+                        }
+                        403 -> {
+                            totalFailed++
+                            terminalFailure = TypingUploadResult.MissingScope
+                            break
+                        }
+                        404 -> {
+                            totalFailed++
+                            val until = recordFailureLocked()
+                            terminalFailure = TypingUploadResult.Failed(
+                                "服务端尚未启用打字数据接口（HTTP 404）",
+                                until,
+                            )
+                            break
+                        }
+                        429 -> {
+                            totalFailed++
+                            val until = recordFailureLocked()
+                            terminalFailure = TypingUploadResult.Failed("请求过于频繁，稍后自动重试", until)
+                            break
+                        }
+                        502, 503, 504 -> {
+                            totalFailed++
+                            val until = recordFailureLocked()
+                            terminalFailure = TypingUploadResult.Failed(
+                                "Silan 服务端暂时不可用（HTTP ${resp.code}）",
+                                until,
+                            )
+                            break
+                        }
+                        else -> {
+                            totalFailed++
+                            val until = recordFailureLocked()
+                            terminalFailure = TypingUploadResult.Failed("同步失败（HTTP ${resp.code}）", until)
+                            break
+                        }
                     }
                 }
+            } finally {
+                if (handledIds.isNotEmpty()) {
+                    buffer.removeByIds(handledIds)
+                    totalBufferFlushes++
+                }
+                if (batchHadSuccess) {
+                    prefs.setLastSyncedAtMs(clockMs())
+                }
+                if (batchPayloadBytes > 0) {
+                    TelemetryRuntime.storeIfInitialized()?.recordOutboundRequest(
+                        target = OutboundTargetKind.SILAN_PAIRED,
+                        category = OutboundCategory.TYPING_EVENTS,
+                        payloadUnits = handledIds.size.coerceAtLeast(1),
+                        latencyMs = batchLatencyMs,
+                        httpStatus = lastHttpCode,
+                        succeeded = terminalFailure == null,
+                    )
+                }
+            }
+
+            if (terminalFailure != null) {
+                val remaining = buffer.stats(clockMs()).count
+                TelemetryRuntime.storeIfInitialized()?.recordSyncBatchResult(
+                    accepted = totalAccepted,
+                    deduplicated = totalDedup,
+                    blocked = totalRejected,
+                    failed = totalFailed,
+                    bufferFlushes = totalBufferFlushes,
+                    remainingCount = remaining,
+                )
+                return@synchronized terminalFailure
             }
         }
 
         val remaining = buffer.stats(clockMs()).count
+        TelemetryRuntime.storeIfInitialized()?.recordSyncBatchResult(
+            accepted = totalAccepted,
+            deduplicated = totalDedup,
+            blocked = totalRejected,
+            failed = totalFailed,
+            bufferFlushes = totalBufferFlushes,
+            remainingCount = remaining,
+        )
         TypingUploadResult.Uploaded(
             acceptedCount = totalAccepted,
             deduplicatedCount = totalDedup,

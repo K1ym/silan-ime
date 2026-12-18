@@ -3,6 +3,8 @@ package io.silan.ime
 import android.Manifest
 import android.app.Activity
 import android.app.AlertDialog
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.ColorStateList
@@ -73,6 +75,11 @@ import io.silan.ime.phrases.QuickPhraseSettingsUiState
 import io.silan.ime.phrases.QuickPhraseUpdateResult
 import io.silan.ime.prediction.PredictionRuntime
 import io.silan.ime.rime.RimeEngine
+import io.silan.ime.rime.RimeInputScheme
+import io.silan.ime.telemetry.TelemetryPrefs
+import io.silan.ime.telemetry.TelemetryRuntime
+import io.silan.ime.telemetry.TelemetrySettingsSectionView
+import io.silan.ime.telemetry.TelemetrySettingsUiState
 import java.nio.charset.StandardCharsets
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -92,6 +99,8 @@ import io.silan.ime.voice.VoiceSettingsUiState
 
 /** Launcher screen: enable the keyboard, switch to it, try it, adjust feel/engine/AI settings, and warm up the dictionary. */
 class SetupActivity : Activity() {
+    private var schemeRow: LinearLayout? = null
+    private var schemeButtons: List<Pair<RimeInputScheme, TextView>> = emptyList()
     private var fuzzyRow: LinearLayout? = null
     private var fuzzySubtitle: TextView? = null
     private var fuzzySwitch: Switch? = null
@@ -135,6 +144,13 @@ class SetupActivity : Activity() {
     private var typingFeedbackMessage: String? = null
     private var typingFeedbackIsError: Boolean = false
     private var voiceSection: VoiceSettingsSectionView? = null
+    private var silanSpaceRow: LinearLayout? = null
+    private var silanSpaceValue: TextView? = null
+    private var silanVoiceRemoteRow: LinearLayout? = null
+    private var silanVoiceRemoteSwitch: Switch? = null
+    private var updatingSilanVoiceRemoteSwitch = false
+    private var telemetrySection: TelemetrySettingsSectionView? = null
+    private var telemetryFeedbackMessage: String? = null
     private var voiceDownloader: VoiceModelDownloader? = null
     private var voiceDownloadListener: ((VoiceDownloadState) -> Unit)? = null
     private var isDarkTheme: Boolean = false
@@ -354,6 +370,7 @@ class SetupActivity : Activity() {
                     onSelect = { FeelPrefs.setSoundLevel(context, it) },
                 ),
             )
+            addView(buildInputSchemeRow(palette))
             addView(fuzzyContainer)
             addView(buildEnglishAutoAssistRow(palette, isDark))
             addView(buildPredictionSettingsRow(palette))
@@ -371,6 +388,7 @@ class SetupActivity : Activity() {
                 },
             )
             addView(buildPairingSettingsSection(palette, isDark))
+            addView(buildSilanSpaceRow(palette))
             addView(
                 View(context).apply { setBackgroundColor(palette.candDivider) },
                 LinearLayout.LayoutParams(
@@ -404,6 +422,18 @@ class SetupActivity : Activity() {
                 },
             )
             addView(buildVoiceSettingsSection(palette, isDark))
+            addView(buildSilanVoiceRemoteRow(palette, isDark))
+            addView(
+                View(context).apply { setBackgroundColor(palette.candDivider) },
+                LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    dp(1f).coerceAtLeast(1),
+                ).apply {
+                    topMargin = dp(16f)
+                    bottomMargin = dp(16f)
+                },
+            )
+            addView(buildTelemetrySettingsSection(palette, isDark))
         }
 
         val capped = CappedWidthFrameLayout(this).apply {
@@ -444,6 +474,8 @@ class SetupActivity : Activity() {
         refreshTypingBufferStatsAndUi()
         syncAiConfiguredUi()
         attachVoiceDownloader()
+        syncSilanVoiceRemoteUi()
+        syncTelemetrySettingsUi()
         handleLaunchIntent(intent)
         RimeEngine.start(this) {
             val ready = RimeEngine.ready
@@ -474,6 +506,8 @@ class SetupActivity : Activity() {
         syncAiConfiguredUi()
         voiceDownloader?.refreshState()
         syncVoiceSettingsUi()
+        syncSilanVoiceRemoteUi()
+        syncTelemetrySettingsUi()
     }
 
     override fun onPause() {
@@ -2005,9 +2039,15 @@ class SetupActivity : Activity() {
             text = "同时清空本机未上传的打字缓存"
             isChecked = true
         }
-        val checkWrapper = FrameLayout(this).apply {
+        val shredCompartmentCheck = CheckBox(this).apply {
+            text = "同时销毁 Silan 服务端输入法分舱数据"
+            isChecked = false
+        }
+        val checkWrapper = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
             setPadding(padH, padTop, padH, 0)
             addView(clearCacheCheck)
+            addView(shredCompartmentCheck)
         }
         AlertDialog.Builder(this, dialogThemeRes())
             .setTitle("断开与 Silan 的连接？")
@@ -2016,9 +2056,10 @@ class SetupActivity : Activity() {
             .setNegativeButton("取消", null)
             .setPositiveButton("断开") { _, _ ->
                 val shouldClearCache = clearCacheCheck.isChecked
+                val shouldShred = shredCompartmentCheck.isChecked
                 val client = pairingAuthClient ?: return@setPositiveButton
                 pairingExecutor.execute {
-                    client.disconnect()
+                    client.disconnect(shredCompartment = shouldShred)
                     if (shouldClearCache) {
                         TypingDataRuntime.buffer(this).clear()
                     }
@@ -2034,7 +2075,9 @@ class SetupActivity : Activity() {
                         typingFeedbackMessage = null
                         syncPairingSettingsUi()
                         syncVoiceSettingsUi()
+                        syncSilanVoiceRemoteUi()
                         syncTypingDataSettingsUi()
+                        syncTelemetrySettingsUi()
                     }
                 }
             }
@@ -2066,6 +2109,8 @@ class SetupActivity : Activity() {
                 typingDataSyncEnabled = record.typingDataSyncEnabled,
             ),
         )
+        syncSilanSpaceUi()
+        syncSilanVoiceRemoteUi()
     }
 
     private fun buildVoiceSettingsSection(palette: Palette, isDark: Boolean): VoiceSettingsSectionView {
@@ -2223,19 +2268,260 @@ class SetupActivity : Activity() {
         return maxOf(wPx, hPx) / density
     }
 
+    private fun buildInputSchemeRow(palette: Palette): LinearLayout {
+        val density = resources.displayMetrics.density
+        fun dp(v: Float) = (v * density).toInt()
+        fun dpf(v: Float) = v * density
+
+        val options = listOf(RimeInputScheme.PINYIN, RimeInputScheme.SHUANGPIN_XIAOHE)
+        val buttons = ArrayList<Pair<RimeInputScheme, TextView>>(options.size)
+
+        val track = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            val pad = dp(3f)
+            setPadding(pad, pad, pad, pad)
+            background = roundedRect(
+                fillColor = palette.fn,
+                borderColor = palette.fnBorder,
+                borderWidthPx = dp(1f).coerceAtLeast(1),
+                radiusPx = dpf(FeelDimens.KEY_CORNER_RADIUS_DP),
+            )
+        }
+        for (scheme in options) {
+            val tv = TextView(this).apply {
+                text = scheme.label
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+                gravity = Gravity.CENTER
+                minWidth = dp(58f)
+                setPadding(dp(10f), dp(6f), dp(10f), dp(6f))
+                setOnClickListener {
+                    if (!RimeEngine.ready) return@setOnClickListener
+                    val target = if (scheme == RimeInputScheme.PINYIN && fuzzySwitch?.isChecked == true) {
+                        RimeInputScheme.PINYIN_FUZZY
+                    } else {
+                        scheme
+                    }
+                    RimeEngine.setScheme(target)
+                    syncFuzzyPinyinUi(loadFailed = false)
+                }
+            }
+            buttons.add(scheme to tv)
+            track.addView(tv)
+        }
+        schemeButtons = buttons
+
+        return LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(16f), 0, 0)
+            addView(
+                TextView(context).apply {
+                    text = "中文方案"
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+                    typeface = ImeTypefaces.regular
+                    setTextColor(palette.ink)
+                    layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                },
+            )
+            addView(track)
+        }.also { schemeRow = it }
+    }
+
+    private fun buildSilanSpaceRow(palette: Palette): LinearLayout {
+        val density = resources.displayMetrics.density
+        fun dp(v: Float) = (v * density).toInt()
+        val valueTv = TextView(this).apply {
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
+            typeface = ImeTypefaces.medium
+            setTextColor(palette.accent)
+        }
+        silanSpaceValue = valueTv
+        return LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            visibility = View.GONE
+            setPadding(0, dp(12f), 0, dp(2f))
+            addView(
+                TextView(context).apply {
+                    text = "Silan 目标空间（spaceId）"
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+                    typeface = ImeTypefaces.regular
+                    setTextColor(palette.ink)
+                    layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                },
+            )
+            addView(valueTv)
+            setOnClickListener { showSilanSpacePickerDialog() }
+        }.also { silanSpaceRow = it }
+    }
+
+    private fun syncSilanSpaceUi() {
+        val row = silanSpaceRow ?: return
+        val valueTv = silanSpaceValue ?: return
+        val record = pairingPrefs?.load()
+        if (record == null || !record.isPaired || record.allowedSpaceIds.isEmpty()) {
+            row.visibility = View.GONE
+            return
+        }
+        row.visibility = View.VISIBLE
+        valueTv.text = record.selectedSpaceId.ifBlank { "默认空间" }
+    }
+
+    private fun showSilanSpacePickerDialog() {
+        val prefs = pairingPrefs ?: return
+        val record = prefs.load()
+        val spaces = record.allowedSpaceIds.sorted()
+        if (spaces.isEmpty()) return
+        val labels = (listOf("默认空间") + spaces).toTypedArray()
+        AlertDialog.Builder(this, dialogThemeRes())
+            .setTitle("选择 Silan 目标空间")
+            .setItems(labels) { _, which ->
+                val chosen = if (which == 0) null else spaces[which - 1]
+                prefs.setSelectedSpaceId(chosen)
+                syncSilanSpaceUi()
+            }
+            .setNegativeButton("取消", null)
+            .show()
+    }
+
+    private fun buildSilanVoiceRemoteRow(palette: Palette, isDark: Boolean): LinearLayout {
+        val density = resources.displayMetrics.density
+        fun dp(v: Float) = (v * density).toInt()
+        val toggle = Switch(this).apply {
+            thumbTintList = ColorStateList(
+                arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
+                intArrayOf(
+                    if (isDark) palette.btn else palette.key,
+                    if (isDark) palette.fnInk else palette.key,
+                ),
+            )
+            trackTintList = ColorStateList(
+                arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
+                intArrayOf(palette.accent, if (isDark) palette.keyPressed else palette.fnPressed),
+            )
+            setOnCheckedChangeListener { _, isChecked ->
+                if (updatingSilanVoiceRemoteSwitch) return@setOnCheckedChangeListener
+                VoicePrefs.setPreferSilanVoiceTranscribe(this@SetupActivity, isChecked)
+            }
+        }
+        silanVoiceRemoteSwitch = toggle
+        return LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            visibility = View.GONE
+            setPadding(0, dp(12f), 0, dp(4f))
+            val labels = LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                addView(
+                    TextView(context).apply {
+                        text = "优先使用 Silan 电脑端语音转写"
+                        setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f)
+                        typeface = ImeTypefaces.regular
+                        setTextColor(palette.ink)
+                    },
+                )
+                addView(
+                    TextView(context).apply {
+                        text = "已授权 ime:voice:transcribe；未下载离线模型时也会自动使用"
+                        setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+                        typeface = ImeTypefaces.regular
+                        setTextColor(palette.hintInk)
+                        setPadding(0, dp(2f), dp(12f), 0)
+                    },
+                )
+            }
+            addView(labels, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+            addView(toggle)
+        }.also { silanVoiceRemoteRow = it }
+    }
+
+    private fun syncSilanVoiceRemoteUi() {
+        val row = silanVoiceRemoteRow ?: return
+        val toggle = silanVoiceRemoteSwitch ?: return
+        val available = VoiceRuntime.isRemoteSilanVoiceAvailable(this)
+        row.visibility = if (available) View.VISIBLE else View.GONE
+        updatingSilanVoiceRemoteSwitch = true
+        toggle.isChecked = VoicePrefs.isPreferSilanVoiceTranscribe(this)
+        updatingSilanVoiceRemoteSwitch = false
+    }
+
+    private fun buildTelemetrySettingsSection(palette: Palette, isDark: Boolean): TelemetrySettingsSectionView {
+        val section = TelemetrySettingsSectionView(
+            context = this,
+            palette = palette,
+            isDark = isDark,
+            onToggleEnabled = { enabled ->
+                TelemetryPrefs.setEnabled(this, enabled)
+                telemetryFeedbackMessage = if (enabled) "已开启本地性能遥测" else "已关闭本地性能遥测"
+                syncTelemetrySettingsUi()
+            },
+            onCopyJson = {
+                val json = TelemetryRuntime.store(this).exportJson()
+                val cm = getSystemService(CLIPBOARD_SERVICE) as? ClipboardManager
+                cm?.setPrimaryClip(ClipData.newPlainText("Silan IME Telemetry", json))
+                telemetryFeedbackMessage = "已复制匿名诊断 JSON（${json.length} 字符）"
+                syncTelemetrySettingsUi()
+            },
+            onReset = {
+                TelemetryRuntime.store(this).reset()
+                telemetryFeedbackMessage = "已清空本地统计记录"
+                syncTelemetrySettingsUi()
+            },
+        )
+        telemetrySection = section
+        return section
+    }
+
+    private fun syncTelemetrySettingsUi() {
+        val section = telemetrySection ?: return
+        section.render(
+            TelemetrySettingsUiState(
+                enabled = TelemetryPrefs.isEnabled(this),
+                snapshot = TelemetryRuntime.store(this).snapshot(),
+                feedbackMessage = telemetryFeedbackMessage,
+            ),
+        )
+    }
+
     private fun syncFuzzyPinyinUi(loadFailed: Boolean) {
         val ready = RimeEngine.ready
+        val scheme = if (ready) RimeEngine.currentScheme() else RimeInputScheme.PINYIN
+        val isShuangpin = scheme == RimeInputScheme.SHUANGPIN_XIAOHE
+
+        schemeRow?.alpha = if (ready) 1f else 0.48f
+        val palette = currentPalette
+        val density = resources.displayMetrics.density
+        if (palette != null) {
+            for ((option, tv) in schemeButtons) {
+                val active = (option == RimeInputScheme.SHUANGPIN_XIAOHE && isShuangpin) ||
+                    (option == RimeInputScheme.PINYIN && !isShuangpin)
+                tv.typeface = if (active) ImeTypefaces.medium else ImeTypefaces.regular
+                tv.setTextColor(if (active) palette.ink else palette.ink2)
+                tv.background = if (active) {
+                    roundedRect(
+                        fillColor = palette.key,
+                        borderColor = palette.keyBorder,
+                        borderWidthPx = (1f * density).toInt().coerceAtLeast(1),
+                        radiusPx = 6f * density,
+                    )
+                } else {
+                    null
+                }
+            }
+        }
+
         val row = fuzzyRow ?: return
         val sub = fuzzySubtitle ?: return
         val toggle = fuzzySwitch ?: return
 
         updatingFuzzySwitch = true
-        toggle.isEnabled = ready
-        toggle.isChecked = if (ready) RimeEngine.isFuzzyPinyinEnabled() else false
+        toggle.isEnabled = ready && !isShuangpin
+        toggle.isChecked = if (ready && !isShuangpin) RimeEngine.isFuzzyPinyinEnabled() else false
         updatingFuzzySwitch = false
 
-        row.alpha = if (ready) 1f else 0.48f
+        row.alpha = if (ready && !isShuangpin) 1f else 0.48f
         sub.text = when {
+            isShuangpin -> "小鹤双拼模式不适用全拼模糊音"
             ready -> FUZZY_PINYIN_DESC
             loadFailed -> "词库未就绪"
             else -> "词库准备中"

@@ -661,6 +661,75 @@ class SilanAuthClientTest {
         )
     }
 
+    @Test
+    fun disconnectRefreshesExpiredAccessTokenBeforeRevokingRemote() {
+        seedPairedSession(
+            token = "expired_access_tok",
+            refreshToken = "valid_30d_refresh_tok",
+            expiresAtMs = nowMs.get() - 60_000L,
+            deviceId = "imedev_exp_disc",
+        )
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                v03TokenResponseJson(
+                    accessToken = "fresh_access_tok",
+                    refreshToken = "rotated_refresh_tok",
+                    deviceId = "imedev_exp_disc",
+                ),
+            ),
+        )
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """{"disconnected":true,"revokedEpoch":2,"shredded":true}""",
+            ),
+        )
+
+        val outcome = client.disconnect(shredCompartment = true)
+        assertTrue(outcome.remoteRevoked)
+        assertTrue(outcome.localCleared)
+        assertTrue(outcome.shredded)
+        assertEquals(2L, outcome.revokedEpoch)
+        assertFalse(prefs.isPaired())
+        assertFalse(secretStore.hasSilanAccessToken())
+        assertFalse(secretStore.hasSilanRefreshToken())
+
+        val refreshReq = server.takeRequest(5, TimeUnit.SECONDS)!!
+        assertEquals("/oauth/token", refreshReq.path)
+        assertTrue(refreshReq.body.readUtf8().contains("grant_type=refresh_token"))
+
+        val discReq = server.takeRequest(5, TimeUnit.SECONDS)!!
+        assertEquals("/api/ime/disconnect", discReq.path)
+        assertEquals("DPoP fresh_access_tok", discReq.getHeader("Authorization"))
+        val discObj = AiJson.parseObjectOrNull(discReq.body.readUtf8())!!
+        assertEquals("imedev_exp_disc", discObj["deviceId"])
+        assertEquals(true, discObj["shredCompartment"])
+    }
+
+    @Test
+    fun pairPersistsAllowedSpaceIdsAndAutoSelectsSingleSpace() {
+        val accessExp = nowMs.get() + 3_600_000L
+        val renewalExp = nowMs.get() + 30L * 24L * 3_600L * 1_000L
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """{"tokenType":"DPoP","accessToken":"tok_sp","refreshToken":"ref_sp","expiresInSec":3600,"accessExpiresAtMs":$accessExp,"renewalExpiresAtMs":$renewalExp,"scope":"ime:assist ime:memory:write","scopes":["ime:assist","ime:memory:write"],"allowedSpaceIds":["space_work_01"],"deviceId":"imedev_sp","compartmentId":"cmp_sp","authorityEpoch":1,"jkt":"${dpopSigner.thumbprint()}"}""",
+            ),
+        )
+        server.enqueue(MockResponse().setResponseCode(200).setBody(v03HealthResponseJson()))
+
+        val res = client.pair(
+            SilanPairingTarget(
+                serverBaseUrl = baseUrl(),
+                oneTimeToken = "pair_token_space_1234567890",
+                label = "Mac",
+            ),
+        )
+        assertTrue(res is SilanAuthResult.Success)
+        val record = prefs.load()
+        assertEquals(setOf("space_work_01"), record.allowedSpaceIds)
+        assertEquals("space_work_01", record.selectedSpaceId)
+        assertEquals("space_work_01", client.selectedSpaceId())
+    }
+
     private class TestSecretStorage : SecretStorage {
         private val map = HashMap<String, String>()
         override fun getString(key: String): String? = synchronized(map) { map[key] }

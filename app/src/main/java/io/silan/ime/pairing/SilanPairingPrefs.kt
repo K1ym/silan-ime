@@ -33,6 +33,8 @@ data class SilanPairingRecord(
     val authorityEpoch: Long = 0L,
     val renewalExpiresAtMs: Long = 0L,
     val jkt: String = "",
+    val allowedSpaceIds: Set<String> = emptySet(),
+    val selectedSpaceId: String = "",
 ) {
     val isPaired: Boolean
         get() = status == SilanPairingStatus.PAIRED && serverBaseUrl.isNotBlank()
@@ -82,6 +84,8 @@ class SilanPairingPrefs internal constructor(
         authorityEpoch = store.getLong(KEY_AUTHORITY_EPOCH, 0L),
         renewalExpiresAtMs = store.getLong(KEY_RENEWAL_EXPIRES_AT_MS, 0L),
         jkt = store.getString(KEY_JKT, ""),
+        allowedSpaceIds = store.getStringSet(KEY_ALLOWED_SPACE_IDS),
+        selectedSpaceId = store.getString(KEY_SELECTED_SPACE_ID, ""),
     )
 
     fun isPaired(): Boolean = load().isPaired
@@ -103,6 +107,17 @@ class SilanPairingPrefs internal constructor(
     fun renewalExpiresAtMs(): Long = store.getLong(KEY_RENEWAL_EXPIRES_AT_MS, 0L)
 
     fun jkt(): String = store.getString(KEY_JKT, "")
+
+    fun allowedSpaceIds(): Set<String> = store.getStringSet(KEY_ALLOWED_SPACE_IDS)
+
+    fun selectedSpaceId(): String? = store.getString(KEY_SELECTED_SPACE_ID, "").trim().takeIf { it.isNotEmpty() }
+
+    fun setSelectedSpaceId(spaceId: String?) {
+        val clean = spaceId?.trim().orEmpty()
+        store.edit {
+            if (clean.isEmpty()) remove(KEY_SELECTED_SPACE_ID) else putString(KEY_SELECTED_SPACE_ID, clean)
+        }
+    }
 
     fun isTypingDataSyncEnabled(): Boolean = store.getBoolean(KEY_TYPING_DATA_SYNC_ENABLED, false)
 
@@ -135,6 +150,7 @@ class SilanPairingPrefs internal constructor(
         authorityEpoch: Long = 0L,
         renewalExpiresAtMs: Long = 0L,
         jkt: String = "",
+        allowedSpaceIds: Set<String> = emptySet(),
     ) {
         store.edit {
             putString(KEY_STATUS, SilanPairingStatus.PAIRED.id)
@@ -154,6 +170,12 @@ class SilanPairingPrefs internal constructor(
             putLong(KEY_AUTHORITY_EPOCH, authorityEpoch.coerceAtLeast(0L))
             putLong(KEY_RENEWAL_EXPIRES_AT_MS, renewalExpiresAtMs.coerceAtLeast(0L))
             putString(KEY_JKT, jkt.trim())
+            putStringSet(KEY_ALLOWED_SPACE_IDS, allowedSpaceIds.toSet())
+            if (allowedSpaceIds.size == 1) {
+                putString(KEY_SELECTED_SPACE_ID, allowedSpaceIds.first())
+            } else {
+                remove(KEY_SELECTED_SPACE_ID)
+            }
         }
     }
 
@@ -165,6 +187,7 @@ class SilanPairingPrefs internal constructor(
         authorityEpoch: Long? = null,
         renewalExpiresAtMs: Long? = null,
         jkt: String? = null,
+        allowedSpaceIds: Set<String>? = null,
     ) {
         store.edit {
             putLong(KEY_TOKEN_EXPIRES_AT_MS, tokenExpiresAtMs)
@@ -185,6 +208,9 @@ class SilanPairingPrefs internal constructor(
             }
             if (!jkt.isNullOrBlank()) {
                 putString(KEY_JKT, jkt.trim())
+            }
+            if (allowedSpaceIds != null) {
+                putStringSet(KEY_ALLOWED_SPACE_IDS, allowedSpaceIds.toSet())
             }
         }
     }
@@ -234,6 +260,8 @@ class SilanPairingPrefs internal constructor(
             remove(KEY_AUTHORITY_EPOCH)
             remove(KEY_RENEWAL_EXPIRES_AT_MS)
             remove(KEY_JKT)
+            remove(KEY_ALLOWED_SPACE_IDS)
+            remove(KEY_SELECTED_SPACE_ID)
         }
     }
 
@@ -255,6 +283,8 @@ class SilanPairingPrefs internal constructor(
         private const val KEY_AUTHORITY_EPOCH = "authority_epoch"
         private const val KEY_RENEWAL_EXPIRES_AT_MS = "renewal_expires_at_ms"
         private const val KEY_JKT = "jkt"
+        private const val KEY_ALLOWED_SPACE_IDS = "allowed_space_ids"
+        private const val KEY_SELECTED_SPACE_ID = "selected_space_id"
 
         fun create(context: Context): SilanPairingPrefs {
             val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)

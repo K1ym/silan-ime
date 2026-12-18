@@ -8,6 +8,7 @@ import java.io.FileOutputStream
 import java.nio.charset.StandardCharsets
 import java.security.GeneralSecurityException
 import java.util.UUID
+import java.util.concurrent.Executor
 
 /**
  * Local-only AES-256-GCM encrypted clipboard history store under `noBackupFilesDir`.
@@ -28,15 +29,31 @@ class EncryptedClipboardStore internal constructor(
     private val idGenerator: () -> String = { UUID.randomUUID().toString() },
     private val maxUnpinned: Int = MAX_UNPINNED,
     private val maxPinned: Int = MAX_PINNED,
+    private val persistExecutor: Executor = Executor { it.run() },
 ) {
     private data class StoredRow(
         val entry: ClipboardEntry,
         val encryptedLine: String,
     )
 
+    private data class PersistSnapshot(
+        val generation: Long,
+        val encryptedLines: List<String>,
+    )
+
     private val lock = Any()
+    private val ioLock = Any()
     private var loaded = false
+    private var persistGeneration = 0L
     private val rows = ArrayList<StoredRow>()
+
+    /** Preloads and decrypts stored clipboard entries off the UI thread. */
+    fun warmUp() {
+        synchronized(lock) {
+            if (!isEnabled()) return
+            ensureLoadedLocked()
+        }
+    }
 
     /**
      * Captures plain clipboard [rawText] if allowed.
@@ -197,7 +214,7 @@ class EncryptedClipboardStore internal constructor(
         val removed = rows.size
         rows.clear()
         loaded = true
-        deleteFilesLocked()
+        persistLocked()
         removed
     }
 
@@ -296,30 +313,45 @@ class EncryptedClipboardStore internal constructor(
     }
 
     private fun persistLocked() {
-        if (rows.isEmpty()) {
-            deleteFilesLocked()
-            return
+        persistGeneration++
+        val snapshot = PersistSnapshot(
+            generation = persistGeneration,
+            encryptedLines = rows.map { it.encryptedLine },
+        )
+        persistExecutor.execute {
+            persistSnapshot(snapshot)
         }
-        val parent = file.parentFile
-        if (parent != null && !parent.exists()) {
-            parent.mkdirs()
-        }
-        val tmp = tempFile()
-        runCatching {
-            FileOutputStream(tmp).use { fos ->
-                for (row in rows) {
-                    fos.write(row.encryptedLine.toByteArray(StandardCharsets.UTF_8))
-                    fos.write('\n'.code)
+    }
+
+    private fun persistSnapshot(snapshot: PersistSnapshot) {
+        synchronized(ioLock) {
+            val latest = synchronized(lock) { persistGeneration }
+            if (snapshot.generation < latest) return
+            if (snapshot.encryptedLines.isEmpty()) {
+                deleteFilesLocked()
+                return
+            }
+            val parent = file.parentFile
+            if (parent != null && !parent.exists()) {
+                parent.mkdirs()
+            }
+            val tmp = tempFile()
+            runCatching {
+                FileOutputStream(tmp).use { fos ->
+                    for (line in snapshot.encryptedLines) {
+                        fos.write(line.toByteArray(StandardCharsets.UTF_8))
+                        fos.write('\n'.code)
+                    }
+                    fos.flush()
+                    runCatching { fos.fd.sync() }
                 }
-                fos.flush()
-                runCatching { fos.fd.sync() }
+                if (!tmp.renameTo(file)) {
+                    tmp.copyTo(file, overwrite = true)
+                    tmp.delete()
+                }
+            }.onFailure {
+                runCatching { tmp.delete() }
             }
-            if (!tmp.renameTo(file)) {
-                tmp.copyTo(file, overwrite = true)
-                tmp.delete()
-            }
-        }.onFailure {
-            runCatching { tmp.delete() }
         }
     }
 
@@ -341,12 +373,14 @@ class EncryptedClipboardStore internal constructor(
         fun create(
             context: Context,
             prefs: ClipboardPrefs,
+            persistExecutor: Executor = Executor { it.run() },
         ): EncryptedClipboardStore {
             val dir = context.applicationContext.noBackupFilesDir
             return EncryptedClipboardStore(
                 file = File(dir, STORE_FILE_NAME),
                 cipher = SecretStore.androidKeyStoreCipher(),
                 isEnabled = { prefs.isEnabled() },
+                persistExecutor = persistExecutor,
             )
         }
     }

@@ -4,6 +4,9 @@ import android.content.Context
 import android.os.Build
 import io.silan.ime.ai.AiJson
 import io.silan.ime.ai.SecretStore
+import io.silan.ime.telemetry.OutboundCategory
+import io.silan.ime.telemetry.OutboundTargetKind
+import io.silan.ime.telemetry.TelemetryRuntime
 import okhttp3.FormBody
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.Interceptor
@@ -324,6 +327,7 @@ class SilanAuthClient internal constructor(
             authorityEpoch = tokenPayload.authorityEpoch,
             renewalExpiresAtMs = tokenPayload.renewalExpiresAtMs,
             jkt = tokenPayload.jkt,
+            allowedSpaceIds = tokenPayload.allowedSpaceIds,
         )
 
         // Best-effort health probe to verify reachability, scopes, and initial latency.
@@ -424,20 +428,42 @@ class SilanAuthClient internal constructor(
 
         val httpResp = executeRaw(httpClient, request)
         val resp = when (httpResp) {
-            is SilanAuthResult.Failure -> return httpResp
+            is SilanAuthResult.Failure -> {
+                TelemetryRuntime.storeIfInitialized()?.recordAuthRefresh(succeeded = false)
+                TelemetryRuntime.storeIfInitialized()?.recordOutboundRequest(
+                    target = OutboundTargetKind.SILAN_PAIRED,
+                    category = OutboundCategory.AUTH,
+                    payloadUnits = 1,
+                    latencyMs = 0L,
+                    httpStatus = null,
+                    succeeded = false,
+                )
+                return httpResp
+            }
             is SilanAuthResult.Success -> httpResp.value
         }
 
         if (resp.code == 401) {
+            TelemetryRuntime.storeIfInitialized()?.recordAuthRefresh(succeeded = false)
+            TelemetryRuntime.storeIfInitialized()?.recordOutboundRequest(
+                target = OutboundTargetKind.SILAN_PAIRED,
+                category = OutboundCategory.AUTH,
+                payloadUnits = 1,
+                latencyMs = resp.latencyMs,
+                httpStatus = resp.code,
+                succeeded = false,
+            )
             val dpopReason = parseErrorField(resp.body, "dpopFailureReason")
                 ?: parseErrorField(resp.body, "error")
             clearTokenAndMarkRevoked()
             return SilanAuthResult.Failure(SilanAuthError.Revoked(dpopReason))
         }
         if (resp.code == 502 || resp.code == 503 || resp.code == 504) {
+            TelemetryRuntime.storeIfInitialized()?.recordAuthRefresh(succeeded = false)
             return SilanAuthResult.Failure(SilanAuthError.EndpointUnavailable(resp.code))
         }
         if (resp.code !in 200..299) {
+            TelemetryRuntime.storeIfInitialized()?.recordAuthRefresh(succeeded = false)
             return SilanAuthResult.Failure(SilanAuthError.ServerError(resp.code))
         }
 
@@ -462,6 +488,16 @@ class SilanAuthClient internal constructor(
             authorityEpoch = parsed.authorityEpoch.takeIf { it >= 1L },
             renewalExpiresAtMs = parsed.renewalExpiresAtMs.takeIf { it > 0L },
             jkt = parsed.jkt.takeIf { it.isNotEmpty() },
+            allowedSpaceIds = parsed.allowedSpaceIds.takeIf { it.isNotEmpty() },
+        )
+        TelemetryRuntime.storeIfInitialized()?.recordAuthRefresh(succeeded = true)
+        TelemetryRuntime.storeIfInitialized()?.recordOutboundRequest(
+            target = OutboundTargetKind.SILAN_PAIRED,
+            category = OutboundCategory.AUTH,
+            payloadUnits = 1,
+            latencyMs = resp.latencyMs,
+            httpStatus = resp.code,
+            succeeded = true,
         )
         return SilanAuthResult.Success(parsed.accessToken)
     }
@@ -520,6 +556,14 @@ class SilanAuthClient internal constructor(
     }
 
     internal fun isIncludeAppNameInSync(): Boolean = prefs.isIncludeAppNameInSync()
+
+    internal fun selectedSpaceId(): String? = prefs.selectedSpaceId()
+
+    fun hasVoiceTranscribeScope(): Boolean {
+        val record = prefs.load()
+        if (!record.isPaired) return false
+        return record.grantedScopes.isEmpty() || SCOPE_IME_VOICE_TRANSCRIBE in record.grantedScopes
+    }
 
     internal fun environmentName(): String = prefs.load().environmentName
 
@@ -595,9 +639,27 @@ class SilanAuthClient internal constructor(
             .callTimeout(HEALTH_CALL_TIMEOUT_MS, TimeUnit.MILLISECONDS)
             .build()
         val resp = when (val res = executeAuthenticated("GET", endpoints.healthPath, clientOverride = healthClient)) {
-            is SilanAuthResult.Failure -> return res
+            is SilanAuthResult.Failure -> {
+                TelemetryRuntime.storeIfInitialized()?.recordOutboundRequest(
+                    target = OutboundTargetKind.SILAN_PAIRED,
+                    category = OutboundCategory.HEALTH,
+                    payloadUnits = 1,
+                    latencyMs = 0L,
+                    httpStatus = null,
+                    succeeded = false,
+                )
+                return res
+            }
             is SilanAuthResult.Success -> res.value
         }
+        TelemetryRuntime.storeIfInitialized()?.recordOutboundRequest(
+            target = OutboundTargetKind.SILAN_PAIRED,
+            category = OutboundCategory.HEALTH,
+            payloadUnits = 1,
+            latencyMs = resp.latencyMs,
+            httpStatus = resp.code,
+            succeeded = resp.code in 200..299,
+        )
         if (resp.code == 404 || resp.code == 502 || resp.code == 503 || resp.code == 504) {
             return SilanAuthResult.Failure(SilanAuthError.EndpointUnavailable(resp.code))
         }
@@ -617,25 +679,21 @@ class SilanAuthClient internal constructor(
     }
 
     /**
-     * Best-effort notifies `POST /api/ime/disconnect` with `{ "deviceId", "shredCompartment" }`,
+     * Best-effort notifies `POST /api/ime/disconnect` with `{ "deviceId", "shredCompartment" }`
+     * (transparently renewing an expired access token via the 30-day refresh token first if needed),
      * then unconditionally clears stored access/refresh tokens, deletes the hardware DPoP key,
      * and clears pairing preferences.
      */
     fun disconnect(shredCompartment: Boolean = false): SilanDisconnectOutcome {
         val record = prefs.load()
-        val token = secretStore.readSilanAccessToken()
         val deviceId = record.deviceId.trim()
         var remoteRevoked = false
         var revokedEpoch: Long? = null
         var shredded = false
         if (record.isPaired &&
-            !token.isNullOrBlank() &&
             deviceId.isNotEmpty() &&
             SilanNetworkPolicy.isCleartextAllowedUrl(record.serverBaseUrl)
         ) {
-            val baseUrl = record.serverBaseUrl.trimEnd('/')
-            val path = if (endpoints.disconnectPath.startsWith('/')) endpoints.disconnectPath else "/${endpoints.disconnectPath}"
-            val fullUrl = "$baseUrl$path"
             val shortClient = httpClient.newBuilder()
                 .connectTimeout(DISCONNECT_TIMEOUT_MS, TimeUnit.MILLISECONDS)
                 .readTimeout(DISCONNECT_TIMEOUT_MS, TimeUnit.MILLISECONDS)
@@ -646,7 +704,14 @@ class SilanAuthClient internal constructor(
                 shredCompartment = shredCompartment,
             )
             val body = payloadJson.toRequestBody(JSON_MEDIA_TYPE)
-            val attempt = sendDpopRequest(shortClient, "POST", fullUrl, token, body, emptyMap())
+            val attempt = executeAuthenticated(
+                method = "POST",
+                path = endpoints.disconnectPath,
+                body = body,
+                clientOverride = shortClient,
+            )
+            val httpStatus = (attempt as? SilanAuthResult.Success)?.value?.code
+            val latencyMs = (attempt as? SilanAuthResult.Success)?.value?.latencyMs ?: 0L
             if (attempt is SilanAuthResult.Success && attempt.value.code in 200..299) {
                 val obj = AiJson.parseObjectOrNull(attempt.value.body)
                 remoteRevoked = (obj?.get("disconnected") as? Boolean)
@@ -655,6 +720,14 @@ class SilanAuthClient internal constructor(
                 revokedEpoch = (obj?.get("revokedEpoch") as? Number)?.toLong()?.takeIf { it >= 1L }
                 shredded = (obj?.get("shredded") as? Boolean) ?: false
             }
+            TelemetryRuntime.storeIfInitialized()?.recordOutboundRequest(
+                target = OutboundTargetKind.SILAN_PAIRED,
+                category = OutboundCategory.DISCONNECT,
+                payloadUnits = payloadJson.length,
+                latencyMs = latencyMs,
+                httpStatus = httpStatus,
+                succeeded = remoteRevoked,
+            )
         }
         synchronized(renewalLock) {
             secretStore.clearSilanAccessToken()
@@ -733,6 +806,7 @@ class SilanAuthClient internal constructor(
         val compartmentId: String,
         val authorityEpoch: Long,
         val jkt: String,
+        val allowedSpaceIds: Set<String> = emptySet(),
     )
 
     private fun resolveAccessExpiresAtMs(nowMs: Long, parsed: ParsedTokenResponse): Long =
@@ -774,6 +848,10 @@ class SilanAuthClient internal constructor(
         val compartmentId = (obj["compartmentId"] as? String)?.trim().orEmpty()
         val authorityEpoch = (obj["authorityEpoch"] as? Number)?.toLong()?.takeIf { it >= 1L } ?: 0L
         val jkt = (obj["jkt"] as? String)?.trim().orEmpty()
+        val allowedSpaceIds = (obj["allowedSpaceIds"] as? List<*>)
+            ?.mapNotNull { (it as? String)?.trim()?.takeIf { s -> s.isNotEmpty() } }
+            ?.toSet()
+            .orEmpty()
 
         return ParsedTokenResponse(
             accessToken = accessToken,
@@ -787,6 +865,7 @@ class SilanAuthClient internal constructor(
             compartmentId = compartmentId,
             authorityEpoch = authorityEpoch,
             jkt = jkt,
+            allowedSpaceIds = allowedSpaceIds,
         )
     }
 

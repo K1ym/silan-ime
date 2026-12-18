@@ -2,4 +2,5 @@ patch:
   schema_list:
     - schema: silan_pinyin
     - schema: silan_pinyin_fuzzy
+    - schema: silan_shuangpin_xiaohe
   menu/page_size: 9

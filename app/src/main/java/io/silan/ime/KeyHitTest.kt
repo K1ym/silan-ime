@@ -1,5 +1,7 @@
 package io.silan.ime
 
+import io.silan.ime.telemetry.TelemetryRuntime
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.max
 
 data class Key(val code: String, val label: String = code, val weight: Float = 1f, val fn: Boolean = false)
@@ -304,11 +306,53 @@ object Layouts {
         )
     }
 
+    private data class LettersCacheKey(
+        val zh: Boolean,
+        val returnLabel: String,
+        val bottomRowVariant: BottomRowVariant,
+    )
+
+    private data class SymbolsCacheKey(
+        val zh: Boolean,
+        val returnLabel: String,
+        val page: Int,
+    )
+
+    private data class NumpadCacheKey(
+        val variant: NumpadVariant,
+        val zh: Boolean,
+        val returnLabel: String,
+    )
+
+    private val lettersCache = ConcurrentHashMap<LettersCacheKey, List<KeyRow>>()
+    private val symbolsCache = ConcurrentHashMap<SymbolsCacheKey, List<KeyRow>>()
+    private val numpadCache = ConcurrentHashMap<NumpadCacheKey, List<KeyRow>>()
+
+    internal fun clearCacheForTest() {
+        lettersCache.clear()
+        symbolsCache.clear()
+        numpadCache.clear()
+    }
+
     fun letters(
         zh: Boolean,
         returnLabel: String,
         bottomRowVariant: BottomRowVariant = BottomRowVariant.DEFAULT,
-    ) = listOf(
+    ): List<KeyRow> {
+        val key = LettersCacheKey(zh, returnLabel, bottomRowVariant)
+        lettersCache[key]?.let {
+            TelemetryRuntime.storeIfInitialized()?.recordLayoutCacheHit()
+            return it
+        }
+        val built = buildLetters(zh, returnLabel, bottomRowVariant)
+        return lettersCache.putIfAbsent(key, built) ?: built
+    }
+
+    private fun buildLetters(
+        zh: Boolean,
+        returnLabel: String,
+        bottomRowVariant: BottomRowVariant,
+    ): List<KeyRow> = listOf(
         KeyRow(
             keys = letters("qwertyuiop"),
             split = SplitRowSpec(
@@ -342,8 +386,16 @@ object Layouts {
         bottom("123", zh, returnLabel, bottomRowVariant),
     )
 
-    fun symbols(zh: Boolean, returnLabel: String, page: Int = 0): List<KeyRow> =
-        if (page == 1) symbolsPage2(zh, returnLabel) else symbolsPage1(zh, returnLabel)
+    fun symbols(zh: Boolean, returnLabel: String, page: Int = 0): List<KeyRow> {
+        val normalizedPage = if (page == 1) 1 else 0
+        val key = SymbolsCacheKey(zh, returnLabel, normalizedPage)
+        symbolsCache[key]?.let {
+            TelemetryRuntime.storeIfInitialized()?.recordLayoutCacheHit()
+            return it
+        }
+        val built = if (normalizedPage == 1) symbolsPage2(zh, returnLabel) else symbolsPage1(zh, returnLabel)
+        return symbolsCache.putIfAbsent(key, built) ?: built
+    }
 
     private fun symbolsPage1(zh: Boolean, returnLabel: String): List<KeyRow> {
         val row3Left = if (zh) "。，、" else ".,?"
@@ -464,6 +516,20 @@ object Layouts {
         variant: NumpadVariant = NumpadVariant.NUMBER,
         zh: Boolean = true,
         returnLabel: String = "完成",
+    ): List<KeyRow> {
+        val key = NumpadCacheKey(variant, zh, returnLabel)
+        numpadCache[key]?.let {
+            TelemetryRuntime.storeIfInitialized()?.recordLayoutCacheHit()
+            return it
+        }
+        val built = buildNumpad(variant, zh, returnLabel)
+        return numpadCache.putIfAbsent(key, built) ?: built
+    }
+
+    private fun buildNumpad(
+        variant: NumpadVariant,
+        zh: Boolean,
+        returnLabel: String,
     ): List<KeyRow> {
         val backLabel = if (zh) "返回" else "ABC"
         if (variant == NumpadVariant.PHONE) {

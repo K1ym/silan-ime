@@ -33,6 +33,7 @@ import io.silan.ime.clipboard.QuickPasteAiChip
 import io.silan.ime.clipboard.QuickPasteBarState
 import io.silan.ime.prediction.CandidateDeleteSource
 import io.silan.ime.voice.VoiceBarAction
+import io.silan.ime.telemetry.TelemetryRuntime
 import io.silan.ime.voice.VoiceBarPresentation
 import io.silan.ime.voice.VoiceBarStripModel
 import io.silan.ime.voice.VoiceChipTone
@@ -912,7 +913,7 @@ class CandidateBar(
             CandidateDeleteSource.RIME_COMPOSING -> list
             CandidateDeleteSource.NEXT_WORD_SUGGESTION -> predictionRow
         }
-        return container.getChildAt(index * 2)
+        return container.getChildAt(index * 2)?.takeIf { it.visibility == View.VISIBLE }
     }
 
     fun setOnboardingHint(hint: String?) {
@@ -1691,27 +1692,29 @@ class CandidateBar(
         val composing = candidates.isNotEmpty()
         val preeditEmptyChanged = lastPreedit.isEmpty() != preedit.isEmpty()
         lastPreedit = preedit
-        preeditText.text = preedit
+        if (preeditText.text.toString() != preedit) {
+            preeditText.text = preedit
+        }
         val inInstructionTyping = askSilanBarState is AskSilanBarState.InstructionTyping
-        preeditContainer.visibility = if (preedit.isNotEmpty() && !inInstructionTyping) View.VISIBLE else View.GONE
+        val nextPreeditVis = if (preedit.isNotEmpty() && !inInstructionTyping) View.VISIBLE else View.GONE
+        if (preeditContainer.visibility != nextPreeditVis) {
+            preeditContainer.visibility = nextPreeditVis
+        }
         syncPreeditNotice()
         if (highlightedCandidate?.first == CandidateDeleteSource.RIME_COMPOSING) {
             highlightedCandidate = null
         }
-        list.removeAllViews()
-        candidates.forEachIndexed { i, word ->
-            if (i > 0) list.addView(separator())
-            list.addView(
-                candidateItem(
-                    label = word,
-                    isFirst = i == 0,
-                    usePrimaryInk = i == 0,
-                    onClick = { onPick(i) },
-                    onLongClick = { anchor -> onCandidateLongPress(i, word, anchor) },
-                ),
-            )
+        bindCandidateSlots(
+            container = list,
+            words = candidates.asList(),
+            firstDistinctStyle = true,
+            usePrimaryInkForAll = false,
+            onPickAt = onPick,
+            onLongPressAt = onCandidateLongPress,
+        )
+        if (scroller.scrollX != 0) {
+            scroller.scrollTo(0, 0)
         }
-        scroller.scrollTo(0, 0)
         if (preeditEmptyChanged && !composing) {
             renderIdleMiddle()
         }
@@ -1720,21 +1723,89 @@ class CandidateBar(
     }
 
     private fun rebuildPredictionRow() {
-        predictionRow.removeAllViews()
-        nextWordSuggestions.forEachIndexed { i, word ->
-            if (i > 0) predictionRow.addView(separator())
-            predictionRow.addView(
-                candidateItem(
-                    label = word,
-                    isFirst = false,
-                    usePrimaryInk = true,
-                    onClick = { onNextWordPick(i) },
-                    onLongClick = { anchor -> onNextWordLongPress(i, word, anchor) },
-                ),
-            )
-        }
+        bindCandidateSlots(
+            container = predictionRow,
+            words = nextWordSuggestions,
+            firstDistinctStyle = false,
+            usePrimaryInkForAll = true,
+            onPickAt = onNextWordPick,
+            onLongPressAt = onNextWordLongPress,
+        )
         applyHighlightStates()
         predictionRow.requestLayout()
+    }
+
+    private fun bindCandidateSlots(
+        container: ViewGroup,
+        words: List<String>,
+        firstDistinctStyle: Boolean,
+        usePrimaryInkForAll: Boolean,
+        onPickAt: (Int) -> Unit,
+        onLongPressAt: (Int, String, View) -> Unit,
+    ) {
+        val count = words.size
+        var created = 0
+        var reused = 0
+        val existingSlots = (container.childCount + 1) / 2
+
+        for (i in 0 until count) {
+            val word = words[i]
+            val childIdx = i * 2
+            if (i > 0) {
+                val sepIdx = childIdx - 1
+                if (sepIdx < container.childCount) {
+                    val sep = container.getChildAt(sepIdx)
+                    if (sep.visibility != View.VISIBLE) sep.visibility = View.VISIBLE
+                } else {
+                    container.addView(separator())
+                }
+            }
+            if (childIdx < container.childCount) {
+                val item = container.getChildAt(childIdx) as CandidateItemView
+                item.boundWord = word
+                if (item.text.toString() != word) {
+                    item.text = word
+                }
+                item.highlightedForDelete = false
+                if (item.visibility != View.VISIBLE) item.visibility = View.VISIBLE
+                reused++
+            } else {
+                val isFirst = firstDistinctStyle && i == 0
+                val usePrimary = usePrimaryInkForAll || isFirst
+                val slotIndex = i
+                val item = candidateItem(
+                    label = word,
+                    isFirst = isFirst,
+                    usePrimaryInk = usePrimary,
+                    onClick = { onPickAt(slotIndex) },
+                    onLongClick = { anchor ->
+                        val bound = (anchor as? CandidateItemView)?.boundWord ?: word
+                        onLongPressAt(slotIndex, bound, anchor)
+                    },
+                )
+                container.addView(item)
+                created++
+            }
+        }
+
+        for (slot in count until existingSlots) {
+            val childIdx = slot * 2
+            if (slot > 0) {
+                val sep = container.getChildAt(childIdx - 1)
+                if (sep != null && sep.visibility != View.GONE) sep.visibility = View.GONE
+            }
+            val item = container.getChildAt(childIdx)
+            if (item != null) {
+                if (item is CandidateItemView) {
+                    item.highlightedForDelete = false
+                }
+                if (item.visibility != View.GONE) item.visibility = View.GONE
+            }
+        }
+
+        val telemetry = TelemetryRuntime.storeIfInitialized()
+        if (created > 0) telemetry?.recordCandidateViewCreated(created)
+        if (reused > 0) telemetry?.recordCandidateViewReused(reused)
     }
 
     private fun syncPreeditNotice() {
@@ -1800,6 +1871,7 @@ class CandidateBar(
         onClick: () -> Unit,
         onLongClick: ((View) -> Unit)? = null,
     ) = CandidateItemView(context, isFirst, palette).apply {
+        boundWord = label
         text = label
         setTextSize(TypedValue.COMPLEX_UNIT_SP, FeelDimens.CANDIDATE_TEXT_SIZE_SP)
         typeface = if (isFirst) ImeTypefaces.medium else ImeTypefaces.regular
@@ -1824,6 +1896,7 @@ class CandidateBar(
         private val isFirst: Boolean,
         private val palette: Palette,
     ) : TextView(context) {
+        var boundWord: String = ""
         private val barPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.FILL
             color = palette.accent
@@ -1891,6 +1964,7 @@ class CandidateBar(
             while (idx < childCount) {
                 if (idx == 0) {
                     val item = getChildAt(0)
+                    if (item.visibility == View.GONE) break
                     item.measure(
                         MeasureSpec.makeMeasureSpec(availW, MeasureSpec.AT_MOST),
                         MeasureSpec.makeMeasureSpec(totalH, MeasureSpec.EXACTLY),
@@ -1901,6 +1975,7 @@ class CandidateBar(
                 } else {
                     val sep = getChildAt(idx)
                     val item = getChildAt(idx + 1) ?: break
+                    if (sep.visibility == View.GONE || item.visibility == View.GONE) break
                     sep.measure(
                         MeasureSpec.makeMeasureSpec(sepW, MeasureSpec.EXACTLY),
                         MeasureSpec.makeMeasureSpec(sepH, MeasureSpec.EXACTLY),

@@ -242,6 +242,8 @@ class VoiceController(
     private val onTextFinalized: (text: String, polished: Boolean) -> Unit = { _, _ -> },
     private val appNameProvider: () -> String? = { null },
     private val onStateChanged: (VoiceUiState) -> Unit = {},
+    private val isRemoteAsrAvailableProvider: () -> Boolean = { false },
+    private val isRemoteAsrActiveProvider: () -> Boolean = { false },
 ) {
     private data class ActiveCaptureContext(
         val seq: Long,
@@ -369,56 +371,58 @@ class VoiceController(
             return false
         }
 
-        // Gate 2: On-device ASR model readiness.
-        when (val dl = modelDownloadStateProvider()) {
-            is VoiceDownloadState.Ready -> Unit
-            is VoiceDownloadState.Downloading -> {
-                wasDownloadingModel = true
-                emitPhase(
-                    VoicePhase.ModelDownloading(
-                        downloadedBytes = dl.downloadedBytes,
-                        totalBytes = dl.totalBytes,
-                        progressPercent = dl.progressPercent,
-                        verifying = false,
-                    ),
-                )
-                return false
-            }
-            is VoiceDownloadState.Verifying -> {
-                wasDownloadingModel = true
-                emitPhase(
-                    VoicePhase.ModelDownloading(
-                        downloadedBytes = dl.totalBytes,
-                        totalBytes = dl.totalBytes,
-                        progressPercent = 100,
-                        verifying = true,
-                    ),
-                )
-                return false
-            }
-            is VoiceDownloadState.NotInstalled -> {
-                emitPhase(
-                    VoicePhase.ModelDownloadConfirm(
-                        target = target,
-                        modelBytes = modelTotalBytes,
-                        isMeteredNetwork = isMeteredNetworkProvider(),
-                        hasPartialCache = dl.hasPartialCache,
-                        cachedBytes = dl.cachedBytes,
-                    ),
-                )
-                return false
-            }
-            is VoiceDownloadState.Failed -> {
-                emitPhase(
-                    VoicePhase.ModelDownloadConfirm(
-                        target = target,
-                        modelBytes = modelTotalBytes,
-                        isMeteredNetwork = isMeteredNetworkProvider(),
-                        hasPartialCache = dl.hasPartialCache,
-                        cachedBytes = dl.cachedBytes,
-                    ),
-                )
-                return false
+        // Gate 2: On-device ASR model readiness (bypassed when paired Silan remote ASR is available).
+        if (!isRemoteAsrAvailableProvider()) {
+            when (val dl = modelDownloadStateProvider()) {
+                is VoiceDownloadState.Ready -> Unit
+                is VoiceDownloadState.Downloading -> {
+                    wasDownloadingModel = true
+                    emitPhase(
+                        VoicePhase.ModelDownloading(
+                            downloadedBytes = dl.downloadedBytes,
+                            totalBytes = dl.totalBytes,
+                            progressPercent = dl.progressPercent,
+                            verifying = false,
+                        ),
+                    )
+                    return false
+                }
+                is VoiceDownloadState.Verifying -> {
+                    wasDownloadingModel = true
+                    emitPhase(
+                        VoicePhase.ModelDownloading(
+                            downloadedBytes = dl.totalBytes,
+                            totalBytes = dl.totalBytes,
+                            progressPercent = 100,
+                            verifying = true,
+                        ),
+                    )
+                    return false
+                }
+                is VoiceDownloadState.NotInstalled -> {
+                    emitPhase(
+                        VoicePhase.ModelDownloadConfirm(
+                            target = target,
+                            modelBytes = modelTotalBytes,
+                            isMeteredNetwork = isMeteredNetworkProvider(),
+                            hasPartialCache = dl.hasPartialCache,
+                            cachedBytes = dl.cachedBytes,
+                        ),
+                    )
+                    return false
+                }
+                is VoiceDownloadState.Failed -> {
+                    emitPhase(
+                        VoicePhase.ModelDownloadConfirm(
+                            target = target,
+                            modelBytes = modelTotalBytes,
+                            isMeteredNetwork = isMeteredNetworkProvider(),
+                            hasPartialCache = dl.hasPartialCache,
+                            cachedBytes = dl.cachedBytes,
+                        ),
+                    )
+                    return false
+                }
             }
         }
 
@@ -1784,6 +1788,7 @@ class VoiceController(
                 polishMs = polishMs,
                 outcome = outcome,
                 zeroAudioFlag = zeroAudioFlag,
+                isRemoteSilan = isRemoteAsrActiveProvider(),
             ),
         )
     }

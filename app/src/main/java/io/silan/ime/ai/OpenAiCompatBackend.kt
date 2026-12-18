@@ -1,5 +1,9 @@
 package io.silan.ime.ai
 
+import io.silan.ime.telemetry.OutboundCategory
+import io.silan.ime.telemetry.OutboundTargetKind
+import io.silan.ime.telemetry.TelemetryRuntime
+
 import okhttp3.Call
 import okhttp3.MediaType.Companion.toMediaType
 import io.silan.ime.pairing.SilanNetworkPolicy
@@ -431,6 +435,14 @@ class OpenAiCompatBackend(
                         hasKey = true,
                     ),
                 )
+                TelemetryRuntime.storeIfInitialized()?.recordOutboundRequest(
+                    target = OutboundTargetKind.THIRD_PARTY_OPENAI,
+                    category = OutboundCategory.ASSIST,
+                    payloadUnits = meta.inputChars,
+                    latencyMs = totalMs,
+                    httpStatus = httpCode,
+                    succeeded = true,
+                )
 
                 handle.emitComplete(
                     AiCompletedResult(
@@ -529,6 +541,14 @@ class OpenAiCompatBackend(
                 errorCategory = error.errorCategory,
                 hasKey = config.apiKey.isNotBlank(),
             ),
+        )
+        TelemetryRuntime.storeIfInitialized()?.recordOutboundRequest(
+            target = OutboundTargetKind.THIRD_PARTY_OPENAI,
+            category = OutboundCategory.ASSIST,
+            payloadUnits = meta.inputChars,
+            latencyMs = elapsedMs(startNs),
+            httpStatus = httpCode,
+            succeeded = false,
         )
         handle.emitError(error)
     }

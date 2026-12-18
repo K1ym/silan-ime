@@ -3,6 +3,8 @@ package io.silan.ime.voice
 import android.content.Context
 import android.content.pm.ApplicationInfo
 import android.util.Log
+import io.silan.ime.telemetry.TelemetryRuntime
+import io.silan.ime.telemetry.TelemetryStore
 import java.util.Locale
 
 enum class VoiceTarget(val wire: String) {
@@ -38,17 +40,21 @@ data class VoiceMetricEvent(
     val polishMs: Long? = null,
     val outcome: VoiceOutcome,
     val zeroAudioFlag: Boolean = false,
+    val isRemoteSilan: Boolean = false,
 )
 
 /**
  * Redacted structured logger for voice input mirroring [io.silan.ime.ai.AiMetricsLogger].
- * Active only in debuggable builds (`ApplicationInfo.FLAG_DEBUGGABLE`).
+ * Logs only in debuggable builds (`ApplicationInfo.FLAG_DEBUGGABLE`) and forwards aggregate
+ * counters into [TelemetryStore] when attached.
  */
 class VoiceMetricsLogger(
     val enabled: Boolean,
     private val sink: (tag: String, message: String) -> Unit = DEFAULT_SINK,
+    private val telemetry: TelemetryStore? = null,
 ) {
     fun log(event: VoiceMetricEvent) {
+        telemetry?.recordVoiceEvent(event, isRemoteSilan = event.isRemoteSilan)
         if (!enabled) return
         sink(TAG, format(event))
     }
@@ -68,7 +74,10 @@ class VoiceMetricsLogger(
 
         fun forContext(context: Context): VoiceMetricsLogger {
             val debuggable = (context.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
-            return VoiceMetricsLogger(enabled = debuggable)
+            return VoiceMetricsLogger(
+                enabled = debuggable,
+                telemetry = TelemetryRuntime.store(context),
+            )
         }
 
         fun format(event: VoiceMetricEvent): String = buildString {

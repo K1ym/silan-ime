@@ -15,6 +15,39 @@ std::mutex mu;
 bool initialized = false;
 RimeSessionId session = 0;
 
+jclass gStringClass = nullptr;
+jclass gSnapshotClass = nullptr;
+jmethodID gSnapshotCtor = nullptr;
+
+jclass ensureStringClassLocked(JNIEnv* env) {
+  if (!gStringClass) {
+    jclass local = env->FindClass("java/lang/String");
+    if (local) {
+      gStringClass = static_cast<jclass>(env->NewGlobalRef(local));
+      env->DeleteLocalRef(local);
+    }
+  }
+  return gStringClass;
+}
+
+bool ensureSnapshotClassLocked(JNIEnv* env) {
+  if (gSnapshotClass && gSnapshotCtor) return true;
+  jclass local = env->FindClass("io/silan/ime/rime/RimeSnapshot");
+  if (!local) return false;
+  jmethodID ctor = env->GetMethodID(
+      local,
+      "<init>",
+      "(ZLjava/lang/String;Ljava/lang/String;[Ljava/lang/String;)V");
+  if (!ctor) {
+    env->DeleteLocalRef(local);
+    return false;
+  }
+  gSnapshotClass = static_cast<jclass>(env->NewGlobalRef(local));
+  gSnapshotCtor = ctor;
+  env->DeleteLocalRef(local);
+  return gSnapshotClass != nullptr;
+}
+
 bool ensureSessionLocked(const std::string& preferredSchema = {}) {
   if (!initialized) return false;
   if (!session || !rime()->find_session(session)) {
@@ -55,6 +88,45 @@ std::string fromJString(JNIEnv* env, jstring s) {
   return out;
 }
 
+// Builds a single RimeSnapshot with commit + preedit + candidates under one lock and one get_context.
+jobject buildSnapshotLocked(JNIEnv* env, jboolean handled) {
+  jclass stringClass = ensureStringClassLocked(env);
+  if (!stringClass || !ensureSnapshotClassLocked(env)) return nullptr;
+
+  jstring commitStr = nullptr;
+  jstring preeditStr = nullptr;
+  jobjectArray candsArr = nullptr;
+
+  if (session) {
+    RIME_STRUCT(RimeCommit, commit);
+    if (rime()->get_commit(session, &commit)) {
+      commitStr = toJString(env, commit.text);
+      rime()->free_commit(&commit);
+    }
+
+    RIME_STRUCT(RimeContext, ctx);
+    if (rime()->get_context(session, &ctx)) {
+      preeditStr = toJString(env, ctx.composition.preedit);
+      candsArr = env->NewObjectArray(ctx.menu.num_candidates, stringClass, nullptr);
+      for (int i = 0; i < ctx.menu.num_candidates; ++i) {
+        jstring s = toJString(env, ctx.menu.candidates[i].text);
+        env->SetObjectArrayElement(candsArr, i, s);
+        env->DeleteLocalRef(s);
+      }
+      rime()->free_context(&ctx);
+    }
+  }
+
+  if (!preeditStr) preeditStr = toJString(env, "");
+  if (!candsArr) candsArr = env->NewObjectArray(0, stringClass, nullptr);
+
+  jobject snap = env->NewObject(gSnapshotClass, gSnapshotCtor, handled, commitStr, preeditStr, candsArr);
+  if (commitStr) env->DeleteLocalRef(commitStr);
+  env->DeleteLocalRef(preeditStr);
+  env->DeleteLocalRef(candsArr);
+  return snap;
+}
+
 }  // namespace
 
 extern "C" {
@@ -63,6 +135,8 @@ extern "C" {
 JNIEXPORT jboolean JNICALL Java_io_silan_ime_rime_Rime_nativeStart(
     JNIEnv* env, jobject, jstring sharedDir, jstring userDir, jstring logDir, jboolean fullCheck) {
   std::lock_guard<std::mutex> lock(mu);
+  ensureStringClassLocked(env);
+  ensureSnapshotClassLocked(env);
   if (initialized && ensureSessionLocked()) return JNI_TRUE;
   static std::string shared, user, log;
   shared = fromJString(env, sharedDir);
@@ -92,6 +166,28 @@ JNIEXPORT jboolean JNICALL Java_io_silan_ime_rime_Rime_processKey(JNIEnv*, jobje
   return session && rime()->process_key(session, keycode, mask) ? JNI_TRUE : JNI_FALSE;
 }
 
+JNIEXPORT jobject JNICALL Java_io_silan_ime_rime_Rime_processKeySnapshot(
+    JNIEnv* env, jobject, jint keycode, jint mask) {
+  std::lock_guard<std::mutex> lock(mu);
+  jboolean handled = (session && rime()->process_key(session, keycode, mask)) ? JNI_TRUE : JNI_FALSE;
+  return buildSnapshotLocked(env, handled);
+}
+
+JNIEXPORT jobject JNICALL Java_io_silan_ime_rime_Rime_selectCandidateSnapshot(
+    JNIEnv* env, jobject, jint index) {
+  std::lock_guard<std::mutex> lock(mu);
+  jboolean handled =
+      (session && index >= 0 && rime()->select_candidate_on_current_page(session, index))
+          ? JNI_TRUE
+          : JNI_FALSE;
+  return buildSnapshotLocked(env, handled);
+}
+
+JNIEXPORT jobject JNICALL Java_io_silan_ime_rime_Rime_querySnapshot(JNIEnv* env, jobject) {
+  std::lock_guard<std::mutex> lock(mu);
+  return buildSnapshotLocked(env, session ? JNI_TRUE : JNI_FALSE);
+}
+
 JNIEXPORT jstring JNICALL Java_io_silan_ime_rime_Rime_takeCommit(JNIEnv* env, jobject) {
   std::lock_guard<std::mutex> lock(mu);
   if (!session) return nullptr;
@@ -114,7 +210,7 @@ JNIEXPORT jstring JNICALL Java_io_silan_ime_rime_Rime_preedit(JNIEnv* env, jobje
 
 JNIEXPORT jobjectArray JNICALL Java_io_silan_ime_rime_Rime_candidates(JNIEnv* env, jobject) {
   std::lock_guard<std::mutex> lock(mu);
-  jclass stringClass = env->FindClass("java/lang/String");
+  jclass stringClass = ensureStringClassLocked(env);
   RIME_STRUCT(RimeContext, ctx);
   if (!session || !rime()->get_context(session, &ctx)) return env->NewObjectArray(0, stringClass, nullptr);
   jobjectArray out = env->NewObjectArray(ctx.menu.num_candidates, stringClass, nullptr);
@@ -168,6 +264,22 @@ JNIEXPORT jboolean JNICALL Java_io_silan_ime_rime_Rime_syncUserData(JNIEnv*, job
   rime()->join_maintenance_thread();
   ensureSessionLocked(savedSchema);
   return ok ? JNI_TRUE : JNI_FALSE;
+}
+
+// Non-blocking variant: returns 1 on success, 0 on failure, -1 if typing holds the mutex.
+JNIEXPORT jint JNICALL Java_io_silan_ime_rime_Rime_trySyncUserData(JNIEnv*, jobject) {
+  std::unique_lock<std::mutex> lock(mu, std::try_to_lock);
+  if (!lock.owns_lock()) return -1;
+  if (!initialized) return 0;
+  std::string savedSchema;
+  if (session) {
+    char buf[128] = {0};
+    if (rime()->get_current_schema(session, buf, sizeof(buf))) savedSchema = buf;
+  }
+  Bool ok = rime()->sync_user_data();
+  rime()->join_maintenance_thread();
+  ensureSessionLocked(savedSchema);
+  return ok ? 1 : 0;
 }
 
 JNIEXPORT void JNICALL Java_io_silan_ime_rime_Rime_setOption(

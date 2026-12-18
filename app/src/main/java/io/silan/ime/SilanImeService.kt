@@ -83,6 +83,8 @@ import io.silan.ime.phrases.QuickPhraseRuntime
 import io.silan.ime.prediction.CandidateDeleteController
 import io.silan.ime.prediction.CandidateDeleteSource
 import io.silan.ime.prediction.CandidateNoticeScheduler
+import io.silan.ime.prediction.EnglishWordPredictor
+import io.silan.ime.prediction.EnglishWordRuntime
 import io.silan.ime.prediction.NextWordController
 import io.silan.ime.prediction.PendingCandidateDelete
 import io.silan.ime.prediction.PredictionRuntime
@@ -90,7 +92,11 @@ import io.silan.ime.rime.Keysym
 import io.silan.ime.rime.LiveRimeCandidateApi
 import io.silan.ime.rime.Rime
 import io.silan.ime.rime.RimeEngine
+import io.silan.ime.rime.RimeSnapshot
+import io.silan.ime.telemetry.TelemetryRuntime
+import io.silan.ime.telemetry.TelemetryStore
 import io.silan.ime.voice.AndroidAudioCapture
+import io.silan.ime.voice.VoiceCaptureFgsBridge
 import io.silan.ime.voice.VoiceBarPresentation
 import io.silan.ime.voice.VoiceController
 import io.silan.ime.voice.VoiceDownloadState
@@ -111,18 +117,13 @@ import io.silan.ime.voice.VoiceUiState
 class SilanImeService : InputMethodService() {
     private var keyboard: KeyboardView? = null
     private var bar: CandidateBar? = null
-    private var rewritePanel: RewritePreviewPanel? = null
-    private var askSilanPanel: AskSilanPanel? = null
-    private var clipboardPanel: ClipboardPanel? = null
-    private var editPanel: EditPanel? = null
-    private var emojiPanel: EmojiPanel? = null
-    private var quickPhrasePanel: QuickPhrasePanel? = null
-    private var candidateGrid: CandidateGridView? = null
+    private var panelHost: ImePanelHost? = null
     private var popupOverlay: KeyPopupOverlay? = null
     private var deletePopupOverlay: CandidateDeletePopupOverlay? = null
     private var pendingDeleteAnchor: KeyRect? = null
     private var contentColumn: LinearLayout? = null
     private lateinit var feedback: FeedbackController
+    private lateinit var telemetry: TelemetryStore
     private lateinit var perf: PerfTracker
     private lateinit var aiMetrics: AiMetricsLogger
     private lateinit var voiceMetrics: VoiceMetricsLogger
@@ -217,6 +218,11 @@ class SilanImeService : InputMethodService() {
     private var lastSpaceCursorPos: Int = -1
     private var englishAutoAssistEnabled = FeelPrefs.DEFAULT_ENGLISH_AUTO_ASSIST
     private var composing = false
+    private var lastRimePreedit: String = ""
+    private var lastRimeCandidates: Array<String> = emptyArray()
+    private var editorHasTextBeforeCursor = false
+    private var activeEnglishPrefix: String = ""
+    private var activeEnglishSuggestions: List<String> = emptyList()
     private var gridExpanded = false
     private var clipboardPanelOpen = false
     private var editPanelOpen = false
@@ -240,6 +246,7 @@ class SilanImeService : InputMethodService() {
     override fun onCreate() {
         super.onCreate()
         feedback = FeedbackController(this)
+        telemetry = TelemetryRuntime.store(this)
         perf = PerfTracker.forContext(this)
         aiMetrics = AiMetricsLogger.forContext(this)
         voiceMetrics = VoiceMetricsLogger.forContext(this)
@@ -247,6 +254,7 @@ class SilanImeService : InputMethodService() {
         pairingPrefs = SilanPairingPrefs.create(this)
         clipboardPrefs = ClipboardRuntime.prefs(this)
         clipboardStore = ClipboardRuntime.store(this)
+        ClipboardRuntime.warmUpAsync(this)
         emojiRecentsStore = EmojiRuntime.recents(this)
         EmojiRuntime.warmUpAsync(this)
         quickPhrasePrefs = QuickPhraseRuntime.prefs(this)
@@ -256,9 +264,17 @@ class SilanImeService : InputMethodService() {
             onStateChanged = { state -> bar?.setQuickPasteBarState(state) },
         )
         PredictionRuntime.warmUpAsync(this)
+        EnglishWordRuntime.warmUpAsync(this)
         nextWordController = NextWordController(
             store = PredictionRuntime.store(this),
-            onStateChanged = { state -> bar?.setNextWordSuggestions(state.suggestions) },
+            onStateChanged = { state ->
+                if (activeEnglishSuggestions.isEmpty()) {
+                    if (state.suggestions.isNotEmpty()) {
+                        telemetry.recordNextWordShown()
+                    }
+                    bar?.setNextWordSuggestions(state.suggestions)
+                }
+            },
         )
         candidateDeleteController = CandidateDeleteController(
             rimeApi = LiveRimeCandidateApi,
@@ -348,9 +364,10 @@ class SilanImeService : InputMethodService() {
             },
         )
         val voiceDownloader = VoiceRuntime.downloader(this)
+        val routingAsr = VoiceRuntime.routingEngine(this) { resolveCurrentAppNameForSilan() }
         voiceController = VoiceController(
-            asrEngine = VoiceRuntime.engine(this),
-            audioCapture = AndroidAudioCapture(),
+            asrEngine = routingAsr,
+            audioCapture = AndroidAudioCapture(fgsBridge = VoiceCaptureFgsBridge.forContext(this)),
             backendProvider = { AiBackendProvider.createOrNull(this, aiMetrics) },
             editorBridge = createVoiceEditorBridge(),
             scheduler = mainScheduler,
@@ -381,6 +398,8 @@ class SilanImeService : InputMethodService() {
             },
             appNameProvider = ::resolveCurrentAppNameForSilan,
             onStateChanged = ::applyVoiceUiState,
+            isRemoteAsrAvailableProvider = { VoiceRuntime.isRemoteSilanVoiceAvailable(this) },
+            isRemoteAsrActiveProvider = { routingAsr.shouldUseRemote() },
         )
         val permListener: (VoicePermissionStatus) -> Unit = { status ->
             mainScheduler.postMain { voiceController.onPermissionResult(status) }
@@ -434,6 +453,9 @@ class SilanImeService : InputMethodService() {
             typingAccumulator.onInputFinished()
         }
         RimeEngine.syncUserData(force = true)
+        if (::telemetry.isInitialized) {
+            telemetry.flushAsync()
+        }
         FeelPrefs.prefs(this).unregisterOnSharedPreferenceChangeListener(prefsListener)
         super.onDestroy()
     }
@@ -461,8 +483,15 @@ class SilanImeService : InputMethodService() {
                         completionController.onUserKeyOrAction()
                         quickPasteController.onUserTypingOrAction()
                     }
-                    if (RimeEngine.ready) Rime.selectCandidate(i)
-                    sync()
+                    if (RimeEngine.ready) {
+                        telemetry.recordCandidatePick(i, fromGrid = false)
+                        val t0 = System.nanoTime()
+                        val snap = Rime.selectCandidateSnapshot(i)
+                        telemetry.recordRimeJniNanos(System.nanoTime() - t0)
+                        applyRimeSnapshot(snap, refreshUi = true)
+                    } else {
+                        sync()
+                    }
                 }
             },
             onExpand = ::expandCandidateGrid,
@@ -546,111 +575,6 @@ class SilanImeService : InputMethodService() {
             popupOverlay = overlay
             layoutSpec = spec
         }
-        val rewritePanel = RewritePreviewPanel(
-            context = this,
-            palette = palette,
-            onReplace = { rewriteController.applyPrimaryAction() },
-            onRegenerate = { rewriteController.regenerate() },
-            onCopy = { rewriteController.copyCurrentDraft() },
-            onCancel = { rewriteController.cancelPanel() },
-            onRetry = { rewriteController.retry() },
-            onOpenSettings = ::openSettings,
-            onSwitchDraft = { delta -> rewriteController.switchDraft(delta) },
-        ).apply {
-            layoutSpec = spec
-            visibility = View.GONE
-        }
-        val askSilanPanel = AskSilanPanel(
-            context = this,
-            palette = palette,
-            onClose = { askSilanController.closePanel() },
-            onOpenSettings = ::openSettings,
-            onReturnToMenu = { askSilanController.returnToMenu() },
-            onToggleClipboard = { askSilanController.toggleClipboardQuote() },
-            onEnterInstructionTyping = { askSilanController.enterInstructionTyping() },
-            onSelectQuickCommand = { cmd -> askSilanController.selectQuickCommand(cmd) },
-            onBackfill = { askSilanController.applyBackfill() },
-            onAlternative = { askSilanController.regenerateAlternative() },
-            onShorter = { askSilanController.makeShorter() },
-            onRetry = { askSilanController.retry() },
-            onSwitchDraft = { delta -> askSilanController.switchDraft(delta) },
-            onVoiceMicPressDown = { voiceController.onMicPressDown(VoiceTarget.ASK_PANEL) },
-            onVoiceMicDrag = { dyDp -> voiceController.onMicDrag(dyDp) },
-            onVoiceMicRelease = { voiceController.onMicRelease() },
-            onVoiceMicCancel = { voiceController.cancelActiveVoice() },
-            onVoiceRequestPermission = { voiceController.onRequestPermissionClicked() },
-            onVoiceConfirmModelDownload = { voiceController.onConfirmModelDownload() },
-            onVoiceCancelModelDownload = { voiceController.onCancelModelDownload() },
-            onVoiceDismissPrompt = { voiceController.onDismissPrompt() },
-        ).apply {
-            layoutSpec = spec
-            visibility = View.GONE
-        }
-        val clipboardPanel = ClipboardPanel(
-            context = this,
-            palette = palette,
-            onClose = ::closeClipboardPanel,
-            onPaste = ::pasteFromClipboardPanel,
-            onTogglePin = ::togglePinFromClipboardPanel,
-            onSaveAsPhrase = ::saveClipboardEntryAsPhrase,
-            onDelete = ::deleteFromClipboardPanel,
-            onClearUnpinned = ::clearUnpinnedFromClipboardPanel,
-        ).apply {
-            layoutSpec = spec
-            visibility = View.GONE
-        }
-        val editPanel = EditPanel(
-            context = this,
-            palette = palette,
-            feedback = feedback,
-            onClose = ::closeEditPanel,
-            onAiRewrite = ::onEditAiRewriteTapped,
-            onDirectionStep = ::onEditDirectionStep,
-            onToggleSelectionMode = ::toggleEditSelectionMode,
-            onSelectAll = ::performEditSelectAll,
-            onCopy = ::performEditCopy,
-            onCut = ::performEditCut,
-            onPaste = ::performEditPaste,
-            onUndo = ::performEditUndo,
-            onBackspace = ::performEditBackspace,
-        ).apply {
-            layoutSpec = spec
-            visibility = View.GONE
-        }
-        val emojiPanel = EmojiPanel(
-            context = this,
-            palette = palette,
-            feedback = feedback,
-            onClose = ::closeEmojiPanel,
-            onPickEmoji = ::onEmojiPicked,
-            onBackspace = ::performEditBackspace,
-        ).apply {
-            layoutSpec = spec
-            visibility = View.GONE
-        }
-        val quickPhrasePanel = QuickPhrasePanel(
-            context = this,
-            palette = palette,
-            onClose = ::closeQuickPhrasePanel,
-            onManage = { openQuickPhrasesSettings(addNew = false) },
-            onAdd = { openQuickPhrasesSettings(addNew = true) },
-            onPick = ::onQuickPhrasePicked,
-            onEdit = { entry -> openQuickPhrasesSettings(editPhraseId = entry.id) },
-            onDelete = ::deleteFromQuickPhrasePanel,
-        ).apply {
-            layoutSpec = spec
-            visibility = View.GONE
-        }
-        val grid = CandidateGridView(
-            this,
-            palette,
-            onPick = ::onPickGridCandidate,
-            onCollapse = { collapseCandidateGrid() },
-            onNeedMore = ::loadMoreGridCandidates,
-        ).apply {
-            layoutSpec = spec
-            visibility = View.GONE
-        }
         gridExpanded = false
         clipboardPanelOpen = false
         editPanelOpen = false
@@ -661,24 +585,8 @@ class SilanImeService : InputMethodService() {
         candidatePager.clear()
         this.bar = bar
         this.keyboard = keyboard
-        this.rewritePanel = rewritePanel
-        this.askSilanPanel = askSilanPanel
-        this.clipboardPanel = clipboardPanel
-        this.editPanel = editPanel
-        this.emojiPanel = emojiPanel
-        this.quickPhrasePanel = quickPhrasePanel
-        this.candidateGrid = grid
         this.popupOverlay = overlay
         this.deletePopupOverlay = deleteOverlay
-        refresh()
-        applyRewriteUiState(rewriteController.state)
-        applyAskSilanUiState(askSilanController.state)
-        bar.setCompletionBarState(completionController.state)
-        bar.setQuickPasteBarState(quickPasteController.state)
-        bar.setNextWordSuggestions(nextWordController.state.suggestions)
-        bar.setCandidateNotice(candidateDeleteController.activeNotice)
-        syncIdleToolbarState()
-        syncVoiceViews(voiceController.state)
         val topBorder = View(this).apply {
             setBackgroundColor(palette.topBorder)
         }
@@ -715,57 +623,123 @@ class SilanImeService : InputMethodService() {
                     LinearLayout.LayoutParams.WRAP_CONTENT,
                 ),
             )
-            addView(
-                rewritePanel,
-                LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT,
-                    LinearLayout.LayoutParams.WRAP_CONTENT,
-                ),
-            )
-            addView(
-                askSilanPanel,
-                LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT,
-                    LinearLayout.LayoutParams.WRAP_CONTENT,
-                ),
-            )
-            addView(
-                clipboardPanel,
-                LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT,
-                    LinearLayout.LayoutParams.WRAP_CONTENT,
-                ),
-            )
-            addView(
-                editPanel,
-                LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT,
-                    LinearLayout.LayoutParams.WRAP_CONTENT,
-                ),
-            )
-            addView(
-                emojiPanel,
-                LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT,
-                    LinearLayout.LayoutParams.WRAP_CONTENT,
-                ),
-            )
-            addView(
-                quickPhrasePanel,
-                LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT,
-                    LinearLayout.LayoutParams.WRAP_CONTENT,
-                ),
-            )
-            addView(
-                grid,
-                LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT,
-                    LinearLayout.LayoutParams.WRAP_CONTENT,
-                ),
-            )
         }
         this.contentColumn = column
+        this.panelHost = ImePanelHost(
+            container = column,
+            initialSpec = spec,
+            telemetry = telemetry,
+            createRewritePanel = { s ->
+                RewritePreviewPanel(
+                    context = this,
+                    palette = palette,
+                    onReplace = { rewriteController.applyPrimaryAction() },
+                    onRegenerate = { rewriteController.regenerate() },
+                    onCopy = { rewriteController.copyCurrentDraft() },
+                    onCancel = { rewriteController.cancelPanel() },
+                    onRetry = { rewriteController.retry() },
+                    onOpenSettings = ::openSettings,
+                    onSwitchDraft = { delta -> rewriteController.switchDraft(delta) },
+                ).apply { layoutSpec = s }
+            },
+            createAskSilanPanel = { s ->
+                AskSilanPanel(
+                    context = this,
+                    palette = palette,
+                    onClose = { askSilanController.closePanel() },
+                    onOpenSettings = ::openSettings,
+                    onReturnToMenu = { askSilanController.returnToMenu() },
+                    onToggleClipboard = { askSilanController.toggleClipboardQuote() },
+                    onEnterInstructionTyping = { askSilanController.enterInstructionTyping() },
+                    onSelectQuickCommand = { cmd -> askSilanController.selectQuickCommand(cmd) },
+                    onBackfill = { askSilanController.applyBackfill() },
+                    onAlternative = { askSilanController.regenerateAlternative() },
+                    onShorter = { askSilanController.makeShorter() },
+                    onRetry = { askSilanController.retry() },
+                    onSwitchDraft = { delta -> askSilanController.switchDraft(delta) },
+                    onVoiceMicPressDown = { voiceController.onMicPressDown(VoiceTarget.ASK_PANEL) },
+                    onVoiceMicDrag = { dyDp -> voiceController.onMicDrag(dyDp) },
+                    onVoiceMicRelease = { voiceController.onMicRelease() },
+                    onVoiceMicCancel = { voiceController.cancelActiveVoice() },
+                    onVoiceRequestPermission = { voiceController.onRequestPermissionClicked() },
+                    onVoiceConfirmModelDownload = { voiceController.onConfirmModelDownload() },
+                    onVoiceCancelModelDownload = { voiceController.onCancelModelDownload() },
+                    onVoiceDismissPrompt = { voiceController.onDismissPrompt() },
+                ).apply {
+                    layoutSpec = s
+                    zhMode = zh
+                }
+            },
+            createClipboardPanel = { s ->
+                ClipboardPanel(
+                    context = this,
+                    palette = palette,
+                    onClose = ::closeClipboardPanel,
+                    onPaste = ::pasteFromClipboardPanel,
+                    onTogglePin = ::togglePinFromClipboardPanel,
+                    onSaveAsPhrase = ::saveClipboardEntryAsPhrase,
+                    onDelete = ::deleteFromClipboardPanel,
+                    onClearUnpinned = ::clearUnpinnedFromClipboardPanel,
+                ).apply { layoutSpec = s }
+            },
+            createEditPanel = { s ->
+                EditPanel(
+                    context = this,
+                    palette = palette,
+                    feedback = feedback,
+                    onClose = ::closeEditPanel,
+                    onAiRewrite = ::onEditAiRewriteTapped,
+                    onDirectionStep = ::onEditDirectionStep,
+                    onToggleSelectionMode = ::toggleEditSelectionMode,
+                    onSelectAll = ::performEditSelectAll,
+                    onCopy = ::performEditCopy,
+                    onCut = ::performEditCut,
+                    onPaste = ::performEditPaste,
+                    onUndo = ::performEditUndo,
+                    onBackspace = ::performEditBackspace,
+                ).apply { layoutSpec = s }
+            },
+            createEmojiPanel = { s ->
+                EmojiPanel(
+                    context = this,
+                    palette = palette,
+                    feedback = feedback,
+                    onClose = ::closeEmojiPanel,
+                    onPickEmoji = ::onEmojiPicked,
+                    onBackspace = ::performEditBackspace,
+                ).apply { layoutSpec = s }
+            },
+            createQuickPhrasePanel = { s ->
+                QuickPhrasePanel(
+                    context = this,
+                    palette = palette,
+                    onClose = ::closeQuickPhrasePanel,
+                    onManage = { openQuickPhrasesSettings(addNew = false) },
+                    onAdd = { openQuickPhrasesSettings(addNew = true) },
+                    onPick = ::onQuickPhrasePicked,
+                    onEdit = { entry -> openQuickPhrasesSettings(editPhraseId = entry.id) },
+                    onDelete = ::deleteFromQuickPhrasePanel,
+                ).apply { layoutSpec = s }
+            },
+            createCandidateGrid = { s ->
+                CandidateGridView(
+                    this,
+                    palette,
+                    onPick = ::onPickGridCandidate,
+                    onCollapse = { collapseCandidateGrid() },
+                    onNeedMore = ::loadMoreGridCandidates,
+                ).apply { layoutSpec = s }
+            },
+        )
+        refresh()
+        applyRewriteUiState(rewriteController.state)
+        applyAskSilanUiState(askSilanController.state)
+        bar.setCompletionBarState(completionController.state)
+        bar.setQuickPasteBarState(quickPasteController.state)
+        bar.setNextWordSuggestions(nextWordController.state.suggestions)
+        bar.setCandidateNotice(candidateDeleteController.activeNotice)
+        syncIdleToolbarState()
+        syncVoiceViews(voiceController.state)
         return FrameLayout(this).apply {
             clipChildren = false
             clipToPadding = false
@@ -818,10 +792,7 @@ class SilanImeService : InputMethodService() {
         popupOverlay?.clearAll()
         candidateDeleteController.dismissPopup()
         kb.layoutSpec = spec
-        clipboardPanel?.layoutSpec = spec
-        editPanel?.layoutSpec = spec
-        emojiPanel?.layoutSpec = spec
-        quickPhrasePanel?.layoutSpec = spec
+        panelHost?.applySplitSideMarginSpec(spec)
     }
 
     private fun applyLayoutSpec(config: Configuration) {
@@ -831,13 +802,7 @@ class SilanImeService : InputMethodService() {
         popupOverlay?.clearAll()
         candidateDeleteController.dismissPopup()
         keyboard?.layoutSpec = spec
-        rewritePanel?.layoutSpec = spec
-        askSilanPanel?.layoutSpec = spec
-        clipboardPanel?.layoutSpec = spec
-        editPanel?.layoutSpec = spec
-        emojiPanel?.layoutSpec = spec
-        quickPhrasePanel?.layoutSpec = spec
-        candidateGrid?.layoutSpec = spec
+        panelHost?.applyLayoutSpec(spec)
         bar?.let { b ->
             b.isSplitLayout = spec.split != null
             b.maxWidthDp = spec.maxWidthDp
@@ -922,7 +887,9 @@ class SilanImeService : InputMethodService() {
     }
 
     override fun onStartInputView(info: EditorInfo, restarting: Boolean) {
+        val startInputNs = System.nanoTime()
         super.onStartInputView(info, restarting)
+        RimeEngine.onInputSessionActive()
         feedback.reload()
         perf.clearPending()
         showOnboardingHint = if (restarting) {
@@ -940,13 +907,21 @@ class SilanImeService : InputMethodService() {
         quickPhrasePanelOpen = false
         editSelectionMode = false
         editSelectionAnchor = -1
-        editPanel?.cancelPendingRepeats()
-        emojiPanel?.cancelPendingRepeats()
+        panelHost?.editPanelIfCreated?.cancelPendingRepeats()
+        panelHost?.emojiPanelIfCreated?.cancelPendingRepeats()
         lastSelStart = info.initialSelStart
         lastSelEnd = info.initialSelEnd
+        editorHasTextBeforeCursor = when {
+            info.initialSelStart > 0 -> true
+            info.initialSelStart == 0 -> false
+            else -> !currentInputConnection?.getTextBeforeCursor(1, 0).isNullOrEmpty()
+        }
+        clearEnglishSuggestions(updateBar = false)
         collapseCandidateGrid(rewindPage = false, refreshAfter = false)
         if (RimeEngine.ready) Rime.clearComposition()
         composing = false
+        lastRimePreedit = ""
+        lastRimeCandidates = emptyArray()
         val profile = resolveInputFieldProfile(info.inputType)
         numpadVariant = profile.numpadVariant ?: NumpadVariant.NUMBER
         board = when {
@@ -1030,6 +1005,7 @@ class SilanImeService : InputMethodService() {
             val initialSelected = currentInputConnection?.getSelectedText(0)?.toString()
             rewriteController.onSelectionChanged(info.initialSelStart, info.initialSelEnd, initialSelected)
         }
+        telemetry.recordStartInputViewNanos(System.nanoTime() - startInputNs)
     }
 
     override fun onUpdateSelection(
@@ -1044,6 +1020,14 @@ class SilanImeService : InputMethodService() {
         lastSelStart = newSelStart
         lastSelEnd = newSelEnd
         lastComposingStart = candidatesStart
+        if (newSelStart > 0) {
+            editorHasTextBeforeCursor = true
+        } else if (newSelStart == 0) {
+            editorHasTextBeforeCursor = false
+        }
+        if (newSelStart != newSelEnd) {
+            clearEnglishSuggestions(updateBar = true)
+        }
         if (lastSpaceCommitMs != null &&
             (newSelStart != newSelEnd || (lastSpaceCursorPos >= 0 && newSelStart != lastSpaceCursorPos))
         ) {
@@ -1107,11 +1091,12 @@ class SilanImeService : InputMethodService() {
         quickPhrasePanelOpen = false
         editSelectionMode = false
         editSelectionAnchor = -1
-        editPanel?.cancelPendingRepeats()
-        emojiPanel?.cancelPendingRepeats()
+        panelHost?.editPanelIfCreated?.cancelPendingRepeats()
+        panelHost?.emojiPanelIfCreated?.cancelPendingRepeats()
         lastSpaceCommitMs = null
         lastSpaceCursorPos = -1
         shiftStateMachine.reset()
+        clearEnglishSuggestions(updateBar = false)
         currentEditorSignal = null
         quickPasteController.onKeyboardClosed()
         candidateDeleteController.reset()
@@ -1127,7 +1112,10 @@ class SilanImeService : InputMethodService() {
         updateSurfaceVisibility()
         if (RimeEngine.ready) Rime.clearComposition()
         composing = false
+        lastRimePreedit = ""
+        lastRimeCandidates = emptyArray()
         RimeEngine.syncUserData()
+        telemetry.flushAsync()
     }
 
     override fun onFinishInput() {
@@ -1280,7 +1268,7 @@ class SilanImeService : InputMethodService() {
             if (gridExpanded) {
                 collapseCandidateGrid(rewindPage = false, refreshAfter = false)
             }
-            askSilanPanel?.render(panelState)
+            panelHost?.askSilanPanel()?.render(panelState)
         }
         bar?.setAskSilanBarState(state.bar)
         updateSurfaceVisibility()
@@ -1314,7 +1302,7 @@ class SilanImeService : InputMethodService() {
             if (gridExpanded) {
                 collapseCandidateGrid(rewindPage = false, refreshAfter = false)
             }
-            rewritePanel?.render(panelState)
+            panelHost?.rewritePanel()?.render(panelState)
         }
         bar?.setRewriteBarState(state.bar)
         updateSurfaceVisibility()
@@ -1356,7 +1344,7 @@ class SilanImeService : InputMethodService() {
     private fun applyVoiceUiState(state: VoiceUiState) {
         val prevPhase = lastVoicePhase
         lastVoicePhase = state.phase
-        val hapticAnchor: View? = (if (askSilanController.isPanelVisible) askSilanPanel else bar) ?: bar
+        val hapticAnchor: View? = (if (askSilanController.isPanelVisible) panelHost?.askSilanPanelIfCreated else bar) ?: bar
         when {
             prevPhase !is VoicePhase.Listening && state.phase is VoicePhase.Listening -> {
                 val haptic = if (prevPhase is VoicePhase.CancelPending) {
@@ -1643,14 +1631,18 @@ class SilanImeService : InputMethodService() {
         val items = candidatePager.open(rimePageSource)
         if (items.isEmpty()) return
         gridExpanded = true
-        candidateGrid?.show(items, preedit = Rime.preedit(), resetScroll = true)
+        panelHost?.candidateGrid()?.show(items, preedit = lastRimePreedit.ifEmpty { Rime.preedit() }, resetScroll = true)
         updateSurfaceVisibility()
     }
 
     private fun loadMoreGridCandidates() {
         if (!gridExpanded || !RimeEngine.ready) return
         if (candidatePager.loadMore(rimePageSource)) {
-            candidateGrid?.show(candidatePager.candidates, preedit = Rime.preedit(), resetScroll = false)
+            panelHost?.candidateGrid()?.show(
+                candidatePager.candidates,
+                preedit = lastRimePreedit.ifEmpty { Rime.preedit() },
+                resetScroll = false,
+            )
         }
     }
 
@@ -1662,6 +1654,7 @@ class SilanImeService : InputMethodService() {
             completionController.onUserKeyOrAction()
             quickPasteController.onUserTypingOrAction()
         }
+        telemetry.recordCandidatePick(globalIndex, fromGrid = true)
         gridExpanded = false
         candidatePager.select(rimePageSource, globalIndex)
         updateSurfaceVisibility()
@@ -1681,22 +1674,16 @@ class SilanImeService : InputMethodService() {
     }
 
     private fun updateSurfaceVisibility() {
-        val showAskPanel = !gridExpanded && askSilanController.isPanelVisible
-        val showRewritePanel = !gridExpanded && !showAskPanel && rewriteController.isPanelVisible
-        val showClipboardPanel = !gridExpanded && !showAskPanel && !showRewritePanel && clipboardPanelOpen
-        val showEditPanel = !gridExpanded && !showAskPanel && !showRewritePanel && !showClipboardPanel && editPanelOpen
-        val showEmojiPanel = !gridExpanded && !showAskPanel && !showRewritePanel && !showClipboardPanel && !showEditPanel && emojiPanelOpen
-        val showQuickPhrasePanel = !gridExpanded && !showAskPanel && !showRewritePanel && !showClipboardPanel && !showEditPanel && !showEmojiPanel && quickPhrasePanelOpen
-        val hideBase = gridExpanded || showAskPanel || showClipboardPanel || showEditPanel || showEmojiPanel || showQuickPhrasePanel
-        bar?.visibility = if (hideBase) View.GONE else View.VISIBLE
-        keyboard?.visibility = if (hideBase || showRewritePanel) View.GONE else View.VISIBLE
-        askSilanPanel?.visibility = if (showAskPanel) View.VISIBLE else View.GONE
-        rewritePanel?.visibility = if (showRewritePanel) View.VISIBLE else View.GONE
-        clipboardPanel?.visibility = if (showClipboardPanel) View.VISIBLE else View.GONE
-        editPanel?.visibility = if (showEditPanel) View.VISIBLE else View.GONE
-        emojiPanel?.visibility = if (showEmojiPanel) View.VISIBLE else View.GONE
-        quickPhrasePanel?.visibility = if (showQuickPhrasePanel) View.VISIBLE else View.GONE
-        candidateGrid?.visibility = if (gridExpanded) View.VISIBLE else View.GONE
+        val decision = SurfaceVisibilityResolver.resolve(
+            gridExpanded = gridExpanded,
+            askPanelVisible = askSilanController.isPanelVisible,
+            rewritePanelVisible = rewriteController.isPanelVisible,
+            clipboardPanelOpen = clipboardPanelOpen,
+            editPanelOpen = editPanelOpen,
+            emojiPanelOpen = emojiPanelOpen,
+            quickPhrasePanelOpen = quickPhrasePanelOpen,
+        )
+        panelHost?.applyVisibility(decision, bar, keyboard)
     }
 
     private fun syncIdleToolbarState() {
@@ -1759,12 +1746,12 @@ class SilanImeService : InputMethodService() {
         editPanelOpen = false
         editSelectionMode = false
         editSelectionAnchor = -1
-        editPanel?.cancelPendingRepeats()
+        panelHost?.editPanelIfCreated?.cancelPendingRepeats()
     }
 
     private fun dismissEmojiPanelState() {
         emojiPanelOpen = false
-        emojiPanel?.cancelPendingRepeats()
+        panelHost?.emojiPanelIfCreated?.cancelPendingRepeats()
     }
 
     private fun openEmojiPanel() {
@@ -1789,7 +1776,7 @@ class SilanImeService : InputMethodService() {
         val recents = emojiRecentsStore.recents()
         val initialCategory = if (recents.isNotEmpty()) EmojiCategory.RECENT else EmojiCategory.SMILEYS
         emojiPanelOpen = true
-        emojiPanel?.render(
+        panelHost?.emojiPanel()?.render(
             EmojiPanelUiState(
                 catalog = EmojiRuntime.catalog(this),
                 recents = recents,
@@ -1811,10 +1798,11 @@ class SilanImeService : InputMethodService() {
         val ic = currentInputConnection
         if (ic != null) {
             commitTextWithUndo(ic, emoji, batchEdit = true)
+            editorHasTextBeforeCursor = true
         }
         emojiRecentsStore.record(emoji)
-        emojiPanel?.updateRecents(emojiRecentsStore.recents(), keepCurrentTabStable = true)
-        emojiPanel?.let { feedback.play(it, KeyFeedbackKind.LETTER) }
+        panelHost?.emojiPanelIfCreated?.updateRecents(emojiRecentsStore.recents(), keepCurrentTabStable = true)
+        panelHost?.emojiPanelIfCreated?.let { feedback.play(it, KeyFeedbackKind.LETTER) }
     }
 
     private fun openQuickPhrasePanel() {
@@ -1848,7 +1836,7 @@ class SilanImeService : InputMethodService() {
     }
 
     private fun renderQuickPhrasePanel(resetScroll: Boolean) {
-        quickPhrasePanel?.render(
+        panelHost?.quickPhrasePanel()?.render(
             QuickPhrasePanelUiState(
                 entries = quickPhraseStore.allEntries(),
                 maxEntries = EncryptedQuickPhraseStore.MAX_PHRASES,
@@ -1862,8 +1850,9 @@ class SilanImeService : InputMethodService() {
         val ic = currentInputConnection
         if (ic != null) {
             commitTextWithUndo(ic, entry.text, batchEdit = true)
+            editorHasTextBeforeCursor = true
         }
-        quickPhrasePanel?.let { feedback.play(it, KeyFeedbackKind.SPACE) }
+        panelHost?.quickPhrasePanelIfCreated?.let { feedback.play(it, KeyFeedbackKind.SPACE) }
         closeQuickPhrasePanel()
     }
 
@@ -1927,7 +1916,7 @@ class SilanImeService : InputMethodService() {
             selectedText.trim().length >= RewriteController.MIN_SELECTED_CHARS &&
             aiConfigured &&
             RewriteController.isRewriteAllowed(currentEditorSignal)
-        editPanel?.render(
+        panelHost?.editPanel()?.render(
             EditPanelUiState(
                 hasSelection = hasSelection,
                 selectedCharCount = charCount,
@@ -2230,7 +2219,7 @@ class SilanImeService : InputMethodService() {
     }
 
     private fun renderClipboardPanel(resetScroll: Boolean, notice: String? = null) {
-        clipboardPanel?.render(
+        panelHost?.clipboardPanel()?.render(
             ClipboardPanelUiState(
                 pinned = clipboardStore.pinnedEntries(),
                 recent = clipboardStore.recentEntries(),
@@ -2249,7 +2238,7 @@ class SilanImeService : InputMethodService() {
             QuickPhraseAddResult.Full -> "常用语已满（上限 ${EncryptedQuickPhraseStore.MAX_PHRASES} 条）"
             QuickPhraseAddResult.Empty, QuickPhraseAddResult.StorageError -> "保存常用语失败"
         }
-        clipboardPanel?.let { feedback.play(it, KeyFeedbackKind.MODIFIER) }
+        panelHost?.clipboardPanelIfCreated?.let { feedback.play(it, KeyFeedbackKind.MODIFIER) }
         renderClipboardPanel(resetScroll = false, notice = notice)
         clipboardNoticeClearRunnable?.let(mainHandler::removeCallbacks)
         val clearTask = Runnable {
@@ -2267,10 +2256,11 @@ class SilanImeService : InputMethodService() {
         val ic = currentInputConnection
         if (ic != null) {
             commitTextWithUndo(ic, entry.text, batchEdit = true)
+            editorHasTextBeforeCursor = true
             onHostTextCommitted(entry.text)
         }
         quickPasteController.markClipConsumed(entry.id)
-        clipboardPanel?.let { feedback.play(it, KeyFeedbackKind.SPACE) }
+        panelHost?.clipboardPanelIfCreated?.let { feedback.play(it, KeyFeedbackKind.SPACE) }
         closeClipboardPanel()
     }
 
@@ -2404,6 +2394,7 @@ class SilanImeService : InputMethodService() {
             }
             "lang" -> {
                 nextWordController.onDirectInputOrSpace()
+                clearEnglishSuggestions(updateBar = true)
                 commitRaw()
                 if (!isPasswordField) zh = !zh
                 board = KeyboardBoard.LETTERS
@@ -2414,11 +2405,21 @@ class SilanImeService : InputMethodService() {
                 }
             }
             "del" -> if (composing) {
+                telemetry.recordBackspace()
                 rimeKey(Keysym.BACKSPACE)
             } else {
+                telemetry.recordBackspace()
                 nextWordController.onDelete()
                 typingAccumulator.onBackspace(1)
                 sendDownUpKeyEvents(KeyEvent.KEYCODE_DEL)
+                if (!zh && !isPasswordField && activeEnglishPrefix.isNotEmpty()) {
+                    updateEnglishSuggestionsForPrefix(activeEnglishPrefix.dropLast(1))
+                } else {
+                    clearEnglishSuggestions(updateBar = true)
+                }
+                if (lastSelStart <= 1) {
+                    editorHasTextBeforeCursor = !ic.getTextBeforeCursor(1, 0).isNullOrEmpty()
+                }
             }
             "space" -> if (composing) {
                 lastSpaceCommitMs = null
@@ -2426,6 +2427,7 @@ class SilanImeService : InputMethodService() {
                 rimeKey(Keysym.SPACE)
             } else {
                 nextWordController.onDirectInputOrSpace()
+                clearEnglishSuggestions(updateBar = true)
                 val inputType = currentInputEditorInfo?.inputType ?: 0
                 val isEnglishDirect = !zh
                 val textBefore = if (isEnglishDirect && lastSpaceCommitMs != null) {
@@ -2452,12 +2454,14 @@ class SilanImeService : InputMethodService() {
                     }
                     if (replaced) {
                         recordUndoCommit(committedText = ". ", replacedText = " ", baseStart = baseStart)
+                        editorHasTextBeforeCursor = true
                         onHostTextCommitted(". ")
                     }
                     lastSpaceCommitMs = null
                     lastSpaceCursorPos = -1
                 } else {
                     commitTextWithUndo(ic, " ", isTyping = true)
+                    editorHasTextBeforeCursor = true
                     onHostTextCommitted(" ")
                     if (isEnglishDirect) {
                         lastSpaceCommitMs = nowMs
@@ -2472,6 +2476,7 @@ class SilanImeService : InputMethodService() {
             }
             "ret" -> {
                 nextWordController.onDirectInputOrSpace()
+                clearEnglishSuggestions(updateBar = true)
                 if (composing) commitRaw() else enter()
                 shouldUpdateAutoCap = true
             }
@@ -2479,8 +2484,10 @@ class SilanImeService : InputMethodService() {
                 rimeKey(','.code)
             } else {
                 nextWordController.onDirectInputOrSpace()
+                clearEnglishSuggestions(updateBar = true)
                 val comma = if (zh) "，" else ","
                 commitTextWithUndo(ic, comma, isTyping = true)
+                editorHasTextBeforeCursor = true
                 onHostTextCommitted(comma)
                 committedDirect = true
                 shouldUpdateAutoCap = true
@@ -2489,13 +2496,26 @@ class SilanImeService : InputMethodService() {
                 board == KeyboardBoard.LETTERS && code.length == 1 && code[0] in 'a'..'z' -> {
                     val shifted = shiftStateMachine.isUpperCase
                     if (rime && !shifted) {
+                        clearEnglishSuggestions(updateBar = false)
                         nextWordController.onComposingStarted()
                         rimeKey(code[0].code)
                     } else {
                         nextWordController.onDirectInputOrSpace()
                         val direct = if (shifted) code.uppercase() else code
                         commitTextWithUndo(ic, direct, isTyping = true)
+                        editorHasTextBeforeCursor = true
                         onHostTextCommitted(direct)
+                        telemetry.recordCommit(isChinese = false, isMixedZhEn = false)
+                        if (!zh && !isPasswordField) {
+                            val nextPrefix = if (activeEnglishPrefix.length < EnglishWordPredictor.MAX_PREFIX_LEN) {
+                                activeEnglishPrefix + direct
+                            } else {
+                                ""
+                            }
+                            updateEnglishSuggestionsForPrefix(nextPrefix)
+                        } else {
+                            clearEnglishSuggestions(updateBar = true)
+                        }
                         committedDirect = true
                     }
                     shiftStateMachine.onLetterCommitted()
@@ -2505,7 +2525,13 @@ class SilanImeService : InputMethodService() {
                     nextWordController.onDirectInputOrSpace()
                     commitRaw()
                     commitTextWithUndo(ic, code, isTyping = true)
+                    editorHasTextBeforeCursor = true
                     onHostTextCommitted(code)
+                    if (!zh && !isPasswordField && code == "'" && activeEnglishPrefix.isNotEmpty()) {
+                        updateEnglishSuggestionsForPrefix(activeEnglishPrefix + "'")
+                    } else {
+                        clearEnglishSuggestions(updateBar = true)
+                    }
                     committedDirect = true
                     shouldUpdateAutoCap = true
                 }
@@ -2556,9 +2582,11 @@ class SilanImeService : InputMethodService() {
             }
             "ret" -> {
                 if (composing) {
-                    if (RimeEngine.ready && Rime.candidates().isNotEmpty()) {
-                        Rime.selectCandidate(0)
-                        sync(refreshUi = false)
+                    if (RimeEngine.ready && lastRimeCandidates.isNotEmpty()) {
+                        val t0 = System.nanoTime()
+                        val snap = Rime.selectCandidateSnapshot(0)
+                        telemetry.recordRimeJniNanos(System.nanoTime() - t0)
+                        applyRimeSnapshot(snap, refreshUi = false)
                     } else {
                         commitRaw()
                     }
@@ -2611,6 +2639,7 @@ class SilanImeService : InputMethodService() {
         quickPasteController.onUserTypingOrAction()
         candidateDeleteController.dismissPopup()
         nextWordController.onCursorMoved()
+        clearEnglishSuggestions(updateBar = true)
         if (composing) {
             commitRaw()
             refresh()
@@ -2629,6 +2658,8 @@ class SilanImeService : InputMethodService() {
             if (composing) {
                 if (RimeEngine.ready) Rime.clearComposition()
                 composing = false
+                lastRimePreedit = ""
+                lastRimeCandidates = emptyArray()
                 askSilanController.setInstructionComposing("")
             } else {
                 askSilanController.clearInstruction()
@@ -2643,10 +2674,14 @@ class SilanImeService : InputMethodService() {
         quickPasteController.onUserTypingOrAction()
         candidateDeleteController.dismissPopup()
         nextWordController.onDelete()
+        clearEnglishSuggestions(updateBar = true)
+        telemetry.recordClearSwipe()
         val ic = currentInputConnection ?: return
         if (composing) {
             if (RimeEngine.ready) Rime.clearComposition()
             composing = false
+            lastRimePreedit = ""
+            lastRimeCandidates = emptyArray()
             ic.setComposingText("", 1)
             ic.finishComposingText()
             refresh()
@@ -2656,39 +2691,85 @@ class SilanImeService : InputMethodService() {
         if (!selected.isNullOrEmpty()) {
             ic.commitText("", 1)
             typingAccumulator.onClearDraft()
+            editorHasTextBeforeCursor = !ic.getTextBeforeCursor(1, 0).isNullOrEmpty()
             refresh()
         }
     }
 
     private fun rimeKey(keysym: Int) {
-        Rime.processKey(keysym, 0)
-        sync(refreshUi = false)
+        if (!RimeEngine.ready) return
+        val t0 = System.nanoTime()
+        val snap = Rime.processKeySnapshot(keysym, 0)
+        telemetry.recordRimeJniNanos(System.nanoTime() - t0)
+        applyRimeSnapshot(snap, refreshUi = false)
     }
 
-    /** Pulls Rime's committed text and composition into either [InstructionBuffer] or the host editor. */
+    /** Pulls Rime's committed text and composition in one atomic JNI call. */
     private fun sync(refreshUi: Boolean = true) {
         if (!RimeEngine.ready) return
+        val t0 = System.nanoTime()
+        val snap = Rime.querySnapshot()
+        telemetry.recordRimeJniNanos(System.nanoTime() - t0)
+        applyRimeSnapshot(snap, refreshUi = refreshUi)
+    }
+
+    private fun applyRimeSnapshot(snap: RimeSnapshot, refreshUi: Boolean) {
+        lastRimePreedit = snap.preedit
+        lastRimeCandidates = snap.candidates
+        val committedText = snap.committed
+        if (committedText != null) {
+            RimeEngine.markUserDictDirty()
+        }
         if (askSilanController.isInstructionTyping) {
-            Rime.takeCommit()?.let { askSilanController.commitInstructionText(it) }
-            val preedit = Rime.preedit()
-            composing = preedit.isNotEmpty()
-            askSilanController.setInstructionComposing(preedit)
+            committedText?.let { askSilanController.commitInstructionText(it) }
+            composing = snap.preedit.isNotEmpty()
+            askSilanController.setInstructionComposing(snap.preedit)
             if (refreshUi) refresh()
             return
         }
         val ic = currentInputConnection ?: return
-        val committedText = Rime.takeCommit()
         if (committedText != null) {
             commitTextWithUndo(ic, committedText, isTyping = true)
+            editorHasTextBeforeCursor = true
             onHostTextCommitted(committedText)
+            val hasZh = committedText.any { it in '\u4e00'..'\u9fff' }
+            val hasEn = committedText.any { it in 'a'..'z' || it in 'A'..'Z' }
+            telemetry.recordCommit(isChinese = hasZh, isMixedZhEn = hasZh && hasEn)
         }
-        val preedit = Rime.preedit()
-        composing = preedit.isNotEmpty()
-        if (composing) ic.setComposingText(preedit, 1) else ic.finishComposingText()
+        composing = snap.preedit.isNotEmpty()
+        if (composing) ic.setComposingText(snap.preedit, 1) else ic.finishComposingText()
         if (refreshUi) refresh()
         if (committedText != null && !composing) {
             nextWordController.onChineseWordCommitted(committedText)
             completionController.onTextCommitted()
+        }
+    }
+
+    private fun clearEnglishSuggestions(updateBar: Boolean) {
+        val hadSuggestions = activeEnglishSuggestions.isNotEmpty()
+        activeEnglishPrefix = ""
+        activeEnglishSuggestions = emptyList()
+        if (updateBar && hadSuggestions) {
+            bar?.setNextWordSuggestions(nextWordController.state.suggestions)
+        }
+    }
+
+    private fun updateEnglishSuggestionsForPrefix(prefix: String) {
+        activeEnglishPrefix = prefix
+        val suggestions = if (prefix.length >= EnglishWordPredictor.MIN_PREFIX_LEN) {
+            EnglishWordRuntime.predictor().suggest(prefix)
+        } else {
+            emptyList()
+        }
+        val wasEmpty = activeEnglishSuggestions.isEmpty()
+        activeEnglishSuggestions = suggestions
+        if (suggestions.isNotEmpty() && wasEmpty) {
+            telemetry.recordNextWordShown()
+        }
+        if (suggestions.isNotEmpty()) {
+            bar?.setNextWordSuggestions(suggestions)
+        } else if (!wasEmpty) {
+            bar?.setNextWordSuggestions(nextWordController.state.suggestions)
         }
     }
 
@@ -2701,9 +2782,53 @@ class SilanImeService : InputMethodService() {
         completionController.onUserKeyOrAction()
         quickPasteController.onUserTypingOrAction()
         val ic = currentInputConnection ?: return
+        if (activeEnglishSuggestions.isNotEmpty()) {
+            val picked = activeEnglishSuggestions.getOrNull(index) ?: return
+            val prefix = activeEnglishPrefix
+            val replacement = "$picked "
+            val verifiedBefore = if (prefix.isNotEmpty()) {
+                ic.getTextBeforeCursor(prefix.length, 0)?.toString()
+            } else {
+                null
+            }
+            ic.beginBatchEdit()
+            val committed = try {
+                if (prefix.isNotEmpty() && verifiedBefore == prefix) {
+                    ic.deleteSurroundingText(prefix.length, 0) && ic.commitText(replacement, 1)
+                } else {
+                    ic.commitText(replacement, 1)
+                }
+            } finally {
+                ic.endBatchEdit()
+            }
+            clearEnglishSuggestions(updateBar = true)
+            if (committed) {
+                val baseStart = if (prefix.isNotEmpty() && lastSelStart >= prefix.length) {
+                    lastSelStart - prefix.length
+                } else {
+                    lastSelStart
+                }
+                recordUndoCommit(
+                    committedText = replacement,
+                    replacedText = if (verifiedBefore == prefix) prefix else "",
+                    baseStart = baseStart,
+                )
+                editorHasTextBeforeCursor = true
+                onHostTextCommitted(replacement)
+                telemetry.recordNextWordAccepted()
+                telemetry.recordCommit(isChinese = false, isMixedZhEn = false)
+                bar?.let { feedback.play(it, KeyFeedbackKind.LETTER) }
+                updateAutoCap()
+                refresh()
+                completionController.onTextCommitted()
+            }
+            return
+        }
         val committed = nextWordController.onSuggestionTapped(index) { word ->
             commitTextWithUndo(ic, word, isTyping = true)
+            editorHasTextBeforeCursor = true
         } ?: return
+        telemetry.recordNextWordAccepted()
         onHostTextCommitted(committed)
         bar?.let { feedback.play(it, KeyFeedbackKind.LETTER) }
         refresh()
@@ -2717,6 +2842,9 @@ class SilanImeService : InputMethodService() {
         anchorView: View,
     ) {
         if (voiceController.state.isCapturingOrFlushing) return
+        if (source == CandidateDeleteSource.NEXT_WORD_SUGGESTION && activeEnglishSuggestions.isNotEmpty()) {
+            return
+        }
         val overlay = deletePopupOverlay ?: return
         val root = overlay.parent as? View ?: overlay
         pendingDeleteAnchor = CandidateDeletePopupOverlay.anchorRelativeTo(anchorView, root)
@@ -2751,6 +2879,8 @@ class SilanImeService : InputMethodService() {
     }
 
     private fun onRimeCandidatesRefreshedAfterDelete(candidates: Array<String>, preedit: String) {
+        lastRimeCandidates = candidates
+        lastRimePreedit = preedit
         composing = preedit.isNotEmpty() || candidates.isNotEmpty()
         if (askSilanController.isInstructionTyping) {
             askSilanController.setInstructionComposing(preedit)
@@ -2768,10 +2898,15 @@ class SilanImeService : InputMethodService() {
         val raw = Rime.rawInput()
         Rime.clearComposition()
         composing = false
+        lastRimePreedit = ""
+        lastRimeCandidates = emptyArray()
         if (askSilanController.isInstructionTyping) {
             askSilanController.commitInstructionText(raw)
         } else {
-            currentInputConnection?.let { commitTextWithUndo(it, raw, isTyping = true) }
+            currentInputConnection?.let {
+                commitTextWithUndo(it, raw, isTyping = true)
+                editorHasTextBeforeCursor = true
+            }
             onHostTextCommitted(raw)
         }
     }
@@ -2838,31 +2973,43 @@ class SilanImeService : InputMethodService() {
         val keyboard = keyboard ?: return
         val inInstructionTyping = askSilanController.isInstructionTyping
         val label = returnLabel()
-        keyboard.rows = when (board) {
+        val nextRows = when (board) {
             KeyboardBoard.LETTERS -> Layouts.letters(zh, label, bottomRowVariant)
             KeyboardBoard.SYMBOLS_PAGE_1 -> Layouts.symbols(zh, label, page = 0)
             KeyboardBoard.SYMBOLS_PAGE_2 -> Layouts.symbols(zh, label, page = 1)
             KeyboardBoard.NUMPAD -> Layouts.numpad(numpadVariant, zh, label)
         }
-        keyboard.upperCaseLabels = false
-        keyboard.zhMode = zh
-        keyboard.shiftState = shiftStateMachine.state
-        keyboard.numpadMode = board == KeyboardBoard.NUMPAD
-        keyboard.returnActive = if (inInstructionTyping) {
+        val nextShiftState = shiftStateMachine.state
+        val nextNumpadMode = board == KeyboardBoard.NUMPAD
+        val nextReturnActive = if (inInstructionTyping) {
             askSilanController.canSubmitInstruction || composing
         } else {
-            !composing && label != "换行" &&
-                !currentInputConnection?.getTextBeforeCursor(1, 0).isNullOrEmpty()
+            !composing && label != "换行" && editorHasTextBeforeCursor
         }
-        keyboard.invalidate()
+        val visualChanged = keyboard.rows !== nextRows ||
+            keyboard.upperCaseLabels ||
+            keyboard.zhMode != zh ||
+            keyboard.shiftState != nextShiftState ||
+            keyboard.numpadMode != nextNumpadMode ||
+            keyboard.returnActive != nextReturnActive
 
-        askSilanPanel?.zhMode = zh
+        keyboard.rows = nextRows
+        keyboard.upperCaseLabels = false
+        keyboard.zhMode = zh
+        keyboard.shiftState = nextShiftState
+        keyboard.numpadMode = nextNumpadMode
+        keyboard.returnActive = nextReturnActive
+        if (visualChanged) {
+            keyboard.invalidate()
+        }
+
+        panelHost?.askSilanPanelIfCreated?.zhMode = zh
 
         val bar = bar ?: return
         bar.zhMode = zh
         val allowRime = !isPasswordField || inInstructionTyping
-        val candidates = if (composing && allowRime && RimeEngine.ready) Rime.candidates() else emptyArray()
-        val preedit = if (composing && allowRime && RimeEngine.ready) Rime.preedit() else ""
+        val candidates = if (composing && allowRime && RimeEngine.ready) lastRimeCandidates else emptyArray()
+        val preedit = if (composing && allowRime && RimeEngine.ready) lastRimePreedit else ""
         bar.show(candidates, preedit = preedit)
         bar.setOnboardingHint(if (showOnboardingHint) getString(R.string.idle_hint_open_settings) else null)
         bar.setStatus(if (RimeEngine.ready || !zh) "" else "正在准备词库…")

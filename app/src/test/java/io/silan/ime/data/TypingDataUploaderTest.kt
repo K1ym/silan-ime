@@ -423,6 +423,29 @@ class TypingDataUploaderTest {
         assertEquals(1, buffer.stats().count)
     }
 
+    @Test
+    fun midBatchFailureStillFlushesPreviouslyAcceptedEventsAndForwardsSpaceId() {
+        pairingPrefs.setSelectedSpaceId("space_personal_01")
+
+        buffer.append(sampleEvent(id = "ev-b1", text = "第一条已成功"))
+        buffer.append(sampleEvent(id = "ev-b2", text = "第二条也成功"))
+        buffer.append(sampleEvent(id = "ev-b3", text = "第三条遇服务端故障"))
+
+        enqueueAcceptedEvent("srv-b1")
+        enqueueAcceptedEvent("srv-b2")
+        server.enqueue(MockResponse().setResponseCode(503).setBody("""{"error":"unavailable"}"""))
+
+        val result = uploader.syncNow()
+        assertTrue(result is TypingUploadResult.Failed)
+        // First two events must be purged in one batched flush while the failed 3rd event stays buffered.
+        assertEquals(1, buffer.stats().count)
+        assertEquals("ev-b3", buffer.snapshotAll().single().clientEventId)
+
+        val req1 = server.takeRequest(5, TimeUnit.SECONDS)!!
+        val obj1 = AiJson.parseObjectOrNull(req1.body.readUtf8())!!
+        assertEquals("space_personal_01", obj1["spaceId"])
+    }
+
     private fun decodeJwtPayload(jwt: String): Map<String, Any?> {
         val parts = jwt.split('.')
         val json = String(DpopSigner.base64UrlDecode(parts[1]), StandardCharsets.UTF_8)

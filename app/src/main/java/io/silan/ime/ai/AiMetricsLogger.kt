@@ -3,6 +3,8 @@ package io.silan.ime.ai
 import android.content.Context
 import android.content.pm.ApplicationInfo
 import android.util.Log
+import io.silan.ime.telemetry.TelemetryRuntime
+import io.silan.ime.telemetry.TelemetryStore
 
 /**
  * Privacy-safe metrics snapshot for a single AI call.
@@ -27,13 +29,16 @@ data class AiMetricEvent(
 
 /**
  * Redacted structured logger mirroring [io.silan.ime.PerfTracker].
- * Logs only latency, token counts, character counts, and error categories in debuggable builds.
+ * Logs only latency, token counts, character counts, and error categories in debuggable builds,
+ * and aggregates privacy-safe counters into [TelemetryStore] when attached.
  */
 class AiMetricsLogger(
     val enabled: Boolean,
     private val sink: (tag: String, message: String) -> Unit = DEFAULT_SINK,
+    private val telemetry: TelemetryStore? = null,
 ) {
     fun log(event: AiMetricEvent) {
+        telemetry?.recordAiEvent(event)
         if (!enabled) return
         sink(TAG, format(event))
     }
@@ -53,7 +58,10 @@ class AiMetricsLogger(
 
         fun forContext(context: Context): AiMetricsLogger {
             val debuggable = (context.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
-            return AiMetricsLogger(enabled = debuggable)
+            return AiMetricsLogger(
+                enabled = debuggable,
+                telemetry = TelemetryRuntime.store(context),
+            )
         }
 
         fun format(event: AiMetricEvent): String = buildString {

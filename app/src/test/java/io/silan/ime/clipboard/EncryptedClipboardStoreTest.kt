@@ -14,6 +14,7 @@ import org.junit.rules.TemporaryFolder
 import java.io.File
 import java.nio.charset.StandardCharsets
 import java.security.SecureRandom
+import java.util.concurrent.Executor
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
@@ -182,6 +183,46 @@ class EncryptedClipboardStoreTest {
         assertEquals(0, store.totalCount())
         assertNull(store.record("should-not-store", copiedAtMs = 4_000L))
         assertFalse(file.exists())
+    }
+
+    @Test
+    fun asyncPersistSkipsSupersededSnapshotsAndNeverResurrectsClearedData() {
+        val file = File(tempFolder.root, "async-clip.enc")
+        val cipher = JvmAesGcmCipher()
+        val queued = ArrayList<Runnable>()
+        val manualExecutor = Executor { queued.add(it) }
+        val store = EncryptedClipboardStore(
+            file = file,
+            cipher = cipher,
+            isEnabled = { true },
+            clockMs = { 10_000L },
+            idGenerator = { "c-${queued.size}" },
+            persistExecutor = manualExecutor,
+        )
+
+        store.record("first-item", copiedAtMs = 1_000L)
+        store.record("second-item", copiedAtMs = 2_000L)
+        assertEquals(2, queued.size)
+        // Before background I/O runs, disk hasn't been touched yet.
+        assertFalse(file.exists())
+
+        // Clearing supersedes earlier queued writes; draining all tasks must leave file deleted.
+        store.clearAll()
+        assertEquals(3, queued.size)
+        for (task in queued) {
+            task.run()
+        }
+        assertFalse(file.exists())
+
+        // Fresh record + drain + warmUp reload verifies normal async persistence.
+        queued.clear()
+        store.record("persisted-after-clear", copiedAtMs = 3_000L)
+        queued.forEach { it.run() }
+        assertTrue(file.exists())
+
+        val reloaded = newStore(file = file, cipher = cipher)
+        reloaded.warmUp()
+        assertEquals(listOf("persisted-after-clear"), reloaded.recentEntries().map { it.text })
     }
 
     private class JvmAesGcmCipher : SecretCipher {

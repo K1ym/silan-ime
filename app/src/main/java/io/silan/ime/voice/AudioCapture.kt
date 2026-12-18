@@ -143,6 +143,7 @@ class AndroidAudioCapture(
     private val warningDurationMs: Long = AudioCaptureConstants.WARNING_DURATION_MS,
     private val rmsEmitIntervalMs: Long = AudioCaptureConstants.RMS_EMIT_INTERVAL_MS,
     private val clockMs: () -> Long = { System.nanoTime() / 1_000_000L },
+    private val fgsBridge: VoiceCaptureFgsBridge = VoiceCaptureFgsBridge.NOOP,
 ) : AudioCapture {
 
     @SuppressLint("MissingPermission")
@@ -162,26 +163,46 @@ class AndroidAudioCapture(
         val frameBytes = AudioCaptureConstants.FRAME_SAMPLES * 2
         val bufferSizeBytes = maxOf(minBufBytes * 2, frameBytes * 4)
 
-        // TODO(M4-FGS): If Android 16 tablet smoke testing reveals OEM silent zero-audio or
-        // SecurityException on direct IME AudioRecord, start a short-lived
-        // VoiceCaptureForegroundService (foregroundServiceType="microphone") here before
-        // initializing AudioRecord and stop it immediately inside Session.releaseRecordOnce().
+        var fgsStarted = if (fgsBridge.shouldUseFallback()) {
+            fgsBridge.startForCapture()
+        } else {
+            false
+        }
+
+        fun constructRecord(): AudioRecord = AudioRecord(
+            MediaRecorder.AudioSource.VOICE_RECOGNITION,
+            sampleRateHz,
+            AudioFormat.CHANNEL_IN_MONO,
+            AudioFormat.ENCODING_PCM_16BIT,
+            bufferSizeBytes,
+        )
 
         val record = try {
-            AudioRecord(
-                MediaRecorder.AudioSource.VOICE_RECOGNITION,
-                sampleRateHz,
-                AudioFormat.CHANNEL_IN_MONO,
-                AudioFormat.ENCODING_PCM_16BIT,
-                bufferSizeBytes,
-            )
+            constructRecord()
         } catch (se: SecurityException) {
-            throw AudioCaptureException(
-                code = AudioCaptureErrorCode.PERMISSION_DENIED,
-                message = "RECORD_AUDIO denied while constructing AudioRecord",
-                cause = se,
-            )
+            if (!fgsStarted && fgsBridge.startForCapture()) {
+                fgsStarted = true
+                fgsBridge.onZeroAudioObserved()
+                try {
+                    constructRecord()
+                } catch (retryErr: Throwable) {
+                    fgsBridge.stopAfterCapture()
+                    throw AudioCaptureException(
+                        code = AudioCaptureErrorCode.PERMISSION_DENIED,
+                        message = "RECORD_AUDIO denied even after FGS fallback",
+                        cause = retryErr,
+                    )
+                }
+            } else {
+                if (fgsStarted) fgsBridge.stopAfterCapture()
+                throw AudioCaptureException(
+                    code = AudioCaptureErrorCode.PERMISSION_DENIED,
+                    message = "RECORD_AUDIO denied while constructing AudioRecord",
+                    cause = se,
+                )
+            }
         } catch (t: Throwable) {
+            if (fgsStarted) fgsBridge.stopAfterCapture()
             throw AudioCaptureException(
                 code = AudioCaptureErrorCode.INIT_FAILED,
                 message = "Failed to construct AudioRecord",
@@ -191,6 +212,7 @@ class AndroidAudioCapture(
 
         if (record.state != AudioRecord.STATE_INITIALIZED) {
             runCatching { record.release() }
+            if (fgsStarted) fgsBridge.stopAfterCapture()
             throw AudioCaptureException(
                 code = AudioCaptureErrorCode.INIT_FAILED,
                 message = "AudioRecord state not initialized (${record.state})",
@@ -201,6 +223,7 @@ class AndroidAudioCapture(
             record.startRecording()
         } catch (se: SecurityException) {
             runCatching { record.release() }
+            if (fgsStarted) fgsBridge.stopAfterCapture()
             throw AudioCaptureException(
                 code = AudioCaptureErrorCode.PERMISSION_DENIED,
                 message = "RECORD_AUDIO denied on startRecording()",
@@ -208,6 +231,7 @@ class AndroidAudioCapture(
             )
         } catch (t: Throwable) {
             runCatching { record.release() }
+            if (fgsStarted) fgsBridge.stopAfterCapture()
             throw AudioCaptureException(
                 code = AudioCaptureErrorCode.START_FAILED,
                 message = "AudioRecord.startRecording() failed",
@@ -218,13 +242,14 @@ class AndroidAudioCapture(
         if (record.recordingState != AudioRecord.RECORDSTATE_RECORDING) {
             runCatching { record.stop() }
             runCatching { record.release() }
+            if (fgsStarted) fgsBridge.stopAfterCapture()
             throw AudioCaptureException(
                 code = AudioCaptureErrorCode.START_FAILED,
                 message = "AudioRecord did not enter RECORDSTATE_RECORDING",
             )
         }
 
-        val session = CaptureSessionImpl(record, listener)
+        val session = CaptureSessionImpl(record, listener, fgsStarted)
         session.startReaderThread()
         return session
     }
@@ -232,6 +257,7 @@ class AndroidAudioCapture(
     private inner class CaptureSessionImpl(
         private val record: AudioRecord,
         private val listener: AudioCaptureListener,
+        private val fgsStarted: Boolean,
     ) : AudioCaptureSession {
         private val activeFlag = AtomicBoolean(true)
         private val stopCalled = AtomicBoolean(false)
@@ -311,6 +337,7 @@ class AndroidAudioCapture(
 
                     if (probe.observe(buffer, read)) {
                         zeroAudioFlag.set(true)
+                        fgsBridge.onZeroAudioObserved()
                         listener.onZeroAudioDetected()
                     }
 
@@ -372,7 +399,9 @@ class AndroidAudioCapture(
             }
             if (released.compareAndSet(false, true)) {
                 runCatching { record.release() }
-                // TODO(M4-FGS): Stop VoiceCaptureForegroundService here if FGS fallback is enabled.
+                if (fgsStarted) {
+                    fgsBridge.stopAfterCapture()
+                }
             }
         }
     }

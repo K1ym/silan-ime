@@ -10,6 +10,7 @@ import android.os.Handler
 import android.os.Looper
 import android.view.MotionEvent
 import android.view.View
+import io.silan.ime.telemetry.TelemetryRuntime
 import kotlin.math.abs
 import kotlin.math.hypot
 
@@ -25,10 +26,13 @@ class KeyboardView(
 ) : View(context) {
     var rows: List<KeyRow> = emptyList()
         set(value) {
+            if (field == value) return
             field = value
             layoutKeys()
             invalidate()
         }
+    var layoutRecomputeCountForTest: Int = 0
+        private set
     var upperCaseLabels = false
     var zhMode = true
     var shiftState: ShiftState = ShiftState.OFF
@@ -180,6 +184,10 @@ class KeyboardView(
             padTop = padTop,
             split = splitParams,
         )
+        if (width > 0 && rows.isNotEmpty()) {
+            layoutRecomputeCountForTest++
+            TelemetryRuntime.storeIfInitialized()?.recordLayoutRecompute()
+        }
     }
 
     private fun hitTestConfig(): HitTestConfig {
@@ -213,6 +221,7 @@ class KeyboardView(
         val hintTopInset = dp(FeelDimens.HINT_MARGIN_TOP_DP) - hintPaint.fontMetrics.ascent
         val hintEndInset = dp(FeelDimens.HINT_MARGIN_END_DP)
 
+        var shadowActive = false
         for (p in placed) {
             val k = p.key
             if (k.code == "none") continue
@@ -229,14 +238,16 @@ class KeyboardView(
 
             val drawShadow = !isReturnOn && !isPressed && (!k.fn || skinStyle.fnHasShadow) &&
                 palette.keyShadow != 0 && shadowRadius > 0f
-            if (drawShadow) {
-                fill.setShadowLayer(shadowRadius, 0f, shadowDy, palette.keyShadow)
-            } else {
-                fill.clearShadowLayer()
+            if (drawShadow != shadowActive) {
+                if (drawShadow) {
+                    fill.setShadowLayer(shadowRadius, 0f, shadowDy, palette.keyShadow)
+                } else {
+                    fill.clearShadowLayer()
+                }
+                shadowActive = drawShadow
             }
             fill.color = bg
             canvas.drawRoundRect(rect.left, rect.top, rect.right, rect.bottom, r, r, fill)
-            if (drawShadow) fill.clearShadowLayer()
 
             val borderColor = when {
                 isReturnOn -> palette.btn
@@ -260,9 +271,21 @@ class KeyboardView(
             }
 
             when (k.code) {
-                "shift" -> drawShiftIcon(canvas, rect)
+                "shift" -> {
+                    if (shadowActive) {
+                        fill.clearShadowLayer()
+                        shadowActive = false
+                    }
+                    drawShiftIcon(canvas, rect)
+                }
                 "del" -> drawIcon(canvas, rect, palette.fnInk, deletePath, filled = false)
-                "space" -> drawSpaceKey(canvas, rect, isActive = isPressed)
+                "space" -> {
+                    if (shadowActive) {
+                        fill.clearShadowLayer()
+                        shadowActive = false
+                    }
+                    drawSpaceKey(canvas, rect, isActive = isPressed)
+                }
                 else -> {
                     val label = labelOf(k)
                     val isReturn = k.code == "ret"
@@ -299,6 +322,9 @@ class KeyboardView(
                     }
                 }
             }
+        }
+        if (shadowActive) {
+            fill.clearShadowLayer()
         }
     }
 
