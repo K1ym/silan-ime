@@ -106,6 +106,15 @@ class SecretStore internal constructor(
 
     fun clearSilanAccessToken() = clearSecret(KEY_SILAN_ACCESS_TOKEN)
 
+    fun hasSilanRefreshToken(): Boolean = hasSecret(KEY_SILAN_REFRESH_TOKEN)
+
+    fun writeSilanRefreshToken(rawToken: String): Boolean =
+        writeSecret(KEY_SILAN_REFRESH_TOKEN, rawToken)
+
+    fun readSilanRefreshToken(): String? = readSecret(KEY_SILAN_REFRESH_TOKEN)
+
+    fun clearSilanRefreshToken() = clearSecret(KEY_SILAN_REFRESH_TOKEN)
+
     private fun handleCorruptKeystore(name: String, clearKeyAlias: Boolean) {
         storage.remove(name)
         if (clearKeyAlias) {
@@ -115,12 +124,13 @@ class SecretStore internal constructor(
     }
 
     override fun toString(): String =
-        "SecretStore(hasKey=${hasApiKey()}, hasSilanToken=${hasSilanAccessToken()})"
+        "SecretStore(hasKey=${hasApiKey()}, hasSilanToken=${hasSilanAccessToken()}, hasSilanRefreshToken=${hasSilanRefreshToken()})"
 
     companion object {
         internal const val PREFS_NAME = "silan_ime_secrets"
         internal const val KEY_API_KEY = "openai_api_key_v1"
         internal const val KEY_SILAN_ACCESS_TOKEN = "silan_access_token_v1"
+        internal const val KEY_SILAN_REFRESH_TOKEN = "silan_refresh_token_v1"
         internal const val KEY_ALIAS = "silan_ime_ai_master_key"
         internal const val ENVELOPE_PREFIX = "v1:"
         internal const val GCM_IV_LENGTH_BYTES = 12

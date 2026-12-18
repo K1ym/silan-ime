@@ -37,21 +37,25 @@ data class SilanClientMetadata(
     }
 }
 
-/** Response shape for `GET /api/ime/health` (Silan Task 2). */
+/** Response shape for `GET /api/ime/health` (Silan v0.3 `ImeHealthResponseSchema`). */
 data class SilanImeHealth(
-    val environmentId: String,
-    val environmentName: String,
-    val serverVersion: String,
-    val modelConfigured: Boolean,
-    val memoryAvailable: Boolean,
-    val serverAsrAvailable: Boolean,
-    val grantedScopes: Set<String>,
-    val latencyMs: Long,
+    val ok: Boolean = true,
+    val protocolVersion: String = "",
+    val authorityEpoch: Long = 0L,
+    val serverTimeMs: Long = 0L,
+    val grantedScopes: Set<String> = emptySet(),
+    val latencyMs: Long = 0L,
+    val environmentId: String = "",
+    val environmentName: String = "",
+    val serverVersion: String = "",
+    val modelConfigured: Boolean = true,
+    val memoryAvailable: Boolean = true,
+    val serverAsrAvailable: Boolean = false,
 )
 
 /**
- * Abstraction over Silan Task 2 IME endpoints (`/api/ime/health`, `/api/ime/disconnect`) so paths
- * or response shapes can be adjusted cleanly without touching pairing/token management logic.
+ * Abstraction over Silan IME endpoints (`/api/ime/health`, `/api/ime/disconnect`) so paths
+ * or response shapes remain cleanly isolated from pairing/token management logic.
  */
 interface SilanImeEndpoints {
     val healthPath: String
@@ -65,29 +69,72 @@ object DefaultSilanImeEndpoints : SilanImeEndpoints {
 
     override fun parseHealthResponse(jsonBody: String, latencyMs: Long): SilanImeHealth? {
         val obj = AiJson.parseObjectOrNull(jsonBody) ?: return null
+        val okVal = obj["ok"] as? Boolean
+        val protocolVersion = (obj["protocolVersion"] as? String)?.trim().orEmpty()
+        val v03Scopes = extractStringSet(obj["scopes"] as? List<*>)
+        val legacyScopes = extractStringSet(obj["grantedScopes"] as? List<*>)
+        val scopes = if (v03Scopes.isNotEmpty()) v03Scopes else legacyScopes
+        val authorityEpoch = (obj["authorityEpoch"] as? Number)?.toLong() ?: 0L
+        val serverTimeMs = (obj["serverTimeMs"] as? Number)?.toLong()
+
         val environmentId = (obj["environmentId"] as? String)?.trim().orEmpty()
         val environmentName = (obj["environmentName"] as? String)?.trim().orEmpty()
         val serverVersion = (obj["serverVersion"] as? String)?.trim().orEmpty()
-        val modelConfigured = obj["modelConfigured"] as? Boolean ?: false
-        val memoryAvailable = obj["memoryAvailable"] as? Boolean ?: false
-        val serverAsrAvailable = obj["serverAsrAvailable"] as? Boolean ?: false
-        val scopes = (obj["grantedScopes"] as? List<*>)
-            ?.mapNotNull { (it as? String)?.trim()?.takeIf { s -> s.isNotEmpty() } }
-            ?.toSet()
-            ?: emptySet()
-        if (environmentId.isEmpty() && environmentName.isEmpty() && serverVersion.isEmpty()) {
-            return null
+
+        // Primary Silan v0.3 contract: { ok, protocolVersion: "ime-m5", scopes, authorityEpoch, serverTimeMs }.
+        if (okVal != null &&
+            protocolVersion == SilanAuthClient.PROTOCOL_VERSION_M5 &&
+            scopes.isNotEmpty() &&
+            authorityEpoch >= 1L &&
+            serverTimeMs != null &&
+            serverTimeMs >= 0L
+        ) {
+            return SilanImeHealth(
+                ok = okVal,
+                protocolVersion = protocolVersion,
+                authorityEpoch = authorityEpoch,
+                serverTimeMs = serverTimeMs,
+                grantedScopes = scopes,
+                latencyMs = latencyMs,
+                environmentId = environmentId,
+                environmentName = environmentName,
+                serverVersion = serverVersion,
+                modelConfigured = (obj["modelConfigured"] as? Boolean) ?: okVal,
+                memoryAvailable = (obj["memoryAvailable"] as? Boolean) ?: okVal,
+                serverAsrAvailable = (obj["serverAsrAvailable"] as? Boolean)
+                    ?: (SilanAuthClient.SCOPE_IME_VOICE_TRANSCRIBE in scopes),
+            )
         }
-        return SilanImeHealth(
-            environmentId = environmentId,
-            environmentName = environmentName,
-            serverVersion = serverVersion,
-            modelConfigured = modelConfigured,
-            memoryAvailable = memoryAvailable,
-            serverAsrAvailable = serverAsrAvailable,
-            grantedScopes = scopes,
-            latencyMs = latencyMs,
-        )
+
+        // Graceful fallback for legacy health shape when explicit environment metadata is present.
+        if (environmentId.isNotEmpty() || environmentName.isNotEmpty() || serverVersion.isNotEmpty()) {
+            return SilanImeHealth(
+                ok = okVal ?: true,
+                protocolVersion = protocolVersion,
+                authorityEpoch = authorityEpoch.coerceAtLeast(0L),
+                serverTimeMs = (serverTimeMs ?: 0L).coerceAtLeast(0L),
+                grantedScopes = scopes,
+                latencyMs = latencyMs,
+                environmentId = environmentId,
+                environmentName = environmentName,
+                serverVersion = serverVersion,
+                modelConfigured = obj["modelConfigured"] as? Boolean ?: false,
+                memoryAvailable = obj["memoryAvailable"] as? Boolean ?: false,
+                serverAsrAvailable = obj["serverAsrAvailable"] as? Boolean ?: false,
+            )
+        }
+
+        return null
+    }
+
+    private fun extractStringSet(raw: List<*>?): Set<String> {
+        if (raw == null || raw.isEmpty()) return emptySet()
+        val out = LinkedHashSet<String>(raw.size)
+        for (item in raw) {
+            val s = (item as? String)?.trim()
+            if (!s.isNullOrEmpty()) out.add(s)
+        }
+        return out
     }
 }
 
@@ -97,6 +144,10 @@ data class SilanPairOutcome(
     val grantedScopes: Set<String>,
     val expiresAtMs: Long,
     val health: SilanImeHealth?,
+    val deviceId: String = "",
+    val compartmentId: String = "",
+    val authorityEpoch: Long = 0L,
+    val renewalExpiresAtMs: Long = 0L,
 )
 
 data class SilanHttpResponse(
@@ -108,12 +159,14 @@ data class SilanHttpResponse(
 data class SilanDisconnectOutcome(
     val remoteRevoked: Boolean,
     val localCleared: Boolean,
+    val revokedEpoch: Long? = null,
+    val shredded: Boolean = false,
 )
 
 sealed class SilanAuthError(val userMessage: String) {
     data object NotPaired : SilanAuthError("尚未连接到 Silan")
     data class Revoked(val dpopFailureReason: String? = null) : SilanAuthError(
-        if (dpopFailureReason == "time_window") {
+        if (dpopFailureReason == "time_window" || dpopFailureReason == "dpop_iat_out_of_window") {
             "设备时间与服务端偏差过大，请检查系统时间后重新配对"
         } else {
             "连接已被 Silan 撤销或超过 30 天未续期，已清除本地凭证，请重新扫码配对"
@@ -148,10 +201,10 @@ sealed class SilanAuthResult<out T> {
 }
 
 /**
- * Manages Silan OAuth 2.0 Token Exchange (RFC 8693) + DPoP (RFC 9449) pairing, single-flight
- * 30-day rolling token renewal, 401 revocation handling, health probes, and disconnect.
+ * Manages Silan v0.3 RFC 9449 DPoP pairing (`POST /oauth/token`), single-flight 30-day rolling
+ * `refresh_token` renewal, 401 revocation handling, health probes, and disconnect.
  *
- * Never logs access tokens, one-time pairing codes, or private keys.
+ * Never logs access tokens, refresh tokens, one-time pairing codes, or private keys.
  */
 class SilanAuthClient internal constructor(
     private val secretStore: SecretStore,
@@ -166,7 +219,7 @@ class SilanAuthClient internal constructor(
     private val renewalLock = Any()
 
     /**
-     * Exchanges a one-time pairing credential for a hardware-bound `dpop-access-token` at
+     * Exchanges a one-time pairing token for a hardware-bound DPoP access/refresh token pair at
      * `POST /oauth/token`, persists credentials, and runs a best-effort health probe.
      */
     fun pair(
@@ -185,18 +238,17 @@ class SilanAuthClient internal constructor(
         }
 
         val form = FormBody.Builder()
-            .add("grant_type", TOKEN_EXCHANGE_GRANT_TYPE)
-            .add("subject_token", target.oneTimeToken)
-            .add("subject_token_type", BOOTSTRAP_TOKEN_TYPE)
-            .add("requested_token_type", ACCESS_TOKEN_TYPE)
+            .add("grant_type", PAIRING_TOKEN_GRANT_TYPE)
+            .add("pairing_token", target.oneTimeToken)
             .apply {
-                val scopeValue = requestedScopes?.filter { it.isNotBlank() }?.joinToString(" ")
+                val scopeValue = requestedScopes?.map { it.trim() }?.filter { it.isNotEmpty() }?.joinToString(" ")
                 if (!scopeValue.isNullOrBlank()) {
                     add("scope", scopeValue)
                 }
-                if (clientMetadata.label.isNotBlank()) add("client_label", clientMetadata.label)
-                if (clientMetadata.deviceType.isNotBlank()) add("client_device_type", clientMetadata.deviceType)
-                if (clientMetadata.os.isNotBlank()) add("client_os", clientMetadata.os)
+                val deviceLabel = clientMetadata.label.trim().take(MAX_DEVICE_LABEL_CHARS)
+                if (deviceLabel.isNotEmpty()) {
+                    add("device_label", deviceLabel)
+                }
             }
             .build()
 
@@ -216,9 +268,15 @@ class SilanAuthClient internal constructor(
         if (resp.code == 401) {
             return SilanAuthResult.Failure(SilanAuthError.PairingCredentialInvalid)
         }
+        if (resp.code == 403) {
+            return SilanAuthResult.Failure(SilanAuthError.ScopeNotGranted)
+        }
         if (resp.code == 400) {
-            val reason = parseErrorField(resp.body, "reason")
-            return if (reason == "invalid_scope" || reason == "scope_not_granted") {
+            val reason = parseErrorField(resp.body, "reason") ?: parseErrorField(resp.body, "error")
+            return if (reason == "invalid_scope" ||
+                reason == "scope_not_granted" ||
+                reason == "ime_scope_ceiling_exceeded"
+            ) {
                 SilanAuthResult.Failure(SilanAuthError.ScopeNotGranted)
             } else {
                 SilanAuthResult.Failure(SilanAuthError.ServerError(resp.code))
@@ -237,13 +295,20 @@ class SilanAuthClient internal constructor(
             return SilanAuthResult.Failure(SilanAuthError.Protocol("服务端未签发 DPoP 绑定令牌"))
         }
 
-        val written = secretStore.writeSilanAccessToken(tokenPayload.accessToken)
-        if (!written) {
+        if (!secretStore.writeSilanAccessToken(tokenPayload.accessToken)) {
             return SilanAuthResult.Failure(SilanAuthError.KeystoreFailed)
+        }
+        if (tokenPayload.refreshToken.isNotEmpty()) {
+            if (!secretStore.writeSilanRefreshToken(tokenPayload.refreshToken)) {
+                secretStore.clearSilanAccessToken()
+                return SilanAuthResult.Failure(SilanAuthError.KeystoreFailed)
+            }
+        } else {
+            secretStore.clearSilanRefreshToken()
         }
 
         val now = clockMs()
-        val expiresAtMs = now + tokenPayload.expiresInSeconds * 1_000L
+        val expiresAtMs = resolveAccessExpiresAtMs(now, tokenPayload)
         val fallbackName = target.label?.takeIf { it.isNotBlank() }
             ?: baseUrl.toHttpUrlOrNull()?.host
             ?: baseUrl
@@ -254,10 +319,15 @@ class SilanAuthClient internal constructor(
             environmentName = fallbackName,
             grantedScopes = tokenPayload.scopes,
             tokenExpiresAtMs = expiresAtMs,
+            deviceId = tokenPayload.deviceId,
+            compartmentId = tokenPayload.compartmentId,
+            authorityEpoch = tokenPayload.authorityEpoch,
+            renewalExpiresAtMs = tokenPayload.renewalExpiresAtMs,
+            jkt = tokenPayload.jkt,
         )
 
-        // Best-effort health probe to fetch environmentName/id & initial latency.
-        // If Silan Task 2 isn't deployed yet (404), keep the successful pairing intact.
+        // Best-effort health probe to verify reachability, scopes, and initial latency.
+        // If health isn't available yet (404), keep the successful pairing intact.
         val health = when (val probe = checkHealth()) {
             is SilanAuthResult.Success -> probe.value
             is SilanAuthResult.Failure -> null
@@ -265,6 +335,7 @@ class SilanAuthClient internal constructor(
 
         val resolvedName = health?.environmentName?.takeIf { it.isNotBlank() } ?: fallbackName
         val resolvedScopes = health?.grantedScopes?.takeIf { it.isNotEmpty() } ?: tokenPayload.scopes
+        val resolvedEpoch = health?.authorityEpoch?.takeIf { it >= 1L } ?: tokenPayload.authorityEpoch
         return SilanAuthResult.Success(
             SilanPairOutcome(
                 serverBaseUrl = baseUrl,
@@ -272,13 +343,18 @@ class SilanAuthClient internal constructor(
                 grantedScopes = resolvedScopes,
                 expiresAtMs = expiresAtMs,
                 health = health,
+                deviceId = tokenPayload.deviceId,
+                compartmentId = tokenPayload.compartmentId,
+                authorityEpoch = resolvedEpoch,
+                renewalExpiresAtMs = tokenPayload.renewalExpiresAtMs,
             ),
         )
     }
 
     /**
-     * Returns a valid DPoP access token, renewing transparently via a single-flight lock when
-     * within [renewalSkewMs] of expiry or when [forceRefreshRejectedToken] matches the stored token.
+     * Returns a valid DPoP access token, renewing transparently via a single-flight lock using
+     * `grant_type=refresh_token` when within [renewalSkewMs] of expiry or when
+     * [forceRefreshRejectedToken] matches the stored token.
      */
     fun getValidAccessToken(forceRefreshRejectedToken: String? = null): SilanAuthResult<String> {
         val fastRecord = prefs.load()
@@ -305,22 +381,24 @@ class SilanAuthClient internal constructor(
                 return@synchronized SilanAuthResult.Failure(SilanAuthError.NotPaired)
             }
             val currentToken = secretStore.readSilanAccessToken()
-            if (currentToken.isNullOrBlank()) {
-                prefs.markRevoked()
-                return@synchronized SilanAuthResult.Failure(SilanAuthError.Revoked())
-            }
-            if (currentToken != forceRefreshRejectedToken &&
+            if (!currentToken.isNullOrBlank() &&
+                currentToken != forceRefreshRejectedToken &&
                 record.tokenExpiresAtMs - clockMs() > renewalSkewMs
             ) {
                 return@synchronized SilanAuthResult.Success(currentToken)
             }
-            renewTokenLocked(record.serverBaseUrl, currentToken)
+            val refreshToken = secretStore.readSilanRefreshToken()
+            if (refreshToken.isNullOrBlank()) {
+                clearTokenAndMarkRevoked()
+                return@synchronized SilanAuthResult.Failure(SilanAuthError.Revoked())
+            }
+            renewTokenLocked(record.serverBaseUrl, refreshToken)
         }
     }
 
     private fun renewTokenLocked(
         serverBaseUrl: String,
-        currentToken: String,
+        refreshToken: String,
     ): SilanAuthResult<String> {
         if (!SilanNetworkPolicy.isCleartextAllowedUrl(serverBaseUrl)) {
             return SilanAuthResult.Failure(SilanAuthError.CleartextBlocked)
@@ -332,12 +410,9 @@ class SilanAuthClient internal constructor(
             return SilanAuthResult.Failure(SilanAuthError.KeystoreFailed)
         }
 
-        // Renewal must NOT include `scope` (Silan rejects `scope` on access_token renewal).
         val form = FormBody.Builder()
-            .add("grant_type", TOKEN_EXCHANGE_GRANT_TYPE)
-            .add("subject_token", currentToken)
-            .add("subject_token_type", ACCESS_TOKEN_TYPE)
-            .add("requested_token_type", ACCESS_TOKEN_TYPE)
+            .add("grant_type", REFRESH_TOKEN_GRANT_TYPE)
+            .add("refresh_token", refreshToken)
             .build()
 
         val request = Request.Builder()
@@ -355,6 +430,7 @@ class SilanAuthClient internal constructor(
 
         if (resp.code == 401) {
             val dpopReason = parseErrorField(resp.body, "dpopFailureReason")
+                ?: parseErrorField(resp.body, "error")
             clearTokenAndMarkRevoked()
             return SilanAuthResult.Failure(SilanAuthError.Revoked(dpopReason))
         }
@@ -374,10 +450,18 @@ class SilanAuthClient internal constructor(
         if (!secretStore.writeSilanAccessToken(parsed.accessToken)) {
             return SilanAuthResult.Failure(SilanAuthError.KeystoreFailed)
         }
-        val newExpiresAtMs = clockMs() + parsed.expiresInSeconds * 1_000L
+        if (parsed.refreshToken.isNotEmpty() && !secretStore.writeSilanRefreshToken(parsed.refreshToken)) {
+            return SilanAuthResult.Failure(SilanAuthError.KeystoreFailed)
+        }
+        val newExpiresAtMs = resolveAccessExpiresAtMs(clockMs(), parsed)
         prefs.updateTokenMetadata(
             tokenExpiresAtMs = newExpiresAtMs,
             grantedScopes = parsed.scopes.takeIf { it.isNotEmpty() },
+            deviceId = parsed.deviceId.takeIf { it.isNotEmpty() },
+            compartmentId = parsed.compartmentId.takeIf { it.isNotEmpty() },
+            authorityEpoch = parsed.authorityEpoch.takeIf { it >= 1L },
+            renewalExpiresAtMs = parsed.renewalExpiresAtMs.takeIf { it > 0L },
+            jkt = parsed.jkt.takeIf { it.isNotEmpty() },
         )
         return SilanAuthResult.Success(parsed.accessToken)
     }
@@ -430,11 +514,14 @@ class SilanAuthClient internal constructor(
 
     internal fun revokeAfterUnauthorized(responseBody: String): SilanAuthError.Revoked {
         val dpopReason = parseErrorField(responseBody, "dpopFailureReason")
+            ?: parseErrorField(responseBody, "error")
         clearTokenAndMarkRevoked()
         return SilanAuthError.Revoked(dpopReason)
     }
 
     internal fun isIncludeAppNameInSync(): Boolean = prefs.isIncludeAppNameInSync()
+
+    internal fun environmentName(): String = prefs.load().environmentName
 
     internal fun parseHealthResponse(jsonBody: String, latencyMs: Long): SilanImeHealth? =
         endpoints.parseHealthResponse(jsonBody, latencyMs)
@@ -448,6 +535,7 @@ class SilanAuthClient internal constructor(
             grantedScopes = health.grantedScopes,
             lastHealthyAtMs = clockMs(),
             lastLatencyMs = health.latencyMs,
+            authorityEpoch = health.authorityEpoch,
         )
     }
 
@@ -499,7 +587,7 @@ class SilanAuthClient internal constructor(
         return SilanAuthResult.Success(retryResp)
     }
 
-    /** Probes `GET /api/ime/health` and updates stored environment info & latency. */
+    /** Probes `GET /api/ime/health` and updates stored scope, authority epoch & latency. */
     fun checkHealth(): SilanAuthResult<SilanImeHealth> {
         val healthClient = httpClient.newBuilder()
             .connectTimeout(HEALTH_CONNECT_TIMEOUT_MS, TimeUnit.MILLISECONDS)
@@ -521,25 +609,30 @@ class SilanAuthClient internal constructor(
         }
         val parsed = endpoints.parseHealthResponse(resp.body, resp.latencyMs)
             ?: return SilanAuthResult.Failure(SilanAuthError.Protocol("健康检查响应格式无效"))
-        prefs.updateHealthInfo(
-            environmentId = parsed.environmentId,
-            environmentName = parsed.environmentName,
-            grantedScopes = parsed.grantedScopes,
-            lastHealthyAtMs = clockMs(),
-            lastLatencyMs = parsed.latencyMs,
-        )
+        if (!parsed.ok) {
+            return SilanAuthResult.Failure(SilanAuthError.Protocol("服务端健康状态异常"))
+        }
+        recordHealthSuccess(parsed)
         return SilanAuthResult.Success(parsed)
     }
 
     /**
-     * Best-effort notifies `POST /api/ime/disconnect`, then unconditionally clears the stored
-     * access token, deletes the hardware DPoP key, and clears pairing preferences.
+     * Best-effort notifies `POST /api/ime/disconnect` with `{ "deviceId", "shredCompartment" }`,
+     * then unconditionally clears stored access/refresh tokens, deletes the hardware DPoP key,
+     * and clears pairing preferences.
      */
-    fun disconnect(): SilanDisconnectOutcome {
+    fun disconnect(shredCompartment: Boolean = false): SilanDisconnectOutcome {
         val record = prefs.load()
         val token = secretStore.readSilanAccessToken()
+        val deviceId = record.deviceId.trim()
         var remoteRevoked = false
-        if (record.isPaired && !token.isNullOrBlank() && SilanNetworkPolicy.isCleartextAllowedUrl(record.serverBaseUrl)) {
+        var revokedEpoch: Long? = null
+        var shredded = false
+        if (record.isPaired &&
+            !token.isNullOrBlank() &&
+            deviceId.isNotEmpty() &&
+            SilanNetworkPolicy.isCleartextAllowedUrl(record.serverBaseUrl)
+        ) {
             val baseUrl = record.serverBaseUrl.trimEnd('/')
             val path = if (endpoints.disconnectPath.startsWith('/')) endpoints.disconnectPath else "/${endpoints.disconnectPath}"
             val fullUrl = "$baseUrl$path"
@@ -548,22 +641,38 @@ class SilanAuthClient internal constructor(
                 .readTimeout(DISCONNECT_TIMEOUT_MS, TimeUnit.MILLISECONDS)
                 .callTimeout(DISCONNECT_TIMEOUT_MS, TimeUnit.MILLISECONDS)
                 .build()
-            val emptyJson = "{}".toRequestBody(JSON_MEDIA_TYPE)
-            val attempt = sendDpopRequest(shortClient, "POST", fullUrl, token, emptyJson, emptyMap())
+            val payloadJson = buildDisconnectRequestJson(
+                deviceId = deviceId,
+                shredCompartment = shredCompartment,
+            )
+            val body = payloadJson.toRequestBody(JSON_MEDIA_TYPE)
+            val attempt = sendDpopRequest(shortClient, "POST", fullUrl, token, body, emptyMap())
             if (attempt is SilanAuthResult.Success && attempt.value.code in 200..299) {
-                remoteRevoked = true
+                val obj = AiJson.parseObjectOrNull(attempt.value.body)
+                remoteRevoked = (obj?.get("disconnected") as? Boolean)
+                    ?: (obj?.get("revoked") as? Boolean)
+                    ?: true
+                revokedEpoch = (obj?.get("revokedEpoch") as? Number)?.toLong()?.takeIf { it >= 1L }
+                shredded = (obj?.get("shredded") as? Boolean) ?: false
             }
         }
         synchronized(renewalLock) {
             secretStore.clearSilanAccessToken()
+            secretStore.clearSilanRefreshToken()
             runCatching { dpopSigner.deleteKey() }
             prefs.clearAll()
         }
-        return SilanDisconnectOutcome(remoteRevoked = remoteRevoked, localCleared = true)
+        return SilanDisconnectOutcome(
+            remoteRevoked = remoteRevoked,
+            localCleared = true,
+            revokedEpoch = revokedEpoch,
+            shredded = shredded,
+        )
     }
 
     private fun clearTokenAndMarkRevoked() {
         secretStore.clearSilanAccessToken()
+        secretStore.clearSilanRefreshToken()
         prefs.markRevoked()
     }
 
@@ -614,27 +723,70 @@ class SilanAuthClient internal constructor(
 
     private data class ParsedTokenResponse(
         val accessToken: String,
+        val refreshToken: String,
         val tokenType: String,
         val expiresInSeconds: Long,
+        val accessExpiresAtMs: Long,
+        val renewalExpiresAtMs: Long,
         val scopes: Set<String>,
+        val deviceId: String,
+        val compartmentId: String,
+        val authorityEpoch: Long,
+        val jkt: String,
     )
+
+    private fun resolveAccessExpiresAtMs(nowMs: Long, parsed: ParsedTokenResponse): Long =
+        if (parsed.expiresInSeconds > 0L) {
+            nowMs + parsed.expiresInSeconds * 1_000L
+        } else {
+            parsed.accessExpiresAtMs
+        }
 
     private fun parseAccessTokenResponse(jsonBody: String): ParsedTokenResponse? {
         val obj = AiJson.parseObjectOrNull(jsonBody) ?: return null
-        val accessToken = (obj["access_token"] as? String)?.trim().orEmpty()
-        val tokenType = (obj["token_type"] as? String)?.trim().orEmpty()
-        val expiresIn = (obj["expires_in"] as? Number)?.toLong() ?: 0L
+        val accessToken = ((obj["accessToken"] ?: obj["access_token"]) as? String)?.trim().orEmpty()
+        val refreshToken = ((obj["refreshToken"] ?: obj["refresh_token"]) as? String)?.trim().orEmpty()
+        val tokenType = ((obj["tokenType"] ?: obj["token_type"]) as? String)?.trim().orEmpty()
+        val expiresIn = ((obj["expiresInSec"] ?: obj["expires_in"]) as? Number)?.toLong() ?: 0L
+        val accessExpiresAtMs = (obj["accessExpiresAtMs"] as? Number)?.toLong()?.takeIf { it > 0L } ?: 0L
+        val renewalExpiresAtMs = (obj["renewalExpiresAtMs"] as? Number)?.toLong()?.takeIf { it > 0L } ?: 0L
+
+        if (accessToken.isEmpty() || tokenType.isEmpty() || (expiresIn <= 0L && accessExpiresAtMs <= 0L)) {
+            return null
+        }
+
+        val scopesFromArray = (obj["scopes"] as? List<*>)
+            ?.mapNotNull { (it as? String)?.trim()?.takeIf { s -> s.isNotEmpty() } }
+            ?.toSet()
+            .orEmpty()
         val scopeStr = (obj["scope"] as? String)?.trim().orEmpty()
-        if (accessToken.isEmpty() || tokenType.isEmpty() || expiresIn <= 0L) return null
-        val scopes = scopeStr.split(' ')
-            .map { it.trim() }
-            .filter { it.isNotEmpty() }
-            .toSet()
+        val scopesFromString = if (scopeStr.isNotEmpty()) {
+            scopeStr.split(WHITESPACE_REGEX)
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .toSet()
+        } else {
+            emptySet()
+        }
+        val scopes = if (scopesFromArray.isNotEmpty()) scopesFromArray else scopesFromString
+
+        val deviceId = (obj["deviceId"] as? String)?.trim().orEmpty()
+        val compartmentId = (obj["compartmentId"] as? String)?.trim().orEmpty()
+        val authorityEpoch = (obj["authorityEpoch"] as? Number)?.toLong()?.takeIf { it >= 1L } ?: 0L
+        val jkt = (obj["jkt"] as? String)?.trim().orEmpty()
+
         return ParsedTokenResponse(
             accessToken = accessToken,
+            refreshToken = refreshToken,
             tokenType = tokenType,
             expiresInSeconds = expiresIn,
+            accessExpiresAtMs = accessExpiresAtMs,
+            renewalExpiresAtMs = renewalExpiresAtMs,
             scopes = scopes,
+            deviceId = deviceId,
+            compartmentId = compartmentId,
+            authorityEpoch = authorityEpoch,
+            jkt = jkt,
         )
     }
 
@@ -657,11 +809,12 @@ class SilanAuthClient internal constructor(
         )
 
         const val OAUTH_TOKEN_PATH = "/oauth/token"
-        const val TOKEN_EXCHANGE_GRANT_TYPE = "urn:ietf:params:oauth:grant-type:token-exchange"
-        const val BOOTSTRAP_TOKEN_TYPE = "urn:t3:params:oauth:token-type:environment-bootstrap"
-        const val ACCESS_TOKEN_TYPE = "urn:ietf:params:oauth:token-type:access_token"
+        const val PAIRING_TOKEN_GRANT_TYPE = "urn:silan:params:oauth:grant-type:pairing-token"
+        const val REFRESH_TOKEN_GRANT_TYPE = "refresh_token"
+        const val PROTOCOL_VERSION_M5 = "ime-m5"
         const val DEFAULT_RENEWAL_SKEW_MS = 5L * 60L * 1_000L
 
+        private const val MAX_DEVICE_LABEL_CHARS = 128
         private const val CONNECT_TIMEOUT_MS = 5_000L
         private const val READ_TIMEOUT_MS = 10_000L
         private const val CALL_TIMEOUT_MS = 12_000L
@@ -670,6 +823,13 @@ class SilanAuthClient internal constructor(
         private const val HEALTH_CALL_TIMEOUT_MS = 4_000L
         private const val DISCONNECT_TIMEOUT_MS = 2_500L
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
+        private val WHITESPACE_REGEX = Regex("\\s+")
+
+        internal fun buildDisconnectRequestJson(
+            deviceId: String,
+            shredCompartment: Boolean,
+        ): String =
+            """{"deviceId":${AiJson.quote(deviceId.trim())},"shredCompartment":$shredCompartment}"""
 
         fun defaultHttpClient(): OkHttpClient = OkHttpClient.Builder()
             .connectTimeout(CONNECT_TIMEOUT_MS, TimeUnit.MILLISECONDS)

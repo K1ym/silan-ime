@@ -18,19 +18,18 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
-import java.io.ByteArrayInputStream
 import java.io.File
 import java.nio.charset.StandardCharsets
 import java.security.SecureRandom
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
-import java.util.zip.GZIPInputStream
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
@@ -108,13 +107,18 @@ class TypingDataUploaderTest {
         tokenTtlMs: Long = 3_600_000L,
     ) {
         val baseUrl = server.url("/").toString().trimEnd('/')
-        secretStore.writeSilanAccessToken("dpop_tok_valid")
+        secretStore.writeSilanAccessToken("slime_at_valid_events_000000000000000000001")
+        secretStore.writeSilanRefreshToken("slime_rt_valid_events_000000000000000000001")
         pairingPrefs.savePairedSession(
             serverBaseUrl = baseUrl,
             environmentId = "env_test",
             environmentName = "MacBook Pro",
             grantedScopes = scopes,
             tokenExpiresAtMs = nowMs.get() + tokenTtlMs,
+            deviceId = "imedev_uploader_1",
+            compartmentId = "cmp_ime_imedev_uploader_1",
+            authorityEpoch = 1L,
+            renewalExpiresAtMs = nowMs.get() + 30L * 24L * 3_600L * 1_000L,
         )
         pairingPrefs.setTypingDataSyncEnabled(true)
     }
@@ -123,59 +127,128 @@ class TypingDataUploaderTest {
         id: String,
         text: String = "测试上传的打字内容",
         occurredAtMs: Long = nowMs.get(),
+        kind: TypingEventKind = TypingEventKind.COMMITTED_TEXT,
+        appLabel: String? = "微信",
+        localPackageName: String? = "com.tencent.mm",
     ): TypingEventRecord = TypingEventRecord(
         clientEventId = id,
-        kind = TypingEventKind.COMMITTED_TEXT,
+        kind = kind,
         scene = "chat",
-        appLabel = "微信",
+        appLabel = appLabel,
         text = text,
         meta = emptyMap(),
         occurredAtMs = occurredAtMs,
-        localPackageName = "com.tencent.mm",
+        localPackageName = localPackageName,
     )
 
-    private fun gunzipUtf8(bytes: ByteArray): String =
-        GZIPInputStream(ByteArrayInputStream(bytes)).use { it.readBytes().toString(StandardCharsets.UTF_8) }
+    private fun enqueueAcceptedEvent(eventId: String = "imeev_1") {
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(201)
+                .setBody(
+                    """{"eventId":"$eventId","accepted":true,"deduplicated":false,"createdAtMs":${nowMs.get()},"blocked":false,"commitmentCandidate":null}""",
+                ),
+        )
+    }
 
-    @Test
-    fun syncNowSendsGzippedDpopBatchAndAtomicallyRemovesAcceptedAndDeduplicatedIds() {
-        buffer.append(sampleEvent("id-1", text = "周四下午三点开会"))
-        buffer.append(sampleEvent("id-2", text = "好的我提前十分钟到"))
-
+    private fun enqueueDeduplicatedEvent(eventId: String = "imeev_dup") {
         server.enqueue(
             MockResponse()
                 .setResponseCode(200)
-                .setBody("""{"acceptedIds":["id-1"],"deduplicatedIds":["id-2"],"rejectedIds":[]}"""),
+                .setBody(
+                    """{"eventId":"$eventId","accepted":true,"deduplicated":true,"createdAtMs":${nowMs.get()},"blocked":false,"commitmentCandidate":null}""",
+                ),
+        )
+    }
+
+    private fun enqueueBlockedEvent(reason: String = "otp_or_pin") {
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setBody(
+                    """{"eventId":"blocked_123456","accepted":false,"deduplicated":false,"createdAtMs":${nowMs.get()},"blocked":true,"blockReason":"$reason","commitmentCandidate":null}""",
+                ),
+        )
+    }
+
+    @Test
+    fun syncNowSendsStrictSingleEventJsonAndAdvancesOnAcceptedDeduplicatedAndBlocked() {
+        buffer.append(sampleEvent("id-1", text = "周四下午三点开会"))
+        buffer.append(sampleEvent("id-2", text = "好的我提前十分钟到"))
+        buffer.append(sampleEvent("id-3", text = "服务器触发敏感拦截的文本"))
+        buffer.append(
+            sampleEvent(
+                id = "id-4",
+                text = "语音整理后的会议要点",
+                kind = TypingEventKind.VOICE_POLISH,
+                appLabel = "飞书",
+                localPackageName = "com.ss.android.lark",
+            ),
         )
 
+        enqueueAcceptedEvent("imeev_1")
+        enqueueDeduplicatedEvent("imeev_2")
+        enqueueBlockedEvent("otp_or_pin")
+        enqueueAcceptedEvent("imeev_4")
+
         val result = uploader.syncNow()
-        assertTrue(result is TypingUploadResult.Uploaded)
+        assertTrue("Expected Uploaded, got $result", result is TypingUploadResult.Uploaded)
         val uploaded = result as TypingUploadResult.Uploaded
-        assertEquals(1, uploaded.acceptedCount)
+        assertEquals(2, uploaded.acceptedCount)
         assertEquals(1, uploaded.deduplicatedCount)
+        assertEquals(1, uploaded.rejectedCount)
         assertEquals(0, uploaded.remainingCount)
         assertEquals(0, buffer.stats().count)
         assertEquals(nowMs.get(), typingPrefs.lastSyncedAtMs())
 
-        val req = server.takeRequest(1, TimeUnit.SECONDS)!!
-        assertEquals("POST", req.method)
-        assertEquals("/api/ime/events", req.path)
-        assertEquals("DPoP dpop_tok_valid", req.getHeader("Authorization"))
-        assertNotNull(req.getHeader("DPoP"))
-        assertEquals("gzip", req.getHeader("Content-Encoding"))
+        val seenJtis = HashSet<String>()
+        val expectedSpecs = listOf(
+            Triple("id-1", "typing_capture", "com.tencent.mm"),
+            Triple("id-2", "typing_capture", "com.tencent.mm"),
+            Triple("id-3", "typing_capture", "com.tencent.mm"),
+            Triple("id-4", "voice_memo", "com.ss.android.lark"),
+        )
+        for ((expectedId, expectedType, expectedPkg) in expectedSpecs) {
+            val req = server.takeRequest(1, TimeUnit.SECONDS)!!
+            assertEquals("POST", req.method)
+            assertEquals("/api/ime/events", req.path)
+            assertEquals("DPoP slime_at_valid_events_000000000000000000001", req.getHeader("Authorization"))
+            assertNull("Silan v0.3 /api/ime/events expects plain JSON, not gzip", req.getHeader("Content-Encoding"))
+            assertTrue(req.getHeader("Content-Type").orEmpty().startsWith("application/json"))
 
-        val bodyJson = gunzipUtf8(req.body.readByteArray())
-        val parsed = AiJson.parseObjectOrNull(bodyJson)!!
-        val events = parsed["events"] as List<*>
-        assertEquals(2, events.size)
-        val first = events[0] as Map<*, *>
-        assertEquals("id-1", first["clientEventId"])
-        assertEquals("committed_text", first["kind"])
-        assertEquals("chat", first["scene"])
-        assertEquals("微信", first["appLabel"])
-        assertEquals("周四下午三点开会", first["text"])
-        assertNotNull(first["occurredAt"])
-        assertFalse("Wire payload must never include localPackageName", first.containsKey("localPackageName"))
+            val dpopHeader = req.getHeader("DPoP")
+            assertNotNull(dpopHeader)
+            val dpopPayload = decodeJwtPayload(dpopHeader!!)
+            assertEquals("POST", dpopPayload["htm"])
+            assertEquals("${server.url("/").toString().trimEnd('/')}/api/ime/events", dpopPayload["htu"])
+            val jti = dpopPayload["jti"] as String
+            assertTrue("Each POST must carry a fresh unique DPoP jti", seenJtis.add(jti))
+
+            val parsed = AiJson.parseObjectOrNull(req.body.readUtf8())!!
+            assertEquals(STRICT_EVENT_KEYS, parsed.keys)
+            assertEquals(expectedId, parsed["clientEventId"])
+            assertEquals(expectedType, parsed["type"])
+            assertEquals(expectedPkg, parsed["appPackage"])
+            assertEquals(nowMs.get(), (parsed["capturedAtMs"] as Number).toLong())
+            assertEquals(false, parsed["isSensitiveField"])
+        }
+    }
+
+    @Test
+    fun includeAppNameOffRedactsAppPackageToUnknown() {
+        typingPrefs.setIncludeAppNameEnabled(false)
+        buffer.append(sampleEvent("id-redacted", text = "不暴露应用包名的消息"))
+        enqueueAcceptedEvent("imeev_redacted")
+
+        val res = uploader.syncNow()
+        assertTrue(res is TypingUploadResult.Uploaded)
+        val req = server.takeRequest(1, TimeUnit.SECONDS)!!
+        val bodyStr = req.body.readUtf8()
+        val parsed = AiJson.parseObjectOrNull(bodyStr)!!
+        assertEquals(STRICT_EVENT_KEYS, parsed.keys)
+        assertEquals(TypingEventJson.REDACTED_APP_PACKAGE, parsed["appPackage"])
+        assertFalse(bodyStr.contains("com.tencent.mm"))
+        assertFalse(bodyStr.contains("微信"))
     }
 
     @Test
@@ -188,26 +261,20 @@ class TypingDataUploaderTest {
 
         // Advance 15 minutes -> finish-input triggers upload!
         nowMs.addAndGet(TypingDataUploader.FINISH_INPUT_MIN_AGE_MS)
-        server.enqueue(
-            MockResponse()
-                .setResponseCode(200)
-                .setBody("""{"acceptedIds":["a-1","a-2","a-3","a-4"],"deduplicatedIds":[]}"""),
-        )
+        for (i in 1..4) enqueueAcceptedEvent("imeev_a_$i")
         val ageRes = uploader.maybeUploadOnInputFinished()
         assertTrue(ageRes is TypingUploadResult.Uploaded)
+        assertEquals(4, (ageRes as TypingUploadResult.Uploaded).acceptedCount)
         assertEquals(0, buffer.stats().count)
 
         // Queue 20 events -> maybeUploadAfterAppend triggers automatically!
-        val ids = (1..20).map { "b-$it" }
-        for (id in ids) buffer.append(sampleEvent(id))
-        val acceptedJson = ids.joinToString(",") { "\"$it\"" }
-        server.enqueue(
-            MockResponse()
-                .setResponseCode(200)
-                .setBody("""{"acceptedIds":[$acceptedJson],"deduplicatedIds":[]}"""),
-        )
+        for (i in 1..20) {
+            buffer.append(sampleEvent("b-$i"))
+            enqueueAcceptedEvent("imeev_b_$i")
+        }
         val batchRes = uploader.maybeUploadAfterAppend()
         assertTrue(batchRes is TypingUploadResult.Uploaded)
+        assertEquals(20, (batchRes as TypingUploadResult.Uploaded).acceptedCount)
         assertEquals(0, buffer.stats().count)
     }
 
@@ -225,12 +292,11 @@ class TypingDataUploaderTest {
 
         // Once back on Wi-Fi, uploads cleanly.
         onWifi.set(true)
-        server.enqueue(
-            MockResponse()
-                .setResponseCode(200)
-                .setBody("""{"acceptedIds":["w-1","w-2","w-3","w-4","w-5"],"deduplicatedIds":[]}"""),
-        )
-        assertTrue(uploader.maybeUploadOnInputFinished() is TypingUploadResult.Uploaded)
+        for (i in 1..5) enqueueAcceptedEvent("imeev_w_$i")
+        val res = uploader.maybeUploadOnInputFinished()
+        assertTrue(res is TypingUploadResult.Uploaded)
+        assertEquals(5, (res as TypingUploadResult.Uploaded).acceptedCount)
+        assertEquals(0, buffer.stats().count)
     }
 
     @Test
@@ -255,42 +321,83 @@ class TypingDataUploaderTest {
         }
 
         // Recovery clears backoff and deletes acked events.
-        server.enqueue(
-            MockResponse()
-                .setResponseCode(200)
-                .setBody("""{"acceptedIds":["f-1","f-2","f-3","f-4","f-5"],"deduplicatedIds":[]}"""),
-        )
+        for (i in 1..5) enqueueAcceptedEvent("imeev_f_$i")
         assertTrue(uploader.maybeUploadOnInputFinished() is TypingUploadResult.Uploaded)
         assertEquals(0L, uploader.currentBackoffUntilMs())
         assertEquals(0, buffer.stats().count)
     }
 
     @Test
-    fun remoteDeleteSendsDpopDeleteWithRangeAndChecksScopeAndRevocation() {
+    fun partialBatchRemovesAckedEventBeforeMidBatchFailure() {
+        buffer.append(sampleEvent("p-1", text = "第一条成功"))
+        buffer.append(sampleEvent("p-2", text = "第二条临时失败"))
+
+        enqueueAcceptedEvent("imeev_p1")
+        server.enqueue(MockResponse().setResponseCode(503))
+
+        val firstRes = uploader.syncNow()
+        assertTrue(firstRes is TypingUploadResult.Failed)
+        // p-1 was already removed atomically; only p-2 remains.
+        val remaining = buffer.snapshotAll()
+        assertEquals(1, remaining.size)
+        assertEquals("p-2", remaining.single().clientEventId)
+
+        // Manual retry sends only p-2.
+        enqueueAcceptedEvent("imeev_p2")
+        val retryRes = uploader.syncNow()
+        assertTrue(retryRes is TypingUploadResult.Uploaded)
+        assertEquals(1, (retryRes as TypingUploadResult.Uploaded).acceptedCount)
+        assertEquals(0, buffer.stats().count)
+    }
+
+    @Test
+    fun remoteDeleteSendsDpopDeleteWithRangeAndStrictlyParsesDeletedCount() {
         server.enqueue(
             MockResponse()
                 .setResponseCode(200)
-                .setBody("""{"deletedCount":17,"range":"24h"}"""),
+                .setBody("""{"range":"24h","deletedCount":17}"""),
         )
         val res24h = uploader.deleteRemoteRecords(RemoteDeleteRange.LAST_24H)
         assertTrue(res24h is TypingRemoteDeleteResult.Deleted)
         assertEquals(17, (res24h as TypingRemoteDeleteResult.Deleted).deletedCount)
+        assertEquals(RemoteDeleteRange.LAST_24H, res24h.range)
 
         val req24h = server.takeRequest(1, TimeUnit.SECONDS)!!
         assertEquals("DELETE", req24h.method)
         assertEquals("/api/ime/events?range=24h", req24h.path)
-        assertEquals("DPoP dpop_tok_valid", req24h.getHeader("Authorization"))
+        assertEquals("DPoP slime_at_valid_events_000000000000000000001", req24h.getHeader("Authorization"))
         val dpopPayload = decodeJwtPayload(req24h.getHeader("DPoP")!!)
         assertEquals("DELETE", dpopPayload["htm"])
         // RFC 9449: htu excludes query string.
         assertEquals("${server.url("/").toString().trimEnd('/')}/api/ime/events", dpopPayload["htu"])
 
-        // Delete all returns 204 No Content cleanly.
-        server.enqueue(MockResponse().setResponseCode(204))
+        // Delete all returning 200 with deletedCount = 0 succeeds cleanly.
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setBody("""{"range":"all","deletedCount":0}"""),
+        )
         val resAll = uploader.deleteRemoteRecords(RemoteDeleteRange.ALL)
         assertTrue(resAll is TypingRemoteDeleteResult.Deleted)
+        assertEquals(0, (resAll as TypingRemoteDeleteResult.Deleted).deletedCount)
         val reqAll = server.takeRequest(1, TimeUnit.SECONDS)!!
         assertEquals("/api/ime/events?range=all", reqAll.path)
+
+        // Strict parsing: 200 missing deletedCount or negative deletedCount or invalid range fails.
+        server.enqueue(MockResponse().setResponseCode(200).setBody("""{"range":"24h"}"""))
+        assertTrue(uploader.deleteRemoteRecords(RemoteDeleteRange.LAST_24H) is TypingRemoteDeleteResult.Failed)
+
+        server.enqueue(MockResponse().setResponseCode(200).setBody("""{"range":"24h","deletedCount":-1}"""))
+        assertTrue(uploader.deleteRemoteRecords(RemoteDeleteRange.LAST_24H) is TypingRemoteDeleteResult.Failed)
+
+        server.enqueue(MockResponse().setResponseCode(200).setBody("""{"range":"invalid","deletedCount":3}"""))
+        assertTrue(uploader.deleteRemoteRecords(RemoteDeleteRange.LAST_24H) is TypingRemoteDeleteResult.Failed)
+
+        // 204 No Content with empty body remains accepted gracefully.
+        server.enqueue(MockResponse().setResponseCode(204))
+        val res204 = uploader.deleteRemoteRecords(RemoteDeleteRange.ALL)
+        assertTrue(res204 is TypingRemoteDeleteResult.Deleted)
+        assertEquals(-1, (res204 as TypingRemoteDeleteResult.Deleted).deletedCount)
 
         // Missing ime:memory:write scope refuses without sending HTTP request.
         pairAndEnableSync(scopes = setOf(SilanAuthClient.SCOPE_IME_ASSIST))
@@ -302,14 +409,16 @@ class TypingDataUploaderTest {
     @Test
     fun upload401RevocationPreservesLocalBufferAndMarksRevoked() {
         buffer.append(sampleEvent("keep-1"))
-        // Initial POST returns 401 -> token renewal also returns 401 -> revoked.
-        server.enqueue(MockResponse().setResponseCode(401).setBody("""{"error":"auth_invalid"}"""))
-        server.enqueue(MockResponse().setResponseCode(401).setBody("""{"error":"auth_invalid"}"""))
+        // Initial POST returns 401 -> refresh_token renewal also returns 401 -> revoked.
+        server.enqueue(MockResponse().setResponseCode(401).setBody("""{"error":"device_revoked"}"""))
+        server.enqueue(MockResponse().setResponseCode(401).setBody("""{"error":"device_revoked"}"""))
 
         val res = uploader.syncNow()
         assertTrue(res is TypingUploadResult.Revoked)
         assertEquals(SilanPairingStatus.REVOKED, pairingPrefs.status())
         assertFalse(pairingPrefs.isTypingDataSyncEnabled())
+        assertFalse(secretStore.hasSilanAccessToken())
+        assertFalse(secretStore.hasSilanRefreshToken())
         // Local buffer is preserved so user can choose re-pair & resume or clear in settings.
         assertEquals(1, buffer.stats().count)
     }
@@ -318,6 +427,17 @@ class TypingDataUploaderTest {
         val parts = jwt.split('.')
         val json = String(DpopSigner.base64UrlDecode(parts[1]), StandardCharsets.UTF_8)
         return AiJson.parseObjectOrNull(json)!!
+    }
+
+    private companion object {
+        val STRICT_EVENT_KEYS: Set<String> = setOf(
+            "clientEventId",
+            "type",
+            "text",
+            "appPackage",
+            "capturedAtMs",
+            "isSensitiveField",
+        )
     }
 
     private class TestSecretStorage : SecretStorage {

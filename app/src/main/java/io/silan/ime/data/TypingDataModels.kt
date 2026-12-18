@@ -19,16 +19,24 @@ enum class TypingSyncTier(val id: String, val label: String) {
     }
 }
 
-/** Wire event kinds shared with Silan's `POST /api/ime/events` endpoint. */
-enum class TypingEventKind(val wireValue: String, val displayLabel: String) {
-    COMMITTED_TEXT("committed_text", "上屏文本"),
-    AI_ASK("ai_ask", "叫 Silan"),
-    AI_REWRITE("ai_rewrite", "AI 改写"),
-    VOICE_POLISH("voice_polish", "语音润色"),
-    AI_COMPLETION("ai_completion", "整句补全"),
+/** Local event kinds mapped to Silan v0.3 `POST /api/ime/events` `ImeEventTypeSchema`. */
+enum class TypingEventKind(
+    val wireValue: String,
+    val displayLabel: String,
+    val imeEventType: String,
+) {
+    COMMITTED_TEXT("committed_text", "上屏文本", IME_TYPE_TYPING_CAPTURE),
+    AI_ASK("ai_ask", "叫 Silan", IME_TYPE_TYPING_CAPTURE),
+    AI_REWRITE("ai_rewrite", "AI 改写", IME_TYPE_TYPING_CAPTURE),
+    VOICE_POLISH("voice_polish", "语音润色", IME_TYPE_VOICE_MEMO),
+    AI_COMPLETION("ai_completion", "整句补全", IME_TYPE_TYPING_CAPTURE),
     ;
 
     companion object {
+        const val IME_TYPE_TYPING_CAPTURE = "typing_capture"
+        const val IME_TYPE_COMMITMENT_CANDIDATE = "commitment_candidate"
+        const val IME_TYPE_VOICE_MEMO = "voice_memo"
+
         fun byWireValue(value: String?): TypingEventKind? =
             entries.firstOrNull { it.wireValue == value }
     }
@@ -37,9 +45,9 @@ enum class TypingEventKind(val wireValue: String, val displayLabel: String) {
 /**
  * One captured typing or AI-interaction event awaiting upload to the user's own Silan.
  *
- * [localPackageName] is stored exclusively in the local encrypted buffer so per-app exclusion
- * can immediately purge pending records for that app; it is never serialized to the network
- * payload or exported JSON.
+ * [localPackageName] is stored in the local encrypted buffer so per-app exclusion can immediately
+ * purge pending records for that app, and is sent in `appPackage` only when the user allows
+ * including source app info (`includeAppNameInSync`). It is never exposed in exported JSON.
  *
  * [toString] redacts all user text, app names, package names, and metadata.
  */
@@ -85,9 +93,49 @@ internal object TypingIsoTime {
     fun formatUtc(epochMs: Long): String = formatter.get()!!.format(Date(epochMs))
 }
 
-/** Zero-dependency JSON codecs for local encrypted storage and `/api/ime/events` payloads. */
+/** Zero-dependency JSON codecs for local encrypted storage, user export, and Silan v0.3 `/api/ime/events`. */
 internal object TypingEventJson {
-    fun encodeWireEvent(record: TypingEventRecord): String = buildString(record.text.length + 160) {
+    const val REDACTED_APP_PACKAGE = "unknown"
+    const val MAX_CLIENT_EVENT_ID_CHARS = 128
+    const val MAX_IME_EVENT_TEXT_CHARS = 8_000
+    const val MAX_IME_APP_PACKAGE_CHARS = 256
+
+    /**
+     * Encodes one record into the strict Silan v0.3 `POST /api/ime/events` JSON contract
+     * (`ImeEventCreateRequestSchema`):
+     * `{ "clientEventId", "type", "text", "appPackage", "capturedAtMs", "spaceId"?, "isSensitiveField": false }`.
+     */
+    fun encodeImeEventRequest(
+        record: TypingEventRecord,
+        includeAppName: Boolean = true,
+        spaceId: String? = null,
+    ): String? {
+        val cleanId = sanitizeId(record.clientEventId) ?: return null
+        val cleanText = truncateSafely(record.text.trim(), MAX_IME_EVENT_TEXT_CHARS)
+        if (cleanText.isEmpty()) return null
+        val appPackage = resolveWireAppPackage(record, includeAppName)
+        val capturedAtMs = record.occurredAtMs.coerceAtLeast(0L)
+        val cleanSpaceId = spaceId?.let(::sanitizeId)
+
+        return buildString(cleanText.length + 180) {
+            append('{')
+            append("\"clientEventId\":").append(AiJson.quote(cleanId))
+            append(",\"type\":").append(AiJson.quote(record.kind.imeEventType))
+            append(",\"text\":").append(AiJson.quote(cleanText))
+            append(",\"appPackage\":").append(AiJson.quote(appPackage))
+            append(",\"capturedAtMs\":").append(capturedAtMs)
+            if (cleanSpaceId != null) {
+                append(",\"spaceId\":").append(AiJson.quote(cleanSpaceId))
+            }
+            append(",\"isSensitiveField\":false")
+            append('}')
+        }
+    }
+
+    fun encodeWireEvent(record: TypingEventRecord, includeAppName: Boolean = true): String =
+        encodeImeEventRequest(record, includeAppName = includeAppName).orEmpty()
+
+    private fun encodeExportEvent(record: TypingEventRecord): String = buildString(record.text.length + 160) {
         append('{')
         append("\"clientEventId\":").append(AiJson.quote(record.clientEventId))
         append(",\"kind\":").append(AiJson.quote(record.kind.wireValue))
@@ -158,15 +206,6 @@ internal object TypingEventJson {
         )
     }
 
-    fun encodeBatchPayload(events: List<TypingEventRecord>): String = buildString {
-        append("{\"events\":[")
-        for (i in events.indices) {
-            if (i > 0) append(',')
-            append(encodeWireEvent(events[i]))
-        }
-        append("]}")
-    }
-
     fun encodeExportDocument(events: List<TypingEventRecord>, exportedAtMs: Long): String = buildString {
         append("{\n")
         append("  \"exportedAt\": ").append(AiJson.quote(TypingIsoTime.formatUtc(exportedAtMs))).append(",\n")
@@ -175,13 +214,42 @@ internal object TypingEventJson {
         if (events.isNotEmpty()) {
             append('\n')
             for (i in events.indices) {
-                append("    ").append(encodeWireEvent(events[i]))
+                append("    ").append(encodeExportEvent(events[i]))
                 if (i < events.lastIndex) append(',')
                 append('\n')
             }
             append("  ")
         }
         append("]\n}\n")
+    }
+
+    private fun resolveWireAppPackage(record: TypingEventRecord, includeAppName: Boolean): String {
+        if (!includeAppName) return REDACTED_APP_PACKAGE
+        val raw = record.localPackageName?.trim()?.takeIf { it.isNotEmpty() }
+            ?: record.appLabel?.trim()?.takeIf { it.isNotEmpty() }
+            ?: REDACTED_APP_PACKAGE
+        return truncateSafely(raw, MAX_IME_APP_PACKAGE_CHARS).ifEmpty { REDACTED_APP_PACKAGE }
+    }
+
+    private fun sanitizeId(raw: String): String? {
+        val cleaned = buildString(raw.length) {
+            for (ch in raw.trim()) {
+                if (ch.code >= 0x20 && ch.code != 0x7F) {
+                    append(ch)
+                }
+            }
+        }.trim()
+        if (cleaned.isEmpty()) return null
+        return truncateSafely(cleaned, MAX_CLIENT_EVENT_ID_CHARS)
+    }
+
+    private fun truncateSafely(text: String, maxChars: Int): String {
+        if (text.length <= maxChars) return text
+        var end = maxChars
+        if (end > 0 && Character.isHighSurrogate(text[end - 1])) {
+            end--
+        }
+        return text.substring(0, end)
     }
 
     private fun appendStringMap(sb: StringBuilder, map: Map<String, String>) {

@@ -28,6 +28,11 @@ data class SilanPairingRecord(
     val lastLatencyMs: Long = -1L,
     val typingDataSyncEnabled: Boolean = false,
     val includeAppNameInSync: Boolean = true,
+    val deviceId: String = "",
+    val compartmentId: String = "",
+    val authorityEpoch: Long = 0L,
+    val renewalExpiresAtMs: Long = 0L,
+    val jkt: String = "",
 ) {
     val isPaired: Boolean
         get() = status == SilanPairingStatus.PAIRED && serverBaseUrl.isNotBlank()
@@ -72,6 +77,11 @@ class SilanPairingPrefs internal constructor(
         lastLatencyMs = store.getLong(KEY_LAST_LATENCY_MS, -1L),
         typingDataSyncEnabled = store.getBoolean(KEY_TYPING_DATA_SYNC_ENABLED, false),
         includeAppNameInSync = store.getBoolean(KEY_INCLUDE_APP_NAME_IN_SYNC, true),
+        deviceId = store.getString(KEY_DEVICE_ID, ""),
+        compartmentId = store.getString(KEY_COMPARTMENT_ID, ""),
+        authorityEpoch = store.getLong(KEY_AUTHORITY_EPOCH, 0L),
+        renewalExpiresAtMs = store.getLong(KEY_RENEWAL_EXPIRES_AT_MS, 0L),
+        jkt = store.getString(KEY_JKT, ""),
     )
 
     fun isPaired(): Boolean = load().isPaired
@@ -83,6 +93,16 @@ class SilanPairingPrefs internal constructor(
     fun grantedScopes(): Set<String> = store.getStringSet(KEY_GRANTED_SCOPES)
 
     fun tokenExpiresAtMs(): Long = store.getLong(KEY_TOKEN_EXPIRES_AT_MS, 0L)
+
+    fun deviceId(): String = store.getString(KEY_DEVICE_ID, "")
+
+    fun compartmentId(): String = store.getString(KEY_COMPARTMENT_ID, "")
+
+    fun authorityEpoch(): Long = store.getLong(KEY_AUTHORITY_EPOCH, 0L)
+
+    fun renewalExpiresAtMs(): Long = store.getLong(KEY_RENEWAL_EXPIRES_AT_MS, 0L)
+
+    fun jkt(): String = store.getString(KEY_JKT, "")
 
     fun isTypingDataSyncEnabled(): Boolean = store.getBoolean(KEY_TYPING_DATA_SYNC_ENABLED, false)
 
@@ -110,6 +130,11 @@ class SilanPairingPrefs internal constructor(
         tokenExpiresAtMs: Long,
         lastHealthyAtMs: Long = 0L,
         lastLatencyMs: Long = -1L,
+        deviceId: String = "",
+        compartmentId: String = "",
+        authorityEpoch: Long = 0L,
+        renewalExpiresAtMs: Long = 0L,
+        jkt: String = "",
     ) {
         store.edit {
             putString(KEY_STATUS, SilanPairingStatus.PAIRED.id)
@@ -124,17 +149,42 @@ class SilanPairingPrefs internal constructor(
             // Always start a newly paired session with typing data sync OFF (explicit opt-in).
             putBoolean(KEY_TYPING_DATA_SYNC_ENABLED, false)
             putBoolean(KEY_INCLUDE_APP_NAME_IN_SYNC, true)
+            putString(KEY_DEVICE_ID, deviceId.trim())
+            putString(KEY_COMPARTMENT_ID, compartmentId.trim())
+            putLong(KEY_AUTHORITY_EPOCH, authorityEpoch.coerceAtLeast(0L))
+            putLong(KEY_RENEWAL_EXPIRES_AT_MS, renewalExpiresAtMs.coerceAtLeast(0L))
+            putString(KEY_JKT, jkt.trim())
         }
     }
 
     fun updateTokenMetadata(
         tokenExpiresAtMs: Long,
         grantedScopes: Set<String>? = null,
+        deviceId: String? = null,
+        compartmentId: String? = null,
+        authorityEpoch: Long? = null,
+        renewalExpiresAtMs: Long? = null,
+        jkt: String? = null,
     ) {
         store.edit {
             putLong(KEY_TOKEN_EXPIRES_AT_MS, tokenExpiresAtMs)
             if (grantedScopes != null && grantedScopes.isNotEmpty()) {
                 putStringSet(KEY_GRANTED_SCOPES, grantedScopes.toSet())
+            }
+            if (!deviceId.isNullOrBlank()) {
+                putString(KEY_DEVICE_ID, deviceId.trim())
+            }
+            if (!compartmentId.isNullOrBlank()) {
+                putString(KEY_COMPARTMENT_ID, compartmentId.trim())
+            }
+            if (authorityEpoch != null && authorityEpoch >= 1L) {
+                putLong(KEY_AUTHORITY_EPOCH, authorityEpoch)
+            }
+            if (renewalExpiresAtMs != null && renewalExpiresAtMs > 0L) {
+                putLong(KEY_RENEWAL_EXPIRES_AT_MS, renewalExpiresAtMs)
+            }
+            if (!jkt.isNullOrBlank()) {
+                putString(KEY_JKT, jkt.trim())
             }
         }
     }
@@ -145,11 +195,13 @@ class SilanPairingPrefs internal constructor(
         grantedScopes: Set<String>,
         lastHealthyAtMs: Long,
         lastLatencyMs: Long,
+        authorityEpoch: Long = 0L,
     ) {
         store.edit {
             if (environmentId.isNotBlank()) putString(KEY_ENVIRONMENT_ID, environmentId.trim())
             if (environmentName.isNotBlank()) putString(KEY_ENVIRONMENT_NAME, environmentName.trim())
             if (grantedScopes.isNotEmpty()) putStringSet(KEY_GRANTED_SCOPES, grantedScopes.toSet())
+            if (authorityEpoch >= 1L) putLong(KEY_AUTHORITY_EPOCH, authorityEpoch)
             putLong(KEY_LAST_HEALTHY_AT_MS, lastHealthyAtMs)
             putLong(KEY_LAST_LATENCY_MS, lastLatencyMs)
         }
@@ -159,6 +211,7 @@ class SilanPairingPrefs internal constructor(
         store.edit {
             putString(KEY_STATUS, SilanPairingStatus.REVOKED.id)
             putLong(KEY_TOKEN_EXPIRES_AT_MS, 0L)
+            putLong(KEY_RENEWAL_EXPIRES_AT_MS, 0L)
             putBoolean(KEY_TYPING_DATA_SYNC_ENABLED, false)
         }
     }
@@ -176,6 +229,11 @@ class SilanPairingPrefs internal constructor(
             remove(KEY_LAST_LATENCY_MS)
             remove(KEY_TYPING_DATA_SYNC_ENABLED)
             remove(KEY_INCLUDE_APP_NAME_IN_SYNC)
+            remove(KEY_DEVICE_ID)
+            remove(KEY_COMPARTMENT_ID)
+            remove(KEY_AUTHORITY_EPOCH)
+            remove(KEY_RENEWAL_EXPIRES_AT_MS)
+            remove(KEY_JKT)
         }
     }
 
@@ -192,6 +250,11 @@ class SilanPairingPrefs internal constructor(
         private const val KEY_LAST_LATENCY_MS = "last_latency_ms"
         private const val KEY_TYPING_DATA_SYNC_ENABLED = "typing_data_sync_enabled"
         private const val KEY_INCLUDE_APP_NAME_IN_SYNC = "include_app_name_in_sync"
+        private const val KEY_DEVICE_ID = "device_id"
+        private const val KEY_COMPARTMENT_ID = "compartment_id"
+        private const val KEY_AUTHORITY_EPOCH = "authority_epoch"
+        private const val KEY_RENEWAL_EXPIRES_AT_MS = "renewal_expires_at_ms"
+        private const val KEY_JKT = "jkt"
 
         fun create(context: Context): SilanPairingPrefs {
             val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)

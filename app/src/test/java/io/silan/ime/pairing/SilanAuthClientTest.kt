@@ -66,6 +66,33 @@ class SilanAuthClientTest {
 
     private fun baseUrl(): String = server.url("/").toString().trimEnd('/')
 
+    private fun v03TokenResponseJson(
+        accessToken: String,
+        refreshToken: String,
+        deviceId: String = "imedev_test_001",
+        compartmentId: String = "cmp_ime_$deviceId",
+        scopes: List<String> = listOf("ime:assist", "ime:memory:write"),
+        expiresInSec: Long = 3_600L,
+        authorityEpoch: Long = 1L,
+        jkt: String = dpopSigner.thumbprint(),
+    ): String {
+        val accessExp = nowMs.get() + expiresInSec * 1_000L
+        val renewalExp = nowMs.get() + 30L * 24L * 3_600L * 1_000L
+        val scopesJson = scopes.joinToString(",") { "\"$it\"" }
+        return """{"tokenType":"DPoP","accessToken":"$accessToken","refreshToken":"$refreshToken","expiresInSec":$expiresInSec,"accessExpiresAtMs":$accessExp,"renewalExpiresAtMs":$renewalExp,"scope":"${scopes.joinToString(" ")}","scopes":[$scopesJson],"allowedSpaceIds":[],"deviceId":"$deviceId","compartmentId":"$compartmentId","authorityEpoch":$authorityEpoch,"jkt":"$jkt"}"""
+    }
+
+    private fun v03HealthResponseJson(
+        ok: Boolean = true,
+        protocolVersion: String = "ime-m5",
+        scopes: List<String> = listOf("ime:assist", "ime:memory:write"),
+        authorityEpoch: Long = 1L,
+        serverTimeMs: Long = nowMs.get(),
+    ): String {
+        val scopesJson = scopes.joinToString(",") { "\"$it\"" }
+        return """{"ok":$ok,"protocolVersion":"$protocolVersion","scopes":[$scopesJson],"authorityEpoch":$authorityEpoch,"serverTimeMs":$serverTimeMs}"""
+    }
+
     private fun parseFormBody(body: String): Map<String, String> =
         body.split('&')
             .filter { it.isNotEmpty() }
@@ -86,44 +113,71 @@ class SilanAuthClientTest {
 
     @Test
     fun pairExchangesOneTimeTokenProbesHealthAndLeavesTypingSyncOff() {
+        val accessTok = "slime_at_initial_token_000000000000000000001"
+        val refreshTok = "slime_rt_initial_refresh_0000000000000000001"
+        val expectedJkt = dpopSigner.thumbprint()
         server.enqueue(
             MockResponse()
                 .setResponseCode(200)
                 .setBody(
-                    """{"access_token":"tok_initial_1","issued_token_type":"urn:ietf:params:oauth:token-type:access_token","token_type":"DPoP","expires_in":3600,"scope":"ime:assist ime:memory:write"}""",
+                    v03TokenResponseJson(
+                        accessToken = accessTok,
+                        refreshToken = refreshTok,
+                        deviceId = "imedev_mac_1",
+                        scopes = listOf("ime:assist", "ime:memory:write"),
+                        authorityEpoch = 2L,
+                        jkt = expectedJkt,
+                    ),
                 ),
         )
         server.enqueue(
             MockResponse()
                 .setResponseCode(200)
                 .setBody(
-                    """{"environmentId":"env_mac_1","environmentName":"MacBook Pro","serverVersion":"1.2.0","modelConfigured":true,"memoryAvailable":true,"serverAsrAvailable":false,"grantedScopes":["ime:assist","ime:memory:write"]}""",
+                    v03HealthResponseJson(
+                        ok = true,
+                        protocolVersion = "ime-m5",
+                        scopes = listOf("ime:assist", "ime:memory:write"),
+                        authorityEpoch = 2L,
+                    ),
                 ),
         )
 
         val target = SilanPairingTarget(
             serverBaseUrl = baseUrl(),
-            oneTimeToken = "Q8RZ3NWD5KTC",
-            label = "FallbackLabel",
+            oneTimeToken = "Q8RZ3NWD5KTC_PAIRING_TOKEN_01",
+            label = "MacBook Pro",
         )
         val result = client.pair(target)
-        assertTrue(result is SilanAuthResult.Success)
+        assertTrue("Expected Success, got $result", result is SilanAuthResult.Success)
         val outcome = (result as SilanAuthResult.Success).value
         assertEquals("MacBook Pro", outcome.environmentName)
+        assertEquals("imedev_mac_1", outcome.deviceId)
+        assertEquals("cmp_ime_imedev_mac_1", outcome.compartmentId)
+        assertEquals(2L, outcome.authorityEpoch)
+        assertEquals(nowMs.get() + 30L * 24L * 3_600L * 1_000L, outcome.renewalExpiresAtMs)
         assertEquals(setOf("ime:assist", "ime:memory:write"), outcome.grantedScopes)
         assertNotNull(outcome.health)
+        assertTrue(outcome.health!!.ok)
+        assertEquals("ime-m5", outcome.health!!.protocolVersion)
+        assertEquals(2L, outcome.health!!.authorityEpoch)
+        assertEquals(nowMs.get(), outcome.health!!.serverTimeMs)
         assertTrue(outcome.health!!.modelConfigured)
 
-        // Token stored in SecretStore; non-secret prefs updated; typing sync OFF by default.
-        assertEquals("tok_initial_1", secretStore.readSilanAccessToken())
+        // Both accessToken and refreshToken stored in SecretStore; deviceId & metadata in prefs; typing sync OFF by default.
+        assertEquals(accessTok, secretStore.readSilanAccessToken())
+        assertEquals(refreshTok, secretStore.readSilanRefreshToken())
         val record = prefs.load()
         assertEquals(SilanPairingStatus.PAIRED, record.status)
-        assertEquals("env_mac_1", record.environmentId)
         assertEquals("MacBook Pro", record.environmentName)
+        assertEquals("imedev_mac_1", record.deviceId)
+        assertEquals("cmp_ime_imedev_mac_1", record.compartmentId)
+        assertEquals(2L, record.authorityEpoch)
+        assertEquals(expectedJkt, record.jkt)
         assertFalse(record.typingDataSyncEnabled)
         assertTrue(record.includeAppNameInSync)
 
-        // Inspect /oauth/token request.
+        // Inspect /oauth/token request against Silan v0.3 contract.
         val tokenReq = server.takeRequest(1, TimeUnit.SECONDS)!!
         assertEquals("POST", tokenReq.method)
         assertEquals("/oauth/token", tokenReq.path)
@@ -135,86 +189,173 @@ class SilanAuthClientTest {
         assertNull(tokenDpopPayload["ath"])
 
         val form = parseFormBody(tokenReq.body.readUtf8())
-        assertEquals(SilanAuthClient.TOKEN_EXCHANGE_GRANT_TYPE, form["grant_type"])
-        assertEquals("Q8RZ3NWD5KTC", form["subject_token"])
-        assertEquals(SilanAuthClient.BOOTSTRAP_TOKEN_TYPE, form["subject_token_type"])
-        assertEquals(SilanAuthClient.ACCESS_TOKEN_TYPE, form["requested_token_type"])
+        assertEquals(SilanAuthClient.PAIRING_TOKEN_GRANT_TYPE, form["grant_type"])
+        assertEquals("urn:silan:params:oauth:grant-type:pairing-token", form["grant_type"])
+        assertEquals("Q8RZ3NWD5KTC_PAIRING_TOKEN_01", form["pairing_token"])
         assertEquals("ime:assist ime:memory:write ime:voice:transcribe", form["scope"])
-        assertEquals("Silan 输入法 · TestDevice", form["client_label"])
-        assertEquals("tablet", form["client_device_type"])
-        assertEquals("Android 16", form["client_os"])
+        assertEquals("Silan 输入法 · TestDevice", form["device_label"])
+        assertFalse("Legacy subject_token must be removed", form.containsKey("subject_token"))
+        assertFalse("Legacy subject_token_type must be removed", form.containsKey("subject_token_type"))
+        assertFalse("Legacy requested_token_type must be removed", form.containsKey("requested_token_type"))
+        assertFalse("Legacy client_label must be removed", form.containsKey("client_label"))
 
         // Inspect /api/ime/health request.
         val healthReq = server.takeRequest(1, TimeUnit.SECONDS)!!
         assertEquals("GET", healthReq.method)
         assertEquals("/api/ime/health", healthReq.path)
-        assertEquals("DPoP tok_initial_1", healthReq.getHeader("Authorization"))
+        assertEquals("DPoP $accessTok", healthReq.getHeader("Authorization"))
         val healthDpopPayload = decodeJwtPayload(healthReq.getHeader("DPoP")!!)
         assertEquals("GET", healthDpopPayload["htm"])
         assertEquals("${baseUrl()}/api/ime/health", healthDpopPayload["htu"])
-        assertEquals(DpopSigner.computeAccessTokenHash("tok_initial_1"), healthDpopPayload["ath"])
+        assertEquals(DpopSigner.computeAccessTokenHash(accessTok), healthDpopPayload["ath"])
     }
 
     @Test
-    fun pairSucceedsEvenIfHealthEndpointReturns404() {
+    fun pairSupportsGracefulSnakeCaseOAuthFallbackResponse() {
         server.enqueue(
             MockResponse()
                 .setResponseCode(200)
                 .setBody(
-                    """{"access_token":"tok_no_health","issued_token_type":"urn:ietf:params:oauth:token-type:access_token","token_type":"DPoP","expires_in":3600,"scope":"ime:assist"}""",
+                    """{"access_token":"tok_snake_1","refresh_token":"rt_snake_1","token_type":"DPoP","expires_in":1800,"scope":"ime:assist"}""",
+                ),
+        )
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setBody(v03HealthResponseJson(scopes = listOf("ime:assist"))),
+        )
+
+        val target = SilanPairingTarget(
+            serverBaseUrl = baseUrl(),
+            oneTimeToken = "PAIR_SNAKE_FALLBACK_01",
+            label = "Snake Server",
+        )
+        val result = client.pair(target)
+        assertTrue(result is SilanAuthResult.Success)
+        assertEquals("tok_snake_1", secretStore.readSilanAccessToken())
+        assertEquals("rt_snake_1", secretStore.readSilanRefreshToken())
+        assertEquals(nowMs.get() + 1_800_000L, prefs.tokenExpiresAtMs())
+        assertEquals(setOf("ime:assist"), prefs.grantedScopes())
+    }
+
+    @Test
+    fun pairSucceedsEvenIfHealthEndpointReturns404() {
+        val accessTok = "slime_at_no_health_0000000000000000000000001"
+        val refreshTok = "slime_rt_no_health_0000000000000000000000001"
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setBody(
+                    v03TokenResponseJson(
+                        accessToken = accessTok,
+                        refreshToken = refreshTok,
+                        deviceId = "imedev_404",
+                        scopes = listOf("ime:assist"),
+                    ),
                 ),
         )
         server.enqueue(MockResponse().setResponseCode(404))
 
         val target = SilanPairingTarget(
             serverBaseUrl = baseUrl(),
-            oneTimeToken = "PAIR_404_CODE",
+            oneTimeToken = "PAIR_404_CODE_123456",
             label = "My Desktop",
         )
         val result = client.pair(target)
         assertTrue(result is SilanAuthResult.Success)
         val outcome = (result as SilanAuthResult.Success).value
         assertEquals("My Desktop", outcome.environmentName)
+        assertEquals("imedev_404", outcome.deviceId)
         assertNull(outcome.health)
-        assertEquals("tok_no_health", secretStore.readSilanAccessToken())
+        assertEquals(accessTok, secretStore.readSilanAccessToken())
+        assertEquals(refreshTok, secretStore.readSilanRefreshToken())
         assertTrue(prefs.isPaired())
     }
 
     @Test
-    fun renewsProactivelyNearExpiryWithoutScopeParameter() {
-        seedPairedSession(token = "tok_expiring", expiresAtMs = nowMs.get() + 60_000L) // < 5m skew
+    fun pairMaps403ScopeCeilingExceededToScopeNotGranted() {
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(403)
+                .setBody("""{"error":"ime_scope_ceiling_exceeded","message":"Requested scopes exceed ceiling","rejectedScopes":["admin:all"]}"""),
+        )
+        val target = SilanPairingTarget(
+            serverBaseUrl = baseUrl(),
+            oneTimeToken = "PAIR_SCOPE_403_12345",
+        )
+        val res = client.pair(target)
+        assertEquals(SilanAuthResult.Failure(SilanAuthError.ScopeNotGranted), res)
+    }
+
+    @Test
+    fun renewsProactivelyNearExpiryUsingRefreshTokenAndRotatesRefreshToken() {
+        val oldAccess = "slime_at_expiring_00000000000000000000000001"
+        val oldRefresh = "slime_rt_expiring_00000000000000000000000001"
+        val nextAccess = "slime_at_renewed_000000000000000000000000002"
+        val nextRefresh = "slime_rt_renewed_000000000000000000000000002"
+        seedPairedSession(
+            token = oldAccess,
+            refreshToken = oldRefresh,
+            expiresAtMs = nowMs.get() + 60_000L, // < 5m skew
+        )
         server.enqueue(
             MockResponse()
                 .setResponseCode(200)
                 .setBody(
-                    """{"access_token":"tok_renewed_2","issued_token_type":"urn:ietf:params:oauth:token-type:access_token","token_type":"DPoP","expires_in":3600,"scope":"ime:assist"}""",
+                    v03TokenResponseJson(
+                        accessToken = nextAccess,
+                        refreshToken = nextRefresh,
+                        deviceId = "imedev_seed",
+                        scopes = listOf("ime:assist"),
+                        authorityEpoch = 1L,
+                    ),
                 ),
         )
 
         val tokenRes = client.getValidAccessToken()
         assertTrue(tokenRes is SilanAuthResult.Success)
-        assertEquals("tok_renewed_2", (tokenRes as SilanAuthResult.Success).value)
-        assertEquals("tok_renewed_2", secretStore.readSilanAccessToken())
+        assertEquals(nextAccess, (tokenRes as SilanAuthResult.Success).value)
+        assertEquals(nextAccess, secretStore.readSilanAccessToken())
+        assertEquals(nextRefresh, secretStore.readSilanRefreshToken())
         assertEquals(nowMs.get() + 3_600_000L, prefs.tokenExpiresAtMs())
+        assertEquals(nowMs.get() + 30L * 24L * 3_600L * 1_000L, prefs.renewalExpiresAtMs())
 
         val req = server.takeRequest(1, TimeUnit.SECONDS)!!
+        assertEquals("POST", req.method)
         assertEquals("/oauth/token", req.path)
+        val dpopPayload = decodeJwtPayload(req.getHeader("DPoP")!!)
+        assertEquals("POST", dpopPayload["htm"])
+        assertEquals("${baseUrl()}/oauth/token", dpopPayload["htu"])
+        assertNull("Token renewal must not carry ath claim", dpopPayload["ath"])
+
         val form = parseFormBody(req.body.readUtf8())
-        assertEquals("tok_expiring", form["subject_token"])
-        assertEquals(SilanAuthClient.ACCESS_TOKEN_TYPE, form["subject_token_type"])
-        assertEquals(SilanAuthClient.ACCESS_TOKEN_TYPE, form["requested_token_type"])
+        assertEquals(SilanAuthClient.REFRESH_TOKEN_GRANT_TYPE, form["grant_type"])
+        assertEquals("refresh_token", form["grant_type"])
+        assertEquals(oldRefresh, form["refresh_token"])
         assertFalse("Renewal must omit scope", form.containsKey("scope"))
+        assertFalse("Renewal must omit legacy subject_token", form.containsKey("subject_token"))
     }
 
     @Test
     fun singleFlightRenewalCoalescesConcurrentCallersIntoOneNetworkCall() {
-        seedPairedSession(token = "tok_stale", expiresAtMs = nowMs.get() + 10_000L)
+        val nextAccess = "slime_at_single_flight_000000000000000000001"
+        val nextRefresh = "slime_rt_single_flight_000000000000000000001"
+        seedPairedSession(
+            token = "slime_at_stale_00000000000000000000000000001",
+            refreshToken = "slime_rt_stale_00000000000000000000000000001",
+            expiresAtMs = nowMs.get() + 10_000L,
+        )
         server.enqueue(
             MockResponse()
                 .setResponseCode(200)
                 .setBodyDelay(120, TimeUnit.MILLISECONDS)
                 .setBody(
-                    """{"access_token":"tok_single_flight","issued_token_type":"urn:ietf:params:oauth:token-type:access_token","token_type":"DPoP","expires_in":3600,"scope":"ime:assist"}""",
+                    v03TokenResponseJson(
+                        accessToken = nextAccess,
+                        refreshToken = nextRefresh,
+                        deviceId = "imedev_seed",
+                        scopes = listOf("ime:assist"),
+                    ),
                 ),
         )
 
@@ -240,68 +381,105 @@ class SilanAuthClientTest {
         for (i in 0 until workers) {
             val res = results[i]
             assertTrue("Worker $i should succeed, got $res", res is SilanAuthResult.Success)
-            assertEquals("tok_single_flight", (res as SilanAuthResult.Success).value)
+            assertEquals(nextAccess, (res as SilanAuthResult.Success).value)
         }
         assertEquals(1, server.requestCount)
+        assertEquals(nextRefresh, secretStore.readSilanRefreshToken())
     }
 
     @Test
     fun retriesResourceRequestOnceAfter401AndSucceedsWithRenewedToken() {
-        seedPairedSession(token = "tok_old_valid_clock", expiresAtMs = nowMs.get() + 3_000_000L)
+        val oldAccess = "slime_at_old_valid_clock_0000000000000000001"
+        val oldRefresh = "slime_rt_old_valid_clock_0000000000000000001"
+        val nextAccess = "slime_at_after_401_0000000000000000000000002"
+        val nextRefresh = "slime_rt_after_401_0000000000000000000000002"
+        seedPairedSession(
+            token = oldAccess,
+            refreshToken = oldRefresh,
+            expiresAtMs = nowMs.get() + 3_000_000L,
+        )
         server.enqueue(
             MockResponse()
                 .setResponseCode(401)
-                .setBody("""{"code":"auth_invalid","reason":"invalid_credential"}"""),
+                .setBody("""{"error":"access_token_expired","message":"DPoP access token has expired"}"""),
         )
         server.enqueue(
             MockResponse()
                 .setResponseCode(200)
                 .setBody(
-                    """{"access_token":"tok_after_401","issued_token_type":"urn:ietf:params:oauth:token-type:access_token","token_type":"DPoP","expires_in":3600,"scope":"ime:assist"}""",
+                    v03TokenResponseJson(
+                        accessToken = nextAccess,
+                        refreshToken = nextRefresh,
+                        deviceId = "imedev_seed",
+                        scopes = listOf("ime:assist"),
+                        authorityEpoch = 3L,
+                    ),
                 ),
         )
         server.enqueue(
             MockResponse()
                 .setResponseCode(200)
                 .setBody(
-                    """{"environmentId":"env_1","environmentName":"Studio","serverVersion":"1.2.0","modelConfigured":true,"memoryAvailable":true,"serverAsrAvailable":false,"grantedScopes":["ime:assist"]}""",
+                    v03HealthResponseJson(
+                        ok = true,
+                        protocolVersion = "ime-m5",
+                        scopes = listOf("ime:assist"),
+                        authorityEpoch = 3L,
+                    ),
                 ),
         )
 
         val healthRes = client.checkHealth()
-        assertTrue(healthRes is SilanAuthResult.Success)
-        assertEquals("Studio", (healthRes as SilanAuthResult.Success).value.environmentName)
-        assertEquals("tok_after_401", secretStore.readSilanAccessToken())
+        assertTrue("Expected health success, got $healthRes", healthRes is SilanAuthResult.Success)
+        val health = (healthRes as SilanAuthResult.Success).value
+        assertTrue(health.ok)
+        assertEquals("ime-m5", health.protocolVersion)
+        assertEquals(3L, health.authorityEpoch)
+        assertEquals(3L, prefs.authorityEpoch())
+        assertEquals(nextAccess, secretStore.readSilanAccessToken())
+        assertEquals(nextRefresh, secretStore.readSilanRefreshToken())
         assertEquals(3, server.requestCount)
 
         val req1 = server.takeRequest(1, TimeUnit.SECONDS)!!
-        assertEquals("DPoP tok_old_valid_clock", req1.getHeader("Authorization"))
+        assertEquals("DPoP $oldAccess", req1.getHeader("Authorization"))
         val req2 = server.takeRequest(1, TimeUnit.SECONDS)!!
         assertEquals("/oauth/token", req2.path)
+        val renewForm = parseFormBody(req2.body.readUtf8())
+        assertEquals("refresh_token", renewForm["grant_type"])
+        assertEquals(oldRefresh, renewForm["refresh_token"])
         val req3 = server.takeRequest(1, TimeUnit.SECONDS)!!
-        assertEquals("DPoP tok_after_401", req3.getHeader("Authorization"))
+        assertEquals("DPoP $nextAccess", req3.getHeader("Authorization"))
     }
 
     @Test
-    fun clearsTokenAndMarksRevokedWhenRenewalReturns401() {
-        seedPairedSession(token = "tok_revoked_1", expiresAtMs = nowMs.get() + 3_000_000L)
-        // Resource returns 401 -> renewal also returns 401.
+    fun clearsTokensAndMarksRevokedWhenRenewalReturns401IncludingClockSkew() {
+        seedPairedSession(
+            token = "slime_at_revoked_000000000000000000000000001",
+            refreshToken = "slime_rt_revoked_000000000000000000000000001",
+            expiresAtMs = nowMs.get() + 3_000_000L,
+        )
+        // Resource returns 401 -> renewal returns 401 with Silan v0.3 clock-skew error code.
         server.enqueue(
             MockResponse()
                 .setResponseCode(401)
-                .setBody("""{"code":"auth_invalid","reason":"invalid_credential"}"""),
+                .setBody("""{"error":"dpop_iat_out_of_window","message":"DPoP proof iat timestamp is outside allowed clock skew window"}"""),
         )
         server.enqueue(
             MockResponse()
                 .setResponseCode(401)
-                .setBody("""{"code":"auth_invalid","reason":"invalid_credential"}"""),
+                .setBody("""{"error":"dpop_iat_out_of_window","message":"DPoP proof iat timestamp is outside allowed clock skew window"}"""),
         )
 
         val res = client.checkHealth()
         assertTrue(res is SilanAuthResult.Failure)
-        assertTrue((res as SilanAuthResult.Failure).error is SilanAuthError.Revoked)
+        val err = (res as SilanAuthResult.Failure).error
+        assertTrue(err is SilanAuthError.Revoked)
+        assertEquals("dpop_iat_out_of_window", (err as SilanAuthError.Revoked).dpopFailureReason)
+        assertTrue(err.userMessage.contains("系统时间"))
         assertNull(secretStore.readSilanAccessToken())
+        assertNull(secretStore.readSilanRefreshToken())
         assertFalse(secretStore.hasSilanAccessToken())
+        assertFalse(secretStore.hasSilanRefreshToken())
         assertEquals(SilanPairingStatus.REVOKED, prefs.status())
         assertFalse(prefs.isTypingDataSyncEnabled())
 
@@ -314,52 +492,172 @@ class SilanAuthClientTest {
     }
 
     @Test
-    fun disconnectCallsRemoteEndpointAndClearsLocalStateEvenOnFailure() {
-        seedPairedSession(token = "tok_to_disconnect", expiresAtMs = nowMs.get() + 3_000_000L)
+    fun marksRevokedWithoutNetworkCallWhenRefreshTokenMissingOnRenewal() {
+        seedPairedSession(
+            token = "slime_at_only_000000000000000000000000000001",
+            refreshToken = null,
+            expiresAtMs = nowMs.get() + 10_000L, // triggers renewal
+        )
+
+        val res = client.getValidAccessToken()
+        assertTrue(res is SilanAuthResult.Failure)
+        assertTrue((res as SilanAuthResult.Failure).error is SilanAuthError.Revoked)
+        assertEquals(0, server.requestCount)
+        assertNull(secretStore.readSilanAccessToken())
+        assertEquals(SilanPairingStatus.REVOKED, prefs.status())
+    }
+
+    @Test
+    fun healthCheckRejectsInvalidProtocolVersionOrOkFalse() {
+        seedPairedSession(
+            token = "slime_at_health_check_0000000000000000000001",
+            refreshToken = "slime_rt_health_check_0000000000000000000001",
+            expiresAtMs = nowMs.get() + 3_000_000L,
+        )
+
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setBody(v03HealthResponseJson(ok = false)),
+        )
+        val okFalseRes = client.checkHealth()
+        assertTrue(okFalseRes is SilanAuthResult.Failure && okFalseRes.error is SilanAuthError.Protocol)
+
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setBody(v03HealthResponseJson(protocolVersion = "ime-m4")),
+        )
+        val wrongProtoRes = client.checkHealth()
+        assertTrue(wrongProtoRes is SilanAuthResult.Failure && wrongProtoRes.error is SilanAuthError.Protocol)
+    }
+
+    @Test
+    fun disconnectSendsStrictDeviceIdAndShredCompartmentAndClearsAllLocalState() {
+        val tok1 = "slime_at_disconnect_000000000000000000000001"
+        seedPairedSession(
+            token = tok1,
+            refreshToken = "slime_rt_disconnect_000000000000000000000001",
+            expiresAtMs = nowMs.get() + 3_000_000L,
+            deviceId = "imedev_dc_1",
+        )
         assertTrue(dpopSigner.thumbprint().isNotEmpty())
-        server.enqueue(MockResponse().setResponseCode(200).setBody("""{"revoked":true}"""))
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setBody("""{"disconnected":true,"revokedEpoch":2,"shredded":false}"""),
+        )
 
         val outcome = client.disconnect()
         assertTrue(outcome.remoteRevoked)
         assertTrue(outcome.localCleared)
+        assertEquals(2L, outcome.revokedEpoch)
+        assertFalse(outcome.shredded)
         assertFalse(secretStore.hasSilanAccessToken())
+        assertFalse(secretStore.hasSilanRefreshToken())
         assertFalse(dpopSigner.hasKey())
         assertEquals(SilanPairingStatus.UNPAIRED, prefs.status())
+        assertEquals("", prefs.deviceId())
 
         val req = server.takeRequest(1, TimeUnit.SECONDS)!!
         assertEquals("POST", req.method)
         assertEquals("/api/ime/disconnect", req.path)
-        assertEquals("DPoP tok_to_disconnect", req.getHeader("Authorization"))
+        assertEquals("DPoP $tok1", req.getHeader("Authorization"))
+        val reqBody = AiJson.parseObjectOrNull(req.body.readUtf8())!!
+        assertEquals(setOf("deviceId", "shredCompartment"), reqBody.keys)
+        assertEquals("imedev_dc_1", reqBody["deviceId"])
+        assertEquals(false, reqBody["shredCompartment"])
+
+        // Explicit shredCompartment = true
+        val tok2 = "slime_at_disconnect_shred_000000000000000002"
+        seedPairedSession(
+            token = tok2,
+            refreshToken = "slime_rt_disconnect_shred_000000000000000002",
+            expiresAtMs = nowMs.get() + 3_000_000L,
+            deviceId = "imedev_dc_2",
+        )
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setBody("""{"disconnected":true,"revokedEpoch":5,"shredded":true}"""),
+        )
+        val shredOutcome = client.disconnect(shredCompartment = true)
+        assertTrue(shredOutcome.remoteRevoked)
+        assertTrue(shredOutcome.localCleared)
+        assertEquals(5L, shredOutcome.revokedEpoch)
+        assertTrue(shredOutcome.shredded)
+
+        val shredReq = server.takeRequest(1, TimeUnit.SECONDS)!!
+        val shredBody = AiJson.parseObjectOrNull(shredReq.body.readUtf8())!!
+        assertEquals(setOf("deviceId", "shredCompartment"), shredBody.keys)
+        assertEquals("imedev_dc_2", shredBody["deviceId"])
+        assertEquals(true, shredBody["shredCompartment"])
 
         // Even if server fails 500, disconnect still clears local state cleanly.
-        seedPairedSession(token = "tok_offline_dc", expiresAtMs = nowMs.get() + 3_000_000L)
+        seedPairedSession(
+            token = "slime_at_offline_dc_000000000000000000000003",
+            refreshToken = "slime_rt_offline_dc_000000000000000000000003",
+            expiresAtMs = nowMs.get() + 3_000_000L,
+            deviceId = "imedev_dc_3",
+        )
         server.enqueue(MockResponse().setResponseCode(500))
         val offlineOutcome = client.disconnect()
         assertFalse(offlineOutcome.remoteRevoked)
         assertTrue(offlineOutcome.localCleared)
         assertFalse(secretStore.hasSilanAccessToken())
+        assertFalse(secretStore.hasSilanRefreshToken())
         assertEquals(SilanPairingStatus.UNPAIRED, prefs.status())
+
+        // Missing deviceId skips invalid remote POST (avoiding 400) while still clearing local state.
+        val countBeforeMissingDeviceId = server.requestCount
+        seedPairedSession(
+            token = "slime_at_no_devid_00000000000000000000000004",
+            refreshToken = "slime_rt_no_devid_00000000000000000000000004",
+            expiresAtMs = nowMs.get() + 3_000_000L,
+            deviceId = "",
+        )
+        val missingDevOutcome = client.disconnect()
+        assertFalse(missingDevOutcome.remoteRevoked)
+        assertTrue(missingDevOutcome.localCleared)
+        assertEquals(countBeforeMissingDeviceId, server.requestCount)
+        assertFalse(secretStore.hasSilanAccessToken())
+        assertFalse(secretStore.hasSilanRefreshToken())
     }
 
     @Test
     fun pairRejectsCleartextPublicHostWithoutNetworkCall() {
         val target = SilanPairingTarget(
             serverBaseUrl = "http://public.example.com:3773",
-            oneTimeToken = "TOK_PUBLIC",
+            oneTimeToken = "TOK_PUBLIC_1234567890",
         )
         val res = client.pair(target)
         assertEquals(SilanAuthResult.Failure(SilanAuthError.CleartextBlocked), res)
         assertEquals(0, server.requestCount)
     }
 
-    private fun seedPairedSession(token: String, expiresAtMs: Long) {
+    private fun seedPairedSession(
+        token: String,
+        refreshToken: String? = "slime_rt_seed_000000000000000000000000000001",
+        expiresAtMs: Long,
+        deviceId: String = "imedev_seed",
+    ) {
         assertTrue(secretStore.writeSilanAccessToken(token))
+        if (refreshToken != null) {
+            assertTrue(secretStore.writeSilanRefreshToken(refreshToken))
+        } else {
+            secretStore.clearSilanRefreshToken()
+        }
         prefs.savePairedSession(
             serverBaseUrl = baseUrl(),
             environmentId = "env_seed",
             environmentName = "Seed Env",
             grantedScopes = setOf("ime:assist", "ime:memory:write"),
             tokenExpiresAtMs = expiresAtMs,
+            deviceId = deviceId,
+            compartmentId = if (deviceId.isNotEmpty()) "cmp_ime_$deviceId" else "",
+            authorityEpoch = 1L,
+            renewalExpiresAtMs = nowMs.get() + 30L * 24L * 3_600L * 1_000L,
+            jkt = dpopSigner.thumbprint(),
         )
     }
 

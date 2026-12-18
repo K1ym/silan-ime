@@ -207,22 +207,29 @@ class PromptBuilderTest {
 
         assertTrue(store.writeApiKey("sk-openai-key"))
         assertTrue(store.writeSilanAccessToken("dpop-tok-abc"))
+        assertTrue(store.writeSilanRefreshToken("dpop-refresh-xyz"))
         assertTrue(store.writeSecret("custom_secret", "val-xyz"))
 
         assertEquals("sk-openai-key", store.readApiKey())
         assertEquals("dpop-tok-abc", store.readSilanAccessToken())
+        assertEquals("dpop-refresh-xyz", store.readSilanRefreshToken())
         assertEquals("val-xyz", store.readSecret("custom_secret"))
         assertFalse(store.toString().contains("sk-openai-key"))
         assertFalse(store.toString().contains("dpop-tok-abc"))
+        assertFalse(store.toString().contains("dpop-refresh-xyz"))
 
         // Corrupting one entry clears only that entry, preserving other keys.
         storage.putString(SecretStore.KEY_SILAN_ACCESS_TOKEN, "corrupt-no-prefix")
         assertNull(store.readSilanAccessToken())
         assertTrue(store.lastOperationRecoveredFromCorruption)
         assertFalse(store.hasSilanAccessToken())
+        assertEquals("dpop-refresh-xyz", store.readSilanRefreshToken())
         assertEquals("sk-openai-key", store.readApiKey())
         assertEquals("val-xyz", store.readSecret("custom_secret"))
 
+        store.clearSilanRefreshToken()
+        assertFalse(store.hasSilanRefreshToken())
+        assertNull(store.readSilanRefreshToken())
         store.clearSecret("custom_secret")
         assertNull(store.readSecret("custom_secret"))
         assertTrue(store.hasApiKey())

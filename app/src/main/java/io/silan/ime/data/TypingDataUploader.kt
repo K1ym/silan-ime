@@ -7,22 +7,23 @@ import io.silan.ime.pairing.SilanAuthResult
 import io.silan.ime.pairing.SilanPairingStatus
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.RequestBody.Companion.toRequestBody
-import java.io.ByteArrayOutputStream
-import java.nio.charset.StandardCharsets
-import java.util.zip.GZIPOutputStream
 
 enum class RemoteDeleteRange(val queryValue: String, val label: String) {
     LAST_24H("24h", "最近 24 小时"),
     ALL("all", "全部记录"),
 }
 
-data class TypingBatchUploadAck(
-    val acceptedIds: Set<String>,
-    val deduplicatedIds: Set<String>,
-    val rejectedIds: Set<String> = emptySet(),
+data class TypingEventUploadAck(
+    val eventId: String,
+    val accepted: Boolean,
+    val deduplicated: Boolean,
+    val blocked: Boolean = false,
+    val blockReason: String? = null,
+    val createdAtMs: Long = 0L,
 ) {
-    val acknowledgedIds: Set<String>
-        get() = acceptedIds + deduplicatedIds + rejectedIds
+    /** True when the server handled this event (accepted, deduplicated, or sensitivity-blocked) and the buffer should advance. */
+    val shouldAdvanceBuffer: Boolean
+        get() = accepted || deduplicated || blocked
 }
 
 data class RemoteDeleteAck(
@@ -31,13 +32,13 @@ data class RemoteDeleteAck(
 )
 
 /**
- * Abstraction over Silan Task 3's typing-event HTTP endpoints (`POST /api/ime/events` and
- * `DELETE /api/ime/events`) so request/response contracts remain isolated and easy to align.
+ * Abstraction over Silan v0.3 typing-event HTTP endpoints (`POST /api/ime/events` and
+ * `DELETE /api/ime/events`) so request/response contracts stay cleanly isolated.
  */
 interface TypingEventsEndpoint {
     val eventsPath: String
-    fun encodeBatchPayload(events: List<TypingEventRecord>): String
-    fun parseUploadResponse(jsonBody: String): TypingBatchUploadAck?
+    fun encodeEventPayload(event: TypingEventRecord, includeAppName: Boolean): String?
+    fun parseEventUploadResponse(jsonBody: String): TypingEventUploadAck?
     fun deleteEventsPath(range: RemoteDeleteRange): String
     fun parseDeleteResponse(code: Int, jsonBody: String, requestedRange: RemoteDeleteRange): RemoteDeleteAck?
 }
@@ -45,19 +46,25 @@ interface TypingEventsEndpoint {
 object DefaultTypingEventsEndpoint : TypingEventsEndpoint {
     override val eventsPath: String = "/api/ime/events"
 
-    override fun encodeBatchPayload(events: List<TypingEventRecord>): String =
-        TypingEventJson.encodeBatchPayload(events)
+    override fun encodeEventPayload(event: TypingEventRecord, includeAppName: Boolean): String? =
+        TypingEventJson.encodeImeEventRequest(event, includeAppName = includeAppName)
 
-    override fun parseUploadResponse(jsonBody: String): TypingBatchUploadAck? {
+    override fun parseEventUploadResponse(jsonBody: String): TypingEventUploadAck? {
         val obj = AiJson.parseObjectOrNull(jsonBody) ?: return null
-        val acceptedRaw = obj["acceptedIds"] as? List<*>
-        val dedupRaw = obj["deduplicatedIds"] as? List<*>
-        if (acceptedRaw == null && dedupRaw == null) return null
-        val rejectedRaw = (obj["rejectedIds"] as? List<*>) ?: (obj["filteredIds"] as? List<*>)
-        return TypingBatchUploadAck(
-            acceptedIds = extractStringSet(acceptedRaw),
-            deduplicatedIds = extractStringSet(dedupRaw),
-            rejectedIds = extractStringSet(rejectedRaw),
+        val accepted = obj["accepted"] as? Boolean ?: return null
+        val deduplicated = obj["deduplicated"] as? Boolean ?: return null
+        val blocked = (obj["blocked"] as? Boolean) ?: false
+        val eventId = (obj["eventId"] as? String)?.trim().orEmpty()
+        if (eventId.isEmpty() && !blocked) return null
+        val createdAtMs = (obj["createdAtMs"] as? Number)?.toLong()?.coerceAtLeast(0L) ?: 0L
+        val blockReason = (obj["blockReason"] as? String)?.trim()?.takeIf { it.isNotEmpty() }
+        return TypingEventUploadAck(
+            eventId = eventId,
+            accepted = accepted,
+            deduplicated = deduplicated,
+            blocked = blocked,
+            blockReason = blockReason,
+            createdAtMs = createdAtMs,
         )
     }
 
@@ -69,24 +76,27 @@ object DefaultTypingEventsEndpoint : TypingEventsEndpoint {
         jsonBody: String,
         requestedRange: RemoteDeleteRange,
     ): RemoteDeleteAck? {
-        if (code == 204 || jsonBody.isBlank()) {
+        if (code == 204 && jsonBody.isBlank()) {
             return RemoteDeleteAck(deletedCount = -1, range = requestedRange.queryValue)
         }
         val obj = AiJson.parseObjectOrNull(jsonBody) ?: return null
-        val deletedCount = (obj["deletedCount"] as? Number)?.toInt() ?: -1
-        val range = (obj["range"] as? String)?.trim()?.takeIf { it.isNotEmpty() }
-            ?: requestedRange.queryValue
+        val deletedCount = parseNonNegativeInt(obj["deletedCount"]) ?: return null
+        val rawRange = obj["range"]
+        val range = when {
+            rawRange == null -> requestedRange.queryValue
+            rawRange is String -> rawRange.trim().takeIf {
+                it == RemoteDeleteRange.LAST_24H.queryValue || it == RemoteDeleteRange.ALL.queryValue
+            } ?: return null
+            else -> return null
+        }
         return RemoteDeleteAck(deletedCount = deletedCount, range = range)
     }
 
-    private fun extractStringSet(raw: List<*>?): Set<String> {
-        if (raw == null || raw.isEmpty()) return emptySet()
-        val out = LinkedHashSet<String>(raw.size)
-        for (item in raw) {
-            val s = (item as? String)?.trim()
-            if (!s.isNullOrEmpty()) out.add(s)
-        }
-        return out
+    private fun parseNonNegativeInt(raw: Any?): Int? = when (raw) {
+        is Long -> if (raw in 0L..Int.MAX_VALUE.toLong()) raw.toInt() else null
+        is Int -> if (raw >= 0) raw else null
+        is Double -> if (raw >= 0.0 && raw <= Int.MAX_VALUE.toDouble() && raw % 1.0 == 0.0) raw.toInt() else null
+        else -> null
     }
 }
 
@@ -116,13 +126,15 @@ sealed class TypingRemoteDeleteResult {
 }
 
 /**
- * Low-power batched gzip uploader and remote-delete client backed by [SilanAuthClient] DPoP auth
- * (`ime:memory:write` scope).
+ * Low-power buffered uploader and remote-delete client backed by [SilanAuthClient] DPoP auth
+ * (`ime:memory:write` scope) aligned to Silan v0.3 single-event `POST /api/ime/events` and
+ * `DELETE /api/ime/events?range=24h|all`.
  *
  * - Auto-triggers when the local encrypted buffer reaches 20 events, or on keyboard hide when at
  *   least 5 events are queued or the oldest event is >= 15 minutes old.
- * - Sends up to 50 events per gzip-compressed POST, atomically removes server-acknowledged IDs,
- *   and backs off exponentially (1m -> 5m -> 15m -> 60m) on transient failures.
+ * - Drains up to 50 buffered events per run (each as a strict single-event JSON POST), immediately
+ *   advancing the buffer on `accepted`, `deduplicated`, or server-side `blocked: true` so the queue
+ *   never stalls, and backing off exponentially (1m -> 5m -> 15m -> 60m) on transient failures.
  * - Never logs user text, app names, or tokens.
  */
 class TypingDataUploader internal constructor(
@@ -230,6 +242,7 @@ class TypingDataUploader internal constructor(
         }
 
         val maxBatches = if (manual) MAX_MANUAL_DRAIN_BATCHES else 1
+        val includeAppName = prefs.isIncludeAppNameEnabled()
         var totalAccepted = 0
         var totalDedup = 0
         var totalRejected = 0
@@ -253,66 +266,71 @@ class TypingDataUploader internal constructor(
                 }
             }
 
-            val payloadJson = endpoints.encodeBatchPayload(batch)
-            val gzipped = gzipUtf8(payloadJson)
-            val body = gzipped.toRequestBody(JSON_MEDIA_TYPE)
-            val resp = when (
-                val res = authClient.executeAuthenticated(
-                    method = "POST",
-                    path = endpoints.eventsPath,
-                    body = body,
-                    extraHeaders = mapOf("Content-Encoding" to "gzip"),
-                )
-            ) {
-                is SilanAuthResult.Success -> res.value
-                is SilanAuthResult.Failure -> return@synchronized handleUploadAuthFailureLocked(res.error)
-            }
+            for (event in batch) {
+                val payloadJson = endpoints.encodeEventPayload(event, includeAppName = includeAppName)
+                if (payloadJson == null) {
+                    buffer.removeByIds(setOf(event.clientEventId))
+                    totalRejected++
+                    continue
+                }
+                val body = payloadJson.toRequestBody(JSON_MEDIA_TYPE)
+                val resp = when (
+                    val res = authClient.executeAuthenticated(
+                        method = "POST",
+                        path = endpoints.eventsPath,
+                        body = body,
+                    )
+                ) {
+                    is SilanAuthResult.Success -> res.value
+                    is SilanAuthResult.Failure -> return@synchronized handleUploadAuthFailureLocked(res.error)
+                }
 
-            when (resp.code) {
-                in 200..299 -> {
-                    val ack = endpoints.parseUploadResponse(resp.body)
-                    if (ack == null) {
-                        val until = recordFailureLocked()
-                        return@synchronized TypingUploadResult.Failed("服务端返回异常响应", until)
+                when (resp.code) {
+                    in 200..299 -> {
+                        val ack = endpoints.parseEventUploadResponse(resp.body)
+                        if (ack == null) {
+                            val until = recordFailureLocked()
+                            return@synchronized TypingUploadResult.Failed("服务端返回异常响应", until)
+                        }
+                        if (!ack.shouldAdvanceBuffer) {
+                            val until = recordFailureLocked()
+                            return@synchronized TypingUploadResult.Failed("服务端未确认任何事件", until)
+                        }
+                        buffer.removeByIds(setOf(event.clientEventId))
+                        consecutiveFailures = 0
+                        nextRetryAtMs = 0L
+                        prefs.setLastSyncedAtMs(clockMs())
+                        when {
+                            ack.blocked -> totalRejected++
+                            ack.deduplicated -> totalDedup++
+                            ack.accepted -> totalAccepted++
+                        }
                     }
-                    val sentIds = batch.map { it.clientEventId }.toSet()
-                    val ackedFromBatch = ack.acknowledgedIds.intersect(sentIds)
-                    if (ackedFromBatch.isEmpty()) {
-                        val until = recordFailureLocked()
-                        return@synchronized TypingUploadResult.Failed("服务端未确认任何事件", until)
+                    403 -> {
+                        return@synchronized TypingUploadResult.MissingScope
                     }
-                    buffer.removeByIds(ackedFromBatch)
-                    consecutiveFailures = 0
-                    nextRetryAtMs = 0L
-                    prefs.setLastSyncedAtMs(clockMs())
-                    totalAccepted += ack.acceptedIds.intersect(sentIds).size
-                    totalDedup += ack.deduplicatedIds.intersect(sentIds).size
-                    totalRejected += ack.rejectedIds.intersect(sentIds).size
-                }
-                403 -> {
-                    return@synchronized TypingUploadResult.MissingScope
-                }
-                404 -> {
-                    val until = recordFailureLocked()
-                    return@synchronized TypingUploadResult.Failed(
-                        "服务端尚未启用打字数据接口（HTTP 404）",
-                        until,
-                    )
-                }
-                429 -> {
-                    val until = recordFailureLocked()
-                    return@synchronized TypingUploadResult.Failed("请求过于频繁，稍后自动重试", until)
-                }
-                502, 503, 504 -> {
-                    val until = recordFailureLocked()
-                    return@synchronized TypingUploadResult.Failed(
-                        "Silan 服务端暂时不可用（HTTP ${resp.code}）",
-                        until,
-                    )
-                }
-                else -> {
-                    val until = recordFailureLocked()
-                    return@synchronized TypingUploadResult.Failed("同步失败（HTTP ${resp.code}）", until)
+                    404 -> {
+                        val until = recordFailureLocked()
+                        return@synchronized TypingUploadResult.Failed(
+                            "服务端尚未启用打字数据接口（HTTP 404）",
+                            until,
+                        )
+                    }
+                    429 -> {
+                        val until = recordFailureLocked()
+                        return@synchronized TypingUploadResult.Failed("请求过于频繁，稍后自动重试", until)
+                    }
+                    502, 503, 504 -> {
+                        val until = recordFailureLocked()
+                        return@synchronized TypingUploadResult.Failed(
+                            "Silan 服务端暂时不可用（HTTP ${resp.code}）",
+                            until,
+                        )
+                    }
+                    else -> {
+                        val until = recordFailureLocked()
+                        return@synchronized TypingUploadResult.Failed("同步失败（HTTP ${resp.code}）", until)
+                    }
                 }
             }
         }
@@ -374,13 +392,5 @@ class TypingDataUploader internal constructor(
         )
 
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
-
-        internal fun gzipUtf8(text: String): ByteArray {
-            val out = ByteArrayOutputStream(text.length.coerceAtLeast(64))
-            GZIPOutputStream(out).use { gzip ->
-                gzip.write(text.toByteArray(StandardCharsets.UTF_8))
-            }
-            return out.toByteArray()
-        }
     }
 }

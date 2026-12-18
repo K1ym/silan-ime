@@ -230,7 +230,8 @@ object AiBackendProvider {
         if (record.grantedScopes.isNotEmpty() && SilanAuthClient.SCOPE_IME_ASSIST !in record.grantedScopes) {
             return false
         }
-        return SecretStore.create(context).hasSilanAccessToken()
+        val secrets = SecretStore.create(context)
+        return secrets.hasSilanAccessToken() || secrets.hasSilanRefreshToken()
     }
 
     fun currentMode(context: Context): AiBackendMode = when {
