@@ -257,14 +257,16 @@ class CandidateBar(
                 Gravity.CENTER_HORIZONTAL,
             ),
         )
-        addView(
-            dividerView(palette.preeditDivider),
-            FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT,
-                dp(FeelDimens.CANDIDATE_BAR_DIVIDER_DP).coerceAtLeast(1),
-                Gravity.BOTTOM,
-            ),
-        )
+        if (!palette.style.isLiquidGlass) {
+            addView(
+                dividerView(palette.preeditDivider),
+                FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                    dp(FeelDimens.CANDIDATE_BAR_DIVIDER_DP).coerceAtLeast(1),
+                    Gravity.BOTTOM,
+                ),
+            )
+        }
     }
 
     private val preeditInner = CappedWidthFrameLayout(context)
@@ -275,7 +277,7 @@ class CandidateBar(
         gravity = Gravity.CENTER_VERTICAL or Gravity.START
         isSingleLine = true
         ellipsize = TextUtils.TruncateAt.START
-        val px = dp(FeelDimens.PREEDIT_PAD_X_DP)
+        val px = dp(if (palette.style.isLiquidGlass) 20f else FeelDimens.PREEDIT_PAD_X_DP)
         setPadding(px, 0, px, 0)
     }
     private val preeditNoticeText = TextView(context).apply {
@@ -309,14 +311,16 @@ class CandidateBar(
                 Gravity.CENTER_HORIZONTAL,
             ),
         )
-        addView(
-            dividerView(palette.preeditDivider),
-            FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT,
-                dp(FeelDimens.CANDIDATE_BAR_DIVIDER_DP).coerceAtLeast(1),
-                Gravity.BOTTOM,
-            ),
-        )
+        if (!palette.style.isLiquidGlass) {
+            addView(
+                dividerView(palette.preeditDivider),
+                FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                    dp(FeelDimens.CANDIDATE_BAR_DIVIDER_DP).coerceAtLeast(1),
+                    Gravity.BOTTOM,
+                ),
+            )
+        }
     }
 
     private val markPadPx = ((FeelDimens.CANDIDATE_MARK_TOUCH_DP - FeelDimens.CANDIDATE_MARK_SIZE_DP) * 0.5f)
@@ -329,8 +333,9 @@ class CandidateBar(
     private val idle = LinearLayout(context).apply {
         orientation = HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
-        val startPad = (dp(FeelDimens.CANDIDATE_BAR_PAD_X_DP) - markPadPx).coerceAtLeast(0)
-        setPadding(startPad, 0, dp(FeelDimens.CANDIDATE_BAR_PAD_X_DP), 0)
+        val basePadX = dp(if (palette.style.isLiquidGlass) 16f else FeelDimens.CANDIDATE_BAR_PAD_X_DP)
+        val startPad = (basePadX - markPadPx).coerceAtLeast(0)
+        setPadding(startPad, 0, basePadX, 0)
     }
     private val status = TextView(context).apply {
         setTextSize(TypedValue.COMPLEX_UNIT_SP, FeelDimens.CANDIDATE_HINT_TEXT_SIZE_SP)
@@ -863,14 +868,16 @@ class CandidateBar(
                 Gravity.CENTER_HORIZONTAL,
             ),
         )
-        candContainer.addView(
-            dividerView(palette.candDivider),
-            FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT,
-                dp(FeelDimens.CANDIDATE_BAR_DIVIDER_DP).coerceAtLeast(1),
-                Gravity.BOTTOM,
-            ),
-        )
+        if (!palette.style.isLiquidGlass) {
+            candContainer.addView(
+                dividerView(palette.candDivider),
+                FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                    dp(FeelDimens.CANDIDATE_BAR_DIVIDER_DP).coerceAtLeast(1),
+                    Gravity.BOTTOM,
+                ),
+            )
+        }
 
         addView(
             instructionContainer,
@@ -1053,12 +1060,14 @@ class CandidateBar(
     }
 
     private fun updateIdlePadding() {
-        val defaultStartPad = (dp(FeelDimens.CANDIDATE_BAR_PAD_X_DP) - markPadPx).coerceAtLeast(0)
-        val startPad = if (isSplitLayout) dp(FeelDimens.TABLET_LANDSCAPE_PAD_X_DP) else defaultStartPad
+        val basePadDp = if (palette.style.isLiquidGlass) 16f else FeelDimens.CANDIDATE_BAR_PAD_X_DP
+        val splitPadDp = if (palette.style.isLiquidGlass) 20f else FeelDimens.TABLET_LANDSCAPE_PAD_X_DP
+        val defaultStartPad = (dp(basePadDp) - markPadPx).coerceAtLeast(0)
+        val startPad = if (isSplitLayout) dp(splitPadDp) else defaultStartPad
         val endPad = when {
-            rightActionSlot.visibility == View.GONE -> dp(FeelDimens.CANDIDATE_BAR_PAD_X_DP)
-            isSplitLayout -> dp(FeelDimens.TABLET_LANDSCAPE_PAD_X_DP)
-            else -> (dp(FeelDimens.CANDIDATE_BAR_PAD_X_DP) - micPadPx).coerceAtLeast(0)
+            rightActionSlot.visibility == View.GONE -> dp(basePadDp)
+            isSplitLayout -> dp(splitPadDp)
+            else -> (dp(basePadDp) - micPadPx).coerceAtLeast(0)
         }
         if (idle.paddingLeft != startPad || idle.paddingRight != endPad) {
             idle.setPadding(startPad, 0, endPad, 0)

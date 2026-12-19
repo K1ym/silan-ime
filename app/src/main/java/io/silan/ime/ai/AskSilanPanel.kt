@@ -2,6 +2,7 @@ package io.silan.ime.ai
 
 import android.annotation.SuppressLint
 import android.content.Context
+import android.content.res.ColorStateList
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Path
@@ -729,7 +730,7 @@ class AskSilanPanel(
     init {
         orientation = VERTICAL
         gravity = Gravity.CENTER_HORIZONTAL
-        setBackgroundColor(palette.kb)
+        setBackgroundColor(palette.panelBg)
         addView(innerFrame, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
         applyLayoutSpec(layoutSpec)
     }
@@ -1427,12 +1428,11 @@ class AskSilanPanel(
                 bottomMargin = dp(6f)
             },
         )
-        val dotSize = dp(FeelDimens.ASK_PANEL_CITATION_DOT_SIZE_DP).coerceAtLeast(3)
-        val dot = View(context).apply {
-            background = GradientDrawable().apply {
-                shape = GradientDrawable.OVAL
-                setColor(palette.accent)
-            }
+        val iconSize = dp(14f)
+        val citationIcon = ImageView(context).apply {
+            setImageResource(R.drawable.silan_ui_citation)
+            imageTintList = ColorStateList.valueOf(palette.accent)
+            scaleType = ImageView.ScaleType.FIT_CENTER
         }
         val headerLabel = TextView(context).apply {
             text = "记忆依据"
@@ -1444,7 +1444,7 @@ class AskSilanPanel(
         val header = LinearLayout(context).apply {
             orientation = HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            addView(dot, LayoutParams(dotSize, dotSize).apply { marginEnd = dp(5f) })
+            addView(citationIcon, LayoutParams(iconSize, iconSize).apply { marginEnd = dp(5f) })
             addView(headerLabel, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
         }
         box.addView(
@@ -2122,18 +2122,14 @@ class AskSilanPanel(
         }
     }
 
-    /** Minimal gear glyph matching Direction A stroke weight for direct settings access. */
+    /** Phosphor gear-six glyph matching Silan Brand UI Icon System for direct settings access. */
     private inner class SettingsIconButton(
         context: Context,
         private val pal: Palette,
     ) : View(context) {
         private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
-        private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.STROKE
-            strokeCap = Paint.Cap.ROUND
-            strokeJoin = Paint.Join.ROUND
-            color = pal.ink2
-            strokeWidth = FeelDimens.KEY_ICON_STROKE_WIDTH
+        private val gearDrawable = context.getDrawable(R.drawable.ic_toolbar_settings)?.mutate()?.apply {
+            setTint(pal.ink2)
         }
 
         init {
@@ -2151,19 +2147,11 @@ class AskSilanPanel(
             bgPaint.color = if (isPressed) pal.fnPressed else pal.fn
             canvas.drawCircle(width * 0.5f, height * 0.5f, r, bgPaint)
 
-            val iconSize = dpf(FeelDimens.REWRITE_PANEL_CLOSE_ICON_DP)
-            canvas.save()
-            canvas.translate((width - iconSize) * 0.5f, (height - iconSize) * 0.5f)
-            canvas.scale(iconSize / 24f, iconSize / 24f)
-            canvas.drawCircle(12f, 12f, 3.2f, strokePaint)
-            canvas.drawCircle(12f, 12f, 6.8f, strokePaint)
-            for (deg in 0 until 360 step 60) {
-                canvas.save()
-                canvas.rotate(deg.toFloat(), 12f, 12f)
-                canvas.drawLine(12f, 2.5f, 12f, 5.2f, strokePaint)
-                canvas.restore()
-            }
-            canvas.restore()
+            val iconSize = dpf(16f).toInt()
+            val left = (width - iconSize) / 2
+            val top = (height - iconSize) / 2
+            gearDrawable?.setBounds(left, top, left + iconSize, top + iconSize)
+            gearDrawable?.draw(canvas)
         }
     }
 

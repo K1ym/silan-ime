@@ -334,7 +334,7 @@ class RewritePreviewPanel(
     init {
         orientation = VERTICAL
         gravity = Gravity.CENTER_HORIZONTAL
-        setBackgroundColor(palette.kb)
+        setBackgroundColor(palette.panelBg)
         addView(
             innerFrame,
             LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT),

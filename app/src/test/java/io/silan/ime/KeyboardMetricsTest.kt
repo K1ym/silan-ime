@@ -135,12 +135,44 @@ class KeyboardMetricsTest {
     }
 
     @Test
-    fun defaultSkinResolvesDirectionALightAndDarkPalettes() {
-        val skin = KeyboardSkin.byId(KeyboardSkinId.PAPER_ELEVATED)
+    fun defaultSkinResolvesLiquidGlassLightAndDarkPalettes() {
+        val skin = KeyboardSkin.byId(KeyboardSkinId.LIQUID_GLASS)
         assertEquals(KeyboardSkin.DEFAULT, skin)
+        assertEquals(KeyboardSkinId.LIQUID_GLASS, KeyboardSkinId.fromPrefId(null))
+        assertEquals(KeyboardSkinId.LIQUID_GLASS, KeyboardSkinId.fromPrefId("liquid_glass"))
+        assertEquals(KeyboardSkinId.PAPER_ELEVATED, KeyboardSkinId.fromPrefId("paper_elevated"))
 
         val light = skin.resolve(isDark = false)
+        assertTrue(light.style.isLiquidGlass)
+        assertEquals(FeelDimens.KEY_CORNER_RADIUS_DP, light.style.keyCornerRadiusDp, 0f)
+        assertEquals(26f, light.style.sheetTopCornerRadiusDp, 0f)
+        assertFalse(light.style.defaultShowKeyHints)
+        assertEquals(36f, light.style.blurRadiusDp, 0f)
+        assertEquals(0x00000000, light.panelBg)
+        assertEquals(0x00000000, light.candBg)
+        assertEquals(0xFF2F5FA8.toInt(), light.accent)
+        assertEquals(0xFF2F5FA8.toInt(), light.btn)
+        assertEquals(FirstCandidateStyle.UNDERLINE_BAR, light.style.firstCandidateStyle)
+
+        val dark = skin.resolve(isDark = true)
+        assertTrue(dark.style.isLiquidGlass)
+        assertTrue(dark.isDark)
+        assertEquals(0x00000000, dark.panelBg)
+        assertEquals(0xFF95B9F1.toInt(), dark.accent)
+        assertEquals(0xFF4D84D8.toInt(), dark.btn)
+        assertEquals(0xFFFFFFFF.toInt(), dark.btnInk)
+        assertEquals(0xF525252B.toInt(), dark.popupBg)
+    }
+
+    @Test
+    fun paperElevatedSkinResolvesDirectionALightAndDarkPalettes() {
+        val skin = KeyboardSkin.byId(KeyboardSkinId.PAPER_ELEVATED)
+
+        val light = skin.resolve(isDark = false)
+        assertFalse(light.style.isLiquidGlass)
+        assertTrue(light.style.defaultShowKeyHints)
         assertEquals(0xFFF1F1F4.toInt(), light.kb)
+        assertEquals(0xFFF1F1F4.toInt(), light.panelBg)
         assertEquals(0xFFFFFFFF.toInt(), light.key)
         assertEquals(0xFFE6E6EA.toInt(), light.fn)
         assertEquals(0xFF111113.toInt(), light.btn)
@@ -150,7 +182,9 @@ class KeyboardMetricsTest {
         assertEquals(8f, light.style.keyCornerRadiusDp, 0f)
 
         val dark = skin.resolve(isDark = true)
+        assertFalse(dark.style.isLiquidGlass)
         assertEquals(0xFF121214.toInt(), dark.kb)
+        assertEquals(0xFF121214.toInt(), dark.panelBg)
         assertEquals(0xFF222226.toInt(), dark.key)
         assertEquals(0xFF18181B.toInt(), dark.fn)
         assertEquals(0xFFD4D4D8.toInt(), dark.fnInk)

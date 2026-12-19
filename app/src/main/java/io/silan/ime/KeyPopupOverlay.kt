@@ -27,6 +27,10 @@ class KeyPopupOverlay(
         style = Paint.Style.STROKE
         color = palette.keyBorder
     }
+    private val highlightPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+    }
     private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         textAlign = Paint.Align.CENTER
         color = palette.ink
@@ -151,7 +155,7 @@ class KeyPopupOverlay(
         } else {
             fillPaint.clearShadowLayer()
         }
-        fillPaint.color = palette.key
+        fillPaint.color = palette.popupBg
         canvas.drawRoundRect(left, top, right, bottom, radius, radius, fillPaint)
         fillPaint.clearShadowLayer()
 
@@ -170,6 +174,16 @@ class KeyPopupOverlay(
                 borderPaint,
             )
         }
+        if (palette.style.isLiquidGlass && palette.keyTopHighlight != 0) {
+            val glintW = (0.9f * density).coerceAtLeast(1f)
+            val insetX = radius * 0.72f
+            if (right - left > insetX * 2f) {
+                val glintY = top + borderWidth + glintW * 0.5f
+                highlightPaint.color = palette.keyTopHighlight
+                highlightPaint.strokeWidth = glintW
+                canvas.drawLine(left + insetX, glintY, right - insetX, glintY, highlightPaint)
+            }
+        }
     }
 
     private fun drawKeyPreview(canvas: Canvas, label: String, anchor: KeyRect) {
@@ -177,7 +191,7 @@ class KeyPopupOverlay(
         val bubbleW = (anchor.width * FeelDimens.PREVIEW_WIDTH_SCALE)
             .coerceIn(dp(FeelDimens.PREVIEW_MIN_WIDTH_DP), dp(FeelDimens.PREVIEW_MAX_WIDTH_DP))
         val bubbleH = dp(FeelDimens.PREVIEW_HEIGHT_DP)
-        val radius = dp(FeelDimens.PREVIEW_CORNER_RADIUS_DP)
+        val radius = dp(if (palette.style.isLiquidGlass) 10f else FeelDimens.PREVIEW_CORNER_RADIUS_DP)
 
         val maxLeft = (width - bubbleW - edgeMargin).coerceAtLeast(edgeMargin)
         val left = (anchor.centerX - bubbleW * 0.5f).coerceIn(edgeMargin, maxLeft)
@@ -208,8 +222,8 @@ class KeyPopupOverlay(
 
     private fun drawLongPressStrip(canvas: Canvas, strip: LongPressStripLayout) {
         val r = strip.stripRect
-        val outerRadius = dp(FeelDimens.LONG_PRESS_STRIP_CORNER_RADIUS_DP)
-        val itemRadius = dp(FeelDimens.LONG_PRESS_ITEM_CORNER_RADIUS_DP)
+        val outerRadius = dp(if (palette.style.isLiquidGlass) 10f else FeelDimens.LONG_PRESS_STRIP_CORNER_RADIUS_DP)
+        val itemRadius = dp(if (palette.style.isLiquidGlass) 7f else FeelDimens.LONG_PRESS_ITEM_CORNER_RADIUS_DP)
 
         drawPopupCard(
             canvas = canvas,

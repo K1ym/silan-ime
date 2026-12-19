@@ -283,7 +283,7 @@ class ClipboardPanel(
     init {
         orientation = VERTICAL
         gravity = Gravity.CENTER_HORIZONTAL
-        setBackgroundColor(palette.kb)
+        setBackgroundColor(palette.panelBg)
 
         addView(headerContainer, LayoutParams(LayoutParams.MATCH_PARENT, dp(layoutSpec.candidateBarHeightDp)))
         addView(bodyInner, LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))
@@ -552,7 +552,7 @@ class ClipboardPanel(
                 gravity = Gravity.CENTER_VERTICAL
                 setPadding(dp(4f), dp(2f), dp(4f), dp(2f))
                 background = roundedBg(
-                    fill = palette.key,
+                    fill = palette.popupBg,
                     border = palette.accentBorder,
                     radiusDp = FeelDimens.CLIPBOARD_ACTION_POP_RADIUS_DP,
                 )

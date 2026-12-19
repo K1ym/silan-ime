@@ -156,11 +156,13 @@ class SetupActivity : Activity() {
     private var voiceDownloadListener: ((VoiceDownloadState) -> Unit)? = null
     private var isDarkTheme: Boolean = false
     private var currentPalette: Palette? = null
+    private var showKeyHintsSwitch: Switch? = null
+    private var updatingShowKeyHintsSwitch = false
     private var isDestroyedFlag: Boolean = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val palette = Palette.of(this)
+        val palette = Palette.ofUserPref(this)
         val isDark = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
         currentPalette = palette
         isDarkTheme = isDark
@@ -354,6 +356,18 @@ class SetupActivity : Activity() {
                 },
             )
             addView(
+                skinRow(
+                    initial = FeelPrefs.skinId(context),
+                    palette = palette,
+                    topPad = dp(12f),
+                    onSelect = { selectedSkin ->
+                        FeelPrefs.setSkinId(context, selectedSkin)
+                        recreate()
+                    },
+                ),
+            )
+            addView(buildShowKeyHintsRow(palette, isDark))
+            addView(
                 feedbackRow(
                     title = "按键震动",
                     initial = FeelPrefs.hapticLevel(context),
@@ -466,6 +480,7 @@ class SetupActivity : Activity() {
         setContentView(scrollView)
 
         syncFuzzyPinyinUi(loadFailed = false)
+        syncShowKeyHintsUi()
         syncEnglishAutoAssistUi()
         refreshPredictionStatsAndUi()
         syncSplitMarginUi()
@@ -497,6 +512,7 @@ class SetupActivity : Activity() {
         if (RimeEngine.ready) {
             syncFuzzyPinyinUi(loadFailed = false)
         }
+        syncShowKeyHintsUi()
         syncEnglishAutoAssistUi()
         refreshPredictionStatsAndUi()
         syncSplitMarginUi()
@@ -552,6 +568,74 @@ class SetupActivity : Activity() {
         if (requestCode == REQ_MIC_PERMISSION) {
             syncVoiceSettingsUi()
         }
+    }
+
+    private fun buildShowKeyHintsRow(palette: Palette, isDark: Boolean): LinearLayout {
+        val density = resources.displayMetrics.density
+        fun dp(v: Float) = (v * density).toInt()
+
+        val toggle = Switch(this).apply {
+            thumbTintList = ColorStateList(
+                arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
+                intArrayOf(
+                    if (isDark) palette.ink else palette.surfaceCanvas,
+                    if (isDark) palette.fnInk else palette.surfaceCanvas,
+                ),
+            )
+            trackTintList = ColorStateList(
+                arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
+                intArrayOf(
+                    palette.accent,
+                    if (isDark) palette.keyPressed else palette.fnPressed,
+                ),
+            )
+            setOnCheckedChangeListener { _, isChecked ->
+                if (updatingShowKeyHintsSwitch) return@setOnCheckedChangeListener
+                FeelPrefs.setShowKeyHints(this@SetupActivity, isChecked)
+            }
+        }
+        showKeyHintsSwitch = toggle
+        syncShowKeyHintsUi()
+
+        val labels = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(
+                TextView(context).apply {
+                    text = "键帽长按角标"
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+                    typeface = ImeTypefaces.regular
+                    setTextColor(palette.ink)
+                },
+            )
+            addView(
+                TextView(context).apply {
+                    text = "关闭时键面更纯净；长按字母仍可输入数字与符号"
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+                    typeface = ImeTypefaces.regular
+                    setTextColor(palette.hintInk)
+                    setPadding(0, dp(2f), 0, 0)
+                },
+            )
+        }
+        return LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(14f), 0, dp(4f))
+            addView(
+                labels,
+                LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    marginEnd = dp(12f)
+                },
+            )
+            addView(toggle)
+        }
+    }
+
+    private fun syncShowKeyHintsUi() {
+        val toggle = showKeyHintsSwitch ?: return
+        updatingShowKeyHintsSwitch = true
+        toggle.isChecked = FeelPrefs.showKeyHints(this)
+        updatingShowKeyHintsSwitch = false
     }
 
     private fun buildEnglishAutoAssistRow(palette: Palette, isDark: Boolean): LinearLayout {
@@ -823,7 +907,7 @@ class SetupActivity : Activity() {
     }
 
     private fun showQuickPhraseEditorDialog(existing: QuickPhraseEntry?) {
-        val palette = currentPalette ?: Palette.of(this)
+        val palette = currentPalette ?: Palette.ofUserPref(this)
         val density = resources.displayMetrics.density
         fun dp(v: Float) = (v * density).toInt()
         fun dpf(v: Float) = v * density
@@ -2576,6 +2660,85 @@ class SetupActivity : Activity() {
             } else {
                 vis or View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
             }
+        }
+    }
+
+    private fun skinRow(
+        initial: KeyboardSkinId,
+        palette: Palette,
+        topPad: Int,
+        onSelect: (KeyboardSkinId) -> Unit,
+    ): LinearLayout {
+        val density = resources.displayMetrics.density
+        fun dp(v: Float) = (v * density).toInt()
+        fun dpf(v: Float) = v * density
+
+        return LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, topPad, 0, 0)
+            addView(
+                TextView(context).apply {
+                    text = "键盘外观"
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+                    typeface = ImeTypefaces.regular
+                    setTextColor(palette.ink)
+                    layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                },
+            )
+
+            val track = LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                val pad = dp(3f)
+                setPadding(pad, pad, pad, pad)
+                background = roundedRect(
+                    fillColor = palette.fn,
+                    borderColor = palette.fnBorder,
+                    borderWidthPx = dp(1f).coerceAtLeast(1),
+                    radiusPx = dpf(FeelDimens.KEY_CORNER_RADIUS_DP),
+                )
+            }
+
+            var selected = initial
+            val buttons = ArrayList<Pair<KeyboardSkinId, TextView>>(KeyboardSkinId.entries.size)
+
+            fun renderSelection() {
+                for ((skinId, tv) in buttons) {
+                    val active = skinId == selected
+                    tv.typeface = if (active) ImeTypefaces.medium else ImeTypefaces.regular
+                    tv.setTextColor(if (active) palette.ink else palette.ink2)
+                    tv.background = if (active) {
+                        roundedRect(
+                            fillColor = palette.key,
+                            borderColor = palette.keyBorder,
+                            borderWidthPx = dp(1f).coerceAtLeast(1),
+                            radiusPx = dpf(6f),
+                        )
+                    } else {
+                        null
+                    }
+                }
+            }
+
+            for (skinId in KeyboardSkinId.entries) {
+                val tv = TextView(context).apply {
+                    text = skinId.label
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
+                    gravity = Gravity.CENTER
+                    minWidth = dp(68f)
+                    setPadding(dp(12f), dp(6f), dp(12f), dp(6f))
+                    setOnClickListener {
+                        if (selected == skinId) return@setOnClickListener
+                        selected = skinId
+                        renderSelection()
+                        onSelect(skinId)
+                    }
+                }
+                buttons.add(skinId to tv)
+                track.addView(tv)
+            }
+            renderSelection()
+            addView(track)
         }
     }
 

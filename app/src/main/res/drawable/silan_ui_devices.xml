@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Silan Bespoke Domain UI Icon (devices, 多端设备 · Devices) from docs/brand/generator/ui-icon-kit.mjs -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path
+        android:pathData="M11.2 16.5H6A2 2 0 0 1 4 14.5V6.8A2 2 0 0 1 6 4.8H15.5A2 2 0 0 1 17.5 6.8V7.4"
+        android:strokeColor="#FF000000"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:strokeWidth="1.5" />
+    <path
+        android:pathData="M7.5 19.5H11.2"
+        android:strokeColor="#FF000000"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:strokeWidth="1.5" />
+    <path
+        android:pathData="M15.4,9.5H18.4A1.6,1.6 0,0 1 20,11.1V17.9A1.6,1.6 0,0 1 18.4,19.5H15.4A1.6,1.6 0,0 1 13.8,17.9V11.1A1.6,1.6 0,0 1 15.4,9.5Z"
+        android:strokeColor="#FF000000"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:strokeWidth="1.5" />
+    <path
+        android:pathData="M16.5 16.8H17.3"
+        android:strokeColor="#FF000000"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:strokeWidth="1.5" />
+</vector>

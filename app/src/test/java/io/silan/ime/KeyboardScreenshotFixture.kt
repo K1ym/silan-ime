@@ -69,6 +69,24 @@ internal data class ScreenshotKeyboardRig(
     val deletePopupOverlay: CandidateDeletePopupOverlay,
 )
 
+internal fun applyScreenshotSheetChrome(
+    column: LinearLayout,
+    topBorder: View,
+    palette: Palette,
+    density: Float,
+    bottomPadPx: Int,
+) {
+    if (palette.style.isLiquidGlass) {
+        topBorder.visibility = View.GONE
+        column.background = LiquidGlassSheetDrawable(palette, density, blurActive = false)
+        column.setPadding(0, (LiquidGlassSheetDrawable.SHEET_TOP_PADDING_DP * density).toInt(), 0, bottomPadPx)
+    } else {
+        topBorder.visibility = View.VISIBLE
+        column.setBackgroundColor(palette.kb)
+        column.setPadding(0, 0, 0, bottomPadPx)
+    }
+}
+
 internal fun buildKeyboardRig(
     context: Context,
     formFactor: BoardFormFactor,
@@ -88,11 +106,16 @@ internal fun buildKeyboardRig(
     val screenWidthPx = (formFactor.widthDp * density).toInt()
     val topOverflowPx = (FeelDimens.PREVIEW_TOP_OVERFLOW_DP * density).toInt()
     val topBorderPx = (FeelDimens.KEYBOARD_TOP_BORDER_DP * density).toInt().coerceAtLeast(1)
+    val sheetTopChromePx = if (palette.style.isLiquidGlass) {
+        (LiquidGlassSheetDrawable.SHEET_TOP_PADDING_DP * density).toInt()
+    } else {
+        topBorderPx
+    }
     val preeditHeightPx = if (state == BoardState.ZH_COMPOSING) (FeelDimens.PREEDIT_BAR_HEIGHT_DP * density).toInt() else 0
     val candidateBarHeightPx = (spec.candidateBarHeightDp * density).toInt()
     val keyboardHeightPx = ((spec.padTopDp + spec.padBottomDp + spec.rowHeightDp * 4f + spec.gapYDp * 3f) * density).toInt()
     val bottomPadPx = (spec.bottomPadDp * density).toInt()
-    val totalHeightPx = topOverflowPx + topBorderPx + preeditHeightPx + candidateBarHeightPx + keyboardHeightPx + bottomPadPx
+    val totalHeightPx = topOverflowPx + sheetTopChromePx + preeditHeightPx + candidateBarHeightPx + keyboardHeightPx + bottomPadPx
 
     val bar = CandidateBar(
         context = context,
@@ -153,8 +176,7 @@ internal fun buildKeyboardRig(
     val column = LinearLayout(context).apply {
         orientation = LinearLayout.VERTICAL
         gravity = Gravity.CENTER_HORIZONTAL
-        setBackgroundColor(palette.kb)
-        setPadding(0, 0, 0, bottomPadPx)
+        applyScreenshotSheetChrome(this, topBorder, palette, density, bottomPadPx)
         addView(
             topBorder,
             LinearLayout.LayoutParams(
@@ -270,8 +292,7 @@ internal fun buildCandidateGridRig(
     val column = LinearLayout(context).apply {
         orientation = LinearLayout.VERTICAL
         gravity = Gravity.CENTER_HORIZONTAL
-        setBackgroundColor(palette.kb)
-        setPadding(0, 0, 0, bottomPadPx)
+        applyScreenshotSheetChrome(this, topBorder, palette, density, bottomPadPx)
         addView(topBorder, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, topBorderPx))
         addView(grid, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
     }

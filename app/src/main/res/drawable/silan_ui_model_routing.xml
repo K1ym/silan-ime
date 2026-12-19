@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Silan Bespoke Domain UI Icon (model-routing, 模型路由 · Model Routing) from docs/brand/generator/ui-icon-kit.mjs -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path
+        android:pathData="M9,12A3,3 0,1 0 15,12A3,3 0,1 0 9,12Z"
+        android:strokeColor="#FF000000"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:strokeWidth="1.5" />
+    <path
+        android:pathData="M4.2 12H9M15 12H19.8"
+        android:strokeColor="#FF000000"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:strokeWidth="1.5" />
+    <path
+        android:pathData="M14.2 9.8L18.4 6.2M14.2 14.2L18.4 17.8"
+        android:strokeColor="#FF000000"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:strokeWidth="1.5" />
+    <path
+        android:fillColor="#FF000000"
+        android:pathData="M18.1,5.6A1.1,1.1 0,1 0 20.3,5.6A1.1,1.1 0,1 0 18.1,5.6Z" />
+    <path
+        android:fillColor="#FF000000"
+        android:pathData="M18.1,18.4A1.1,1.1 0,1 0 20.3,18.4A1.1,1.1 0,1 0 18.1,18.4Z" />
+</vector>

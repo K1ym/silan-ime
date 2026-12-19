@@ -23,6 +23,8 @@ object FeelPrefs {
     const val KEY_SPLIT_SIDE_MARGIN_DP = "split_side_margin_dp"
     const val KEY_TOOLBAR_COLLAPSED = "idle_toolbar_collapsed"
     const val KEY_ENGLISH_AUTO_ASSIST = "english_auto_assist"
+    const val KEY_SKIN_ID = "keyboard_skin_id"
+    const val KEY_SHOW_KEY_HINTS = "show_key_hints"
     const val DEFAULT_SPLIT_SIDE_MARGIN_DP = 0f
     const val DEFAULT_ENGLISH_AUTO_ASSIST = true
 
@@ -109,5 +111,35 @@ object FeelPrefs {
             return
         }
         sp.edit().putBoolean(KEY_ENGLISH_AUTO_ASSIST, enabled).apply()
+    }
+
+    fun skinId(context: Context): KeyboardSkinId =
+        KeyboardSkinId.fromPrefId(prefs(context).getString(KEY_SKIN_ID, KeyboardSkinId.LIQUID_GLASS.prefId))
+
+    fun setSkinId(context: Context, id: KeyboardSkinId) {
+        val sp = prefs(context)
+        if (sp.contains(KEY_SKIN_ID) && sp.getString(KEY_SKIN_ID, null) == id.prefId) return
+        sp.edit().putString(KEY_SKIN_ID, id.prefId).apply()
+    }
+
+    /**
+     * Controls whether long-press corner hints (`1–0`, `@#¥...`) are drawn on letter keys.
+     * Defaults to the active skin's preference (`false` on Liquid Glass, `true` on Paper Elevated)
+     * until explicitly overridden by the user.
+     */
+    fun showKeyHints(context: Context, skinId: KeyboardSkinId = skinId(context)): Boolean {
+        val sp = prefs(context)
+        val fallback = KeyboardSkin.byId(skinId).style.defaultShowKeyHints
+        return if (sp.contains(KEY_SHOW_KEY_HINTS)) {
+            sp.getBoolean(KEY_SHOW_KEY_HINTS, fallback)
+        } else {
+            fallback
+        }
+    }
+
+    fun setShowKeyHints(context: Context, show: Boolean) {
+        val sp = prefs(context)
+        if (sp.contains(KEY_SHOW_KEY_HINTS) && sp.getBoolean(KEY_SHOW_KEY_HINTS, show) == show) return
+        sp.edit().putBoolean(KEY_SHOW_KEY_HINTS, show).apply()
     }
 }

@@ -3,9 +3,12 @@ package io.silan.ime
 import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.Rect
+import android.graphics.Shader
 import android.os.Handler
 import android.os.Looper
 import android.view.MotionEvent
@@ -43,6 +46,12 @@ class KeyboardView(
         }
     var numpadMode = false
     var returnActive = false
+    var showKeyHints: Boolean = palette.style.defaultShowKeyHints
+        set(value) {
+            if (field == value) return
+            field = value
+            invalidate()
+        }
     var inputBlocked: Boolean = false
         set(value) {
             if (field == value) return
@@ -86,8 +95,17 @@ class KeyboardView(
 
     private var placed: List<PlacedKey> = emptyList()
     private var splitGeom: SplitGeometry? = null
+    private val rowTops = FloatArray(4)
+    private val rowKeyShaders = arrayOfNulls<LinearGradient>(4)
+    private val rowFnShaders = arrayOfNulls<LinearGradient>(4)
+    private var activeReturnShader: LinearGradient? = null
+    private var cachedRowCount = 0
     private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
     private val keyBorder = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+    private val highlightPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+    }
     private val text = Paint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.CENTER }
     private val glyphBounds = Rect()
     private val hintPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -184,10 +202,73 @@ class KeyboardView(
             padTop = padTop,
             split = splitParams,
         )
+        rebuildGlassShaders()
         if (width > 0 && rows.isNotEmpty()) {
             layoutRecomputeCountForTest++
             TelemetryRuntime.storeIfInitialized()?.recordLayoutRecompute()
         }
+    }
+
+    private fun rebuildGlassShaders() {
+        cachedRowCount = 0
+        activeReturnShader = null
+        for (i in rowKeyShaders.indices) {
+            rowKeyShaders[i] = null
+            rowFnShaders[i] = null
+        }
+        if (!palette.style.isLiquidGlass || placed.isEmpty()) return
+        for (p in placed) {
+            val k = p.key
+            if (k.code == "none") continue
+            val rect = p.rect
+            if (k.code == "ret" && activeReturnShader == null) {
+                activeReturnShader = LinearGradient(
+                    0f,
+                    rect.top,
+                    0f,
+                    rect.bottom,
+                    palette.btnGradTop,
+                    palette.btnGradBottom,
+                    Shader.TileMode.CLAMP,
+                )
+            }
+            var idx = -1
+            for (i in 0 until cachedRowCount) {
+                if (rowTops[i] == rect.top) {
+                    idx = i
+                    break
+                }
+            }
+            if (idx < 0 && cachedRowCount < rowTops.size) {
+                idx = cachedRowCount++
+                rowTops[idx] = rect.top
+                rowKeyShaders[idx] = LinearGradient(
+                    0f,
+                    rect.top,
+                    0f,
+                    rect.bottom,
+                    palette.key,
+                    palette.keyGradBottom,
+                    Shader.TileMode.CLAMP,
+                )
+                rowFnShaders[idx] = LinearGradient(
+                    0f,
+                    rect.top,
+                    0f,
+                    rect.bottom,
+                    palette.fn,
+                    palette.fnGradBottom,
+                    Shader.TileMode.CLAMP,
+                )
+            }
+        }
+    }
+
+    private fun rowShaderIndex(top: Float): Int {
+        for (i in 0 until cachedRowCount) {
+            if (rowTops[i] == top) return i
+        }
+        return -1
     }
 
     private fun hitTestConfig(): HitTestConfig {
@@ -209,10 +290,12 @@ class KeyboardView(
 
     override fun onDraw(canvas: Canvas) {
         val skinStyle = palette.style
+        val isLiquidGlass = skinStyle.isLiquidGlass
         val r = dp(skinStyle.keyCornerRadiusDp)
         val borderW = dp(skinStyle.keyBorderWidthDp)
         val shadowRadius = dp(skinStyle.keyShadowRadiusDp)
         val shadowDy = dp(skinStyle.keyShadowOffsetYDp)
+        val highlightW = (0.9f * density).coerceAtLeast(1f)
         val pressedKey = activePlaced?.key
 
         hintPaint.typeface = ImeTypefaces.regular
@@ -236,7 +319,7 @@ class KeyboardView(
                 else -> palette.key
             }
 
-            val drawShadow = !isReturnOn && !isPressed && (!k.fn || skinStyle.fnHasShadow) &&
+            val drawShadow = (!isReturnOn || isLiquidGlass) && !isPressed && (!k.fn || skinStyle.fnHasShadow) &&
                 palette.keyShadow != 0 && shadowRadius > 0f
             if (drawShadow != shadowActive) {
                 if (drawShadow) {
@@ -246,11 +329,30 @@ class KeyboardView(
                 }
                 shadowActive = drawShadow
             }
-            fill.color = bg
+            val glassShader = if (isLiquidGlass && !isPressed) {
+                when {
+                    isReturnOn -> activeReturnShader
+                    else -> {
+                        val rowIdx = rowShaderIndex(rect.top)
+                        if (rowIdx >= 0) {
+                            if (k.fn) rowFnShaders[rowIdx] else rowKeyShaders[rowIdx]
+                        } else {
+                            null
+                        }
+                    }
+                }
+            } else {
+                null
+            }
+            fill.shader = glassShader
+            fill.color = if (glassShader != null) Color.WHITE else bg
             canvas.drawRoundRect(rect.left, rect.top, rect.right, rect.bottom, r, r, fill)
+            if (glassShader != null) {
+                fill.shader = null
+            }
 
             val borderColor = when {
-                isReturnOn -> palette.btn
+                isReturnOn -> if (isLiquidGlass) 0x45FFFFFF else palette.btn
                 k.fn -> palette.fnBorder
                 else -> palette.keyBorder
             }
@@ -268,6 +370,18 @@ class KeyboardView(
                     br,
                     keyBorder,
                 )
+            }
+            if (isLiquidGlass && !isPressed) {
+                val glintColor = if (isReturnOn) 0x55FFFFFF else palette.keyTopHighlight
+                if (glintColor != 0) {
+                    val insetX = r * 0.72f
+                    if (rect.right - rect.left > insetX * 2f) {
+                        val glintY = rect.top + borderW + highlightW * 0.5f
+                        highlightPaint.color = glintColor
+                        highlightPaint.strokeWidth = highlightW
+                        canvas.drawLine(rect.left + insetX, glintY, rect.right - insetX, glintY, highlightPaint)
+                    }
+                }
             }
 
             when (k.code) {
@@ -316,9 +430,11 @@ class KeyboardView(
                         canvas.drawText(label, rect.centerX, baseline, text)
                     }
 
-                    val hint = LongPressMap.hintFor(k.code, zhMode)
-                    if (hint != null) {
-                        canvas.drawText(hint, rect.right - hintEndInset, rect.top + hintTopInset, hintPaint)
+                    if (showKeyHints) {
+                        val hint = LongPressMap.hintFor(k.code, zhMode)
+                        if (hint != null) {
+                            canvas.drawText(hint, rect.right - hintEndInset, rect.top + hintTopInset, hintPaint)
+                        }
                     }
                 }
             }

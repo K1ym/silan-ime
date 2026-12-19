@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Guarantees PhoneWindow.isTranslucent() == true for Android 12+ cross-window Liquid Glass blur across OEM ROMs. -->
+    <style name="Theme.SilanIme" parent="android:Theme.DeviceDefault.InputMethod">
+        <item name="android:windowIsTranslucent">true</item>
+        <item name="android:windowIsFloating">true</item>
+        <item name="android:backgroundDimEnabled">false</item>
+        <item name="android:windowBackground">@android:color/transparent</item>
+    </style>
+</resources>

@@ -254,7 +254,7 @@ class EmojiPanel(
         )
     }
     private val footerContainer = FrameLayout(context).apply {
-        setBackgroundColor(palette.kb)
+        setBackgroundColor(palette.panelBg)
         addView(
             View(context).apply { setBackgroundColor(palette.candDivider) },
             FrameLayout.LayoutParams(
@@ -290,7 +290,7 @@ class EmojiPanel(
     init {
         orientation = VERTICAL
         gravity = Gravity.CENTER_HORIZONTAL
-        setBackgroundColor(palette.kb)
+        setBackgroundColor(palette.panelBg)
 
         buildCategoryTabs()
 
@@ -426,22 +426,38 @@ class EmojiPanel(
     private fun updateTabSelection(selected: EmojiCategory) {
         for (tv in tabViews) {
             val active = tv.category == selected
-            tv.icon.imageTintList = ColorStateList.valueOf(if (active) palette.ink else palette.hintInk)
+            tv.icon.setImageResource(tabIconRes(tv.category, active = active))
+            tv.icon.imageTintList = ColorStateList.valueOf(if (active) palette.accent else palette.hintInk)
             tv.indicator.visibility = if (active) View.VISIBLE else View.INVISIBLE
         }
     }
 
-    private fun tabIconRes(category: EmojiCategory): Int = when (category) {
-        EmojiCategory.RECENT -> R.drawable.ic_emoji_cat_recent
-        EmojiCategory.SMILEYS -> R.drawable.ic_toolbar_emoji
-        EmojiCategory.PEOPLE -> R.drawable.ic_emoji_cat_people
-        EmojiCategory.ANIMALS -> R.drawable.ic_emoji_cat_animals
-        EmojiCategory.FOOD -> R.drawable.ic_emoji_cat_food
-        EmojiCategory.TRAVEL -> R.drawable.ic_emoji_cat_travel
-        EmojiCategory.ACTIVITIES -> R.drawable.ic_emoji_cat_activities
-        EmojiCategory.OBJECTS -> R.drawable.ic_emoji_cat_objects
-        EmojiCategory.SYMBOLS -> R.drawable.ic_emoji_cat_symbols
-        EmojiCategory.FLAGS -> R.drawable.ic_emoji_cat_flags
+    private fun tabIconRes(category: EmojiCategory, active: Boolean = false): Int = if (active) {
+        when (category) {
+            EmojiCategory.RECENT -> R.drawable.ic_emoji_cat_recent_duotone
+            EmojiCategory.SMILEYS -> R.drawable.ic_toolbar_emoji_duotone
+            EmojiCategory.PEOPLE -> R.drawable.ic_emoji_cat_people_duotone
+            EmojiCategory.ANIMALS -> R.drawable.ic_emoji_cat_animals_duotone
+            EmojiCategory.FOOD -> R.drawable.ic_emoji_cat_food_duotone
+            EmojiCategory.TRAVEL -> R.drawable.ic_emoji_cat_travel_duotone
+            EmojiCategory.ACTIVITIES -> R.drawable.ic_emoji_cat_activities_duotone
+            EmojiCategory.OBJECTS -> R.drawable.ic_emoji_cat_objects_duotone
+            EmojiCategory.SYMBOLS -> R.drawable.ic_emoji_cat_symbols_duotone
+            EmojiCategory.FLAGS -> R.drawable.ic_emoji_cat_flags_duotone
+        }
+    } else {
+        when (category) {
+            EmojiCategory.RECENT -> R.drawable.ic_emoji_cat_recent
+            EmojiCategory.SMILEYS -> R.drawable.ic_toolbar_emoji
+            EmojiCategory.PEOPLE -> R.drawable.ic_emoji_cat_people
+            EmojiCategory.ANIMALS -> R.drawable.ic_emoji_cat_animals
+            EmojiCategory.FOOD -> R.drawable.ic_emoji_cat_food
+            EmojiCategory.TRAVEL -> R.drawable.ic_emoji_cat_travel
+            EmojiCategory.ACTIVITIES -> R.drawable.ic_emoji_cat_activities
+            EmojiCategory.OBJECTS -> R.drawable.ic_emoji_cat_objects
+            EmojiCategory.SYMBOLS -> R.drawable.ic_emoji_cat_symbols
+            EmojiCategory.FLAGS -> R.drawable.ic_emoji_cat_flags
+        }
     }
 
     private fun applyLayoutSpec(spec: KeyboardLayoutSpec) {

@@ -23,7 +23,7 @@ object FeelDimens {
     const val KEY_FN_TEXT_SIZE_SP = 13.5f
     const val KEY_RETURN_TEXT_SIZE_SP = 14f
     const val KEY_ICON_SIZE_DP = 19f
-    const val KEY_ICON_STROKE_WIDTH = 1.7f
+    const val KEY_ICON_STROKE_WIDTH = 1.5f
     const val SPACE_DASH_WIDTH_DP = 28f
     const val SPACE_DASH_HEIGHT_DP = 2f
     const val SPACE_DASH_RADIUS_DP = 2f

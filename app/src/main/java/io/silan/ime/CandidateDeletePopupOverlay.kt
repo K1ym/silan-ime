@@ -184,7 +184,7 @@ class CandidateDeletePopupOverlay(
         val normal = GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
             cornerRadius = radius
-            setColor(palette.key)
+            setColor(palette.popupBg)
             setStroke(strokePx, borderColor)
         }
         val pressed = GradientDrawable().apply {

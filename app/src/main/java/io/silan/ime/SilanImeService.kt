@@ -6,12 +6,15 @@ import android.content.ClipboardManager
 import android.content.Intent
 import android.content.SharedPreferences
 import android.content.res.Configuration
+import android.graphics.Color
+import android.graphics.drawable.ColorDrawable
 import android.inputmethodservice.InputMethodService
 import android.net.ConnectivityManager
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.util.Log
 import android.view.Gravity
 import android.view.KeyCharacterMap
 import android.view.KeyEvent
@@ -24,6 +27,7 @@ import android.view.inputmethod.InputConnection
 import android.view.inputmethod.InputMethodManager
 import android.widget.FrameLayout
 import android.widget.LinearLayout
+import java.util.function.Consumer
 import io.silan.ime.ai.AiBackendProvider
 import io.silan.ime.ai.AiMetricsLogger
 import io.silan.ime.ai.AiPrefs
@@ -124,6 +128,14 @@ class SilanImeService : InputMethodService() {
     private var pendingDeleteAnchor: KeyRect? = null
     private var contentColumn: LinearLayout? = null
     private var inputRootView: FrameLayout? = null
+    private var activePalette: Palette? = null
+    private var activeSkinId: KeyboardSkinId? = null
+    private var sheetTopPadPx: Int = 0
+    private var glassFallbackDrawable: LiquidGlassSheetDrawable? = null
+    private var glassWindowDrawable: LiquidGlassSheetDrawable? = null
+    private var crossWindowBlurEnabled: Boolean = false
+    private var crossWindowBlurListener: Consumer<Boolean>? = null
+    private var crossWindowBlurWindowManager: WindowManager? = null
     private var voiceKeepScreenOnActive: Boolean = false
     private var lastAppliedLayoutSpec: KeyboardLayoutSpec? = null
     private lateinit var feedback: FeedbackController
@@ -188,6 +200,19 @@ class SilanImeService : InputMethodService() {
                 if (updateAutoCap()) refresh()
             }
         }
+        if (key == null || key == FeelPrefs.KEY_SKIN_ID) {
+            mainHandler.post {
+                val desiredSkin = FeelPrefs.skinId(this)
+                if (activeSkinId != null && activeSkinId != desiredSkin) {
+                    setInputView(onCreateInputView())
+                }
+            }
+        }
+        if (key == null || key == FeelPrefs.KEY_SHOW_KEY_HINTS) {
+            mainHandler.post {
+                keyboard?.showKeyHints = FeelPrefs.showKeyHints(this)
+            }
+        }
     }
     private val clipboardPrefsListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
         if (key == null || key == ClipboardPrefs.KEY_ENABLED || key == ClipboardPrefs.KEY_DATA_REVISION) {
@@ -248,6 +273,7 @@ class SilanImeService : InputMethodService() {
     private var currentEditorSignal: EditorSignal? = null
 
     override fun onCreate() {
+        setTheme(R.style.Theme_SilanIme)
         super.onCreate()
         feedback = FeedbackController(this)
         telemetry = TelemetryRuntime.store(this)
@@ -428,10 +454,34 @@ class SilanImeService : InputMethodService() {
         clipboardManager = (getSystemService(CLIPBOARD_SERVICE) as? ClipboardManager)?.also { cm ->
             runCatching { cm.addPrimaryClipChangedListener(primaryClipListener) }
         }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            val wm = getSystemService(WindowManager::class.java)
+            if (wm != null) {
+                crossWindowBlurWindowManager = wm
+                crossWindowBlurEnabled = wm.isCrossWindowBlurEnabled
+                val blurListener = Consumer<Boolean> { enabled ->
+                    mainHandler.post {
+                        if (crossWindowBlurEnabled != enabled) {
+                            crossWindowBlurEnabled = enabled
+                            applyWindowBackdrop()
+                        }
+                    }
+                }
+                crossWindowBlurListener = blurListener
+                runCatching { wm.addCrossWindowBlurEnabledListener(mainExecutor, blurListener) }
+            }
+        }
         RimeEngine.start(this) { refresh() }
     }
 
     override fun onDestroy() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            crossWindowBlurListener?.let { listener ->
+                runCatching { crossWindowBlurWindowManager?.removeCrossWindowBlurEnabledListener(listener) }
+            }
+            crossWindowBlurListener = null
+            crossWindowBlurWindowManager = null
+        }
         clipboardManager?.let { cm ->
             runCatching { cm.removePrimaryClipChangedListener(primaryClipListener) }
         }
@@ -478,11 +528,16 @@ class SilanImeService : InputMethodService() {
     }
 
     override fun onCreateInputView(): View {
-        val palette = Palette.of(this)
+        val skinId = FeelPrefs.skinId(this)
+        val palette = Palette.of(this, KeyboardSkin.byId(skinId))
+        activeSkinId = skinId
+        activePalette = palette
+        val isLiquidGlass = palette.style.isLiquidGlass
         val density = resources.displayMetrics.density
         val spec = currentLayoutSpec(resources.configuration)
         lastAppliedLayoutSpec = spec
-        topOverflowPx = (FeelDimens.PREVIEW_TOP_OVERFLOW_DP * density).toInt()
+        topOverflowPx = if (isLiquidGlass) 0 else (FeelDimens.PREVIEW_TOP_OVERFLOW_DP * density).toInt()
+        sheetTopPadPx = if (isLiquidGlass) (LiquidGlassSheetDrawable.SHEET_TOP_PADDING_DP * density).toInt() else 0
         bottomPadPx = (spec.bottomPadDp * density).toInt()
         val bar = CandidateBar(
             this, palette,
@@ -587,6 +642,7 @@ class SilanImeService : InputMethodService() {
         ).apply {
             popupOverlay = overlay
             layoutSpec = spec
+            showKeyHints = FeelPrefs.showKeyHints(this@SilanImeService, skinId)
         }
         gridExpanded = false
         clipboardPanelOpen = false
@@ -602,12 +658,25 @@ class SilanImeService : InputMethodService() {
         this.deletePopupOverlay = deleteOverlay
         val topBorder = View(this).apply {
             setBackgroundColor(palette.topBorder)
+            visibility = if (isLiquidGlass) View.GONE else View.VISIBLE
+        }
+        glassFallbackDrawable = if (isLiquidGlass) {
+            LiquidGlassSheetDrawable(palette, density, blurActive = false)
+        } else {
+            null
+        }
+        glassWindowDrawable = if (isLiquidGlass) {
+            LiquidGlassSheetDrawable(palette, density, blurActive = true)
+        } else {
+            null
         }
         val column = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
-            setBackgroundColor(palette.kb)
-            setPadding(0, 0, 0, bottomInsetPx())
+            if (!isLiquidGlass) {
+                setBackgroundColor(palette.kb)
+            }
+            setPadding(0, sheetTopPadPx, 0, bottomInsetPx())
             // Since Android 15 the keyboard draws behind the navigation bar, whose back and switcher buttons would cover the bottom row.
             setOnApplyWindowInsetsListener { _, insets ->
                 navInsetBottomPx = if (Build.VERSION.SDK_INT >= 30) insets.getInsets(WindowInsets.Type.navigationBars()).bottom
@@ -782,6 +851,7 @@ class SilanImeService : InputMethodService() {
             )
         }
         inputRootView = root
+        applyWindowBackdrop()
         updateVoiceKeepScreenOn(voiceController.state.shouldKeepScreenOn)
         return root
     }
@@ -790,7 +860,62 @@ class SilanImeService : InputMethodService() {
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
+        val desiredSkin = FeelPrefs.skinId(this)
+        val nextPalette = Palette.of(this, KeyboardSkin.byId(desiredSkin))
+        if (activePalette != null && (activePalette != nextPalette || activeSkinId != desiredSkin)) {
+            setInputView(onCreateInputView())
+            return
+        }
         applyLayoutSpec(newConfig)
+    }
+
+    private fun applyWindowBackdrop() {
+        val palette = activePalette ?: return
+        val column = contentColumn ?: return
+        val win = window?.window
+        val density = resources.displayMetrics.density
+        if (!palette.style.isLiquidGlass) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                win?.setBackgroundBlurRadius(0)
+            }
+            win?.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+            column.setBackgroundColor(palette.kb)
+            return
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            win?.isNavigationBarContrastEnforced = false
+        }
+        @Suppress("DEPRECATION")
+        win?.navigationBarColor = Color.TRANSPARENT
+        val canBlur = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+            crossWindowBlurEnabled &&
+            win != null &&
+            palette.style.blurRadiusDp > 0f
+        if (canBlur) {
+            val sheet = glassWindowDrawable ?: LiquidGlassSheetDrawable(palette, density, blurActive = true).also {
+                glassWindowDrawable = it
+            }
+            sheet.blurActive = true
+            val blurPx = (palette.style.blurRadiusDp * density).toInt().coerceAtLeast(1)
+            win.setBackgroundDrawable(sheet)
+            win.setBackgroundBlurRadius(blurPx)
+            column.background = null
+            Log.i("SilanImeGlass", "backdrop=LIVE_BLUR sdk=${Build.VERSION.SDK_INT} blurPx=$blurPx")
+        } else {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                win?.setBackgroundBlurRadius(0)
+            }
+            win?.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+            val fallback = glassFallbackDrawable ?: LiquidGlassSheetDrawable(palette, density, blurActive = false).also {
+                glassFallbackDrawable = it
+            }
+            fallback.blurActive = false
+            column.background = fallback
+            Log.i(
+                "SilanImeGlass",
+                "backdrop=FALLBACK_FROST sdk=${Build.VERSION.SDK_INT} crossWindowBlur=$crossWindowBlurEnabled hasWin=${win != null}",
+            )
+        }
     }
 
     private fun currentLayoutSpec(config: Configuration): KeyboardLayoutSpec =
@@ -853,7 +978,12 @@ class SilanImeService : InputMethodService() {
     private fun bottomInsetPx() = bottomPadPx + maxOf(navInsetBottomPx, imeNavBarPx)
 
     private fun applyBottomPadding() {
-        contentColumn?.let { if (it.paddingBottom != bottomInsetPx()) it.setPadding(0, 0, 0, bottomInsetPx()) }
+        contentColumn?.let {
+            val targetBottom = bottomInsetPx()
+            if (it.paddingTop != sheetTopPadPx || it.paddingBottom != targetBottom) {
+                it.setPadding(0, sheetTopPadPx, 0, targetBottom)
+            }
+        }
     }
 
     // With gesture navigation (API 33+) the framework draws the IME's back and switcher buttons inside this
@@ -1172,6 +1302,16 @@ class SilanImeService : InputMethodService() {
         if (::typingAccumulator.isInitialized) {
             typingAccumulator.onInputFinished()
         }
+    }
+
+    override fun onWindowShown() {
+        super.onWindowShown()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            crossWindowBlurWindowManager?.let { wm ->
+                crossWindowBlurEnabled = wm.isCrossWindowBlurEnabled
+            }
+        }
+        applyWindowBackdrop()
     }
 
     override fun onWindowHidden() {

@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Silan Bespoke Domain UI Icon (quick-summon, 随处呼出 · Quick Summon) from docs/brand/generator/ui-icon-kit.mjs -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path
+        android:pathData="M7.2,6H16.8A3.2,3.2 0,0 1 20,9.2V14.8A3.2,3.2 0,0 1 16.8,18H7.2A3.2,3.2 0,0 1 4,14.8V9.2A3.2,3.2 0,0 1 7.2,6Z"
+        android:strokeColor="#FF000000"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:strokeWidth="1.5" />
+    <path
+        android:pathData="M8.5 10.5L10.8 12.2L8.5 13.9"
+        android:strokeColor="#FF000000"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:strokeWidth="1.5" />
+    <path
+        android:pathData="M13 13.9H15.8"
+        android:strokeColor="#FF000000"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:strokeWidth="1.5" />
+</vector>

@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Silan Bespoke Domain UI Icon (forget, 彻底遗忘 · Forget) from docs/brand/generator/ui-icon-kit.mjs -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path
+        android:pathData="M12.5 5.5H7A2.5 2.5 0 0 0 4.5 8V16A2.5 2.5 0 0 0 7 18.5H12.5"
+        android:strokeColor="#FF000000"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:strokeWidth="1.5" />
+    <path
+        android:pathData="M12.5 5.5V18.5"
+        android:strokeColor="#FF000000"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:strokeWidth="1.5" />
+    <path
+        android:fillColor="#FF000000"
+        android:pathData="M15.25,8.2A0.95,0.95 0,1 0 17.15,8.2A0.95,0.95 0,1 0 15.25,8.2Z" />
+    <path
+        android:fillColor="#FF000000"
+        android:pathData="M18.05,12A0.95,0.95 0,1 0 19.95,12A0.95,0.95 0,1 0 18.05,12Z" />
+    <path
+        android:fillColor="#FF000000"
+        android:pathData="M15.25,15.8A0.95,0.95 0,1 0 17.15,15.8A0.95,0.95 0,1 0 15.25,15.8Z" />
+    <path
+        android:fillColor="#FF000000"
+        android:pathData="M15.1,12A0.7,0.7 0,1 0 16.5,12A0.7,0.7 0,1 0 15.1,12Z" />
+</vector>
