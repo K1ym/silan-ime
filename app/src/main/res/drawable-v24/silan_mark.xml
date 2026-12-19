@@ -1,0 +1,54 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Silan Canon C-B Quarter Forget-Me-Not (exact silan-icon-32.svg geometry & Cobalt gradient). -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="1024"
+    android:viewportHeight="1024">
+    <group>
+        <clip-path android:pathData="M225.28,0 H798.72 A225.28,225.28 0 0,1 1024,225.28 V798.72 A225.28,225.28 0 0,1 798.72,1024 H225.28 A225.28,225.28 0 0,1 0,798.72 V225.28 A225.28,225.28 0 0,1 225.28,0 Z" />
+        <path android:pathData="M0,0 H1024 V1024 H0 Z">
+            <aapt:attr name="android:fillColor">
+                <gradient
+                    android:endX="921.6"
+                    android:endY="1024"
+                    android:startX="102.4"
+                    android:startY="0"
+                    android:type="linear">
+                    <item
+                        android:color="#FF356BC0"
+                        android:offset="0.0" />
+                    <item
+                        android:color="#FF2F5FA8"
+                        android:offset="0.5" />
+                    <item
+                        android:color="#FF244E91"
+                        android:offset="1.0" />
+                </gradient>
+            </aapt:attr>
+        </path>
+        <path
+            android:fillAlpha="0.60"
+            android:fillColor="#FFD6EBFF"
+            android:pathData="M303.9,896 A169.92,169.92 0 0,1 347.96,768.09 A115.2,115.2 0 0,0 377.44,677.35 A169.92,169.92 0 0,1 690.23,567.93 L823.75,780.81 A135.98,135.98 0 0,0 760.02,896 Z" />
+        <path
+            android:fillAlpha="0.94"
+            android:fillColor="#FFFFFFFF"
+            android:pathData="M896,345.6 A115.2,115.2 0 0,1 848.29,335.26 A169.92,169.92 0 0,0 647.57,598.92 L808.77,791.69 A135.98,135.98 0 0,1 896,760.02 Z" />
+        <path
+            android:pathData="M303.9,896 A169.92,169.92 0 0,1 347.96,768.09 A115.2,115.2 0 0,0 377.44,677.35 A169.92,169.92 0 0,1 690.23,567.93 L823.75,780.81"
+            android:strokeAlpha="0.72"
+            android:strokeColor="#FFFFFFFF"
+            android:strokeLineCap="round"
+            android:strokeLineJoin="round"
+            android:strokeWidth="16" />
+        <path
+            android:pathData="M896,345.6 A115.2,115.2 0 0,1 848.29,335.26 A169.92,169.92 0 0,0 647.57,598.92 L808.77,791.69"
+            android:strokeAlpha="0.95"
+            android:strokeColor="#FFFFFFFF"
+            android:strokeLineCap="round"
+            android:strokeLineJoin="round"
+            android:strokeWidth="16" />
+    </group>
+</vector>

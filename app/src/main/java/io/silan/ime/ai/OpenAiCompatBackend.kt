@@ -174,8 +174,10 @@ class OpenAiCompatBackend(
             is AiTaskRequest.AskSilan -> TaskKind.ASK_SILAN
             is AiTaskRequest.VoicePolish -> TaskKind.VOICE_POLISH
         }
+        val tier = request.recommendedModelTier()
+        val effectiveModel = config.modelForTier(tier)
         val prompt = PromptBuilder.build(request)
-        val meta = buildMetricMeta(request)
+        val meta = buildMetricMeta(request, tier)
         val sanitizer: (String) -> String = when (request) {
             is AiTaskRequest.Rewrite -> { raw -> AiOutputSanitizer.sanitize(raw, request.selectedText) }
             is AiTaskRequest.Complete -> { raw -> AiOutputSanitizer.sanitizeCompletion(raw, request.prefixBeforeCursor) }
@@ -188,6 +190,7 @@ class OpenAiCompatBackend(
             meta = meta,
             sanitizer = sanitizer,
             listener = listener,
+            modelOverride = effectiveModel,
             policyOverride = if (request is AiTaskRequest.VoicePolish) {
                 AiTimeoutPolicy.forVoicePolish(request.rawTranscript.length, silanPaired = false)
             } else {
@@ -232,6 +235,7 @@ class OpenAiCompatBackend(
         meta: MetricMeta,
         sanitizer: (String) -> String,
         listener: AiStreamListener,
+        modelOverride: String? = null,
         policyOverride: AiTimeoutPolicy? = null,
     ): AiCallHandle {
         val endpointUrl = AiPrefs.normalizeChatCompletionsUrl(config.baseUrl)
@@ -240,7 +244,8 @@ class OpenAiCompatBackend(
             listener.onError(err)
             return NOOP_HANDLE
         }
-        if (config.model.isBlank()) {
+        val targetModel = modelOverride?.trim()?.takeIf { it.isNotEmpty() } ?: config.model
+        if (targetModel.isBlank()) {
             val err = AiError.ModelUnsupported("模型名称为空")
             listener.onError(err)
             return NOOP_HANDLE
@@ -252,7 +257,7 @@ class OpenAiCompatBackend(
         }
 
         val policy = timeoutOverrides?.invoke(kind) ?: policyOverride ?: defaultTimeoutPolicy(kind)
-        val cacheKey = "$endpointUrl|${config.model}"
+        val cacheKey = "$endpointUrl|$targetModel"
         val allowThinkingDowngradeRetry = kind != TaskKind.COMPLETE
         val allowTransientRetry = kind == TaskKind.REWRITE || kind == TaskKind.ASK_SILAN
 
@@ -272,7 +277,7 @@ class OpenAiCompatBackend(
                 config.effectiveThinkingMode
             }
             val payloadJson = buildRequestJson(
-                model = config.model,
+                model = targetModel,
                 prompt = prompt,
                 thinkingMode = thinkingMode,
             )
@@ -433,6 +438,7 @@ class OpenAiCompatBackend(
                         totalMs = totalMs,
                         httpStatus = httpCode,
                         hasKey = true,
+                        modelTier = meta.modelTier,
                     ),
                 )
                 TelemetryRuntime.storeIfInitialized()?.recordOutboundRequest(
@@ -540,6 +546,7 @@ class OpenAiCompatBackend(
                 httpStatus = httpCode,
                 errorCategory = error.errorCategory,
                 hasKey = config.apiKey.isNotBlank(),
+                modelTier = meta.modelTier,
             ),
         )
         TelemetryRuntime.storeIfInitialized()?.recordOutboundRequest(
@@ -561,18 +568,20 @@ class OpenAiCompatBackend(
         TaskKind.HEALTH_CHECK -> AiTimeoutPolicy.HEALTH_CHECK
     }
 
-    private fun buildMetricMeta(request: AiTaskRequest): MetricMeta = when (request) {
+    private fun buildMetricMeta(request: AiTaskRequest, tier: AiModelTier): MetricMeta = when (request) {
         is AiTaskRequest.Rewrite -> MetricMeta(
             taskType = "rewrite",
             action = request.action.metricTag,
             scene = request.context.scene.metricTag,
             inputChars = request.selectedText.length,
+            modelTier = tier.metricTag,
         )
         is AiTaskRequest.Complete -> MetricMeta(
             taskType = "complete",
             action = null,
             scene = request.context.scene.metricTag,
             inputChars = request.prefixBeforeCursor.length,
+            modelTier = tier.metricTag,
         )
         is AiTaskRequest.AskSilan -> MetricMeta(
             taskType = "ask",
@@ -581,12 +590,14 @@ class OpenAiCompatBackend(
             inputChars = request.instruction.length +
                 (request.selectedText?.length ?: 0) +
                 (request.quotedClipboard?.length ?: 0),
+            modelTier = tier.metricTag,
         )
         is AiTaskRequest.VoicePolish -> MetricMeta(
             taskType = "voice_polish",
             action = null,
             scene = request.context.scene.metricTag,
             inputChars = request.rawTranscript.length,
+            modelTier = tier.metricTag,
         )
     }
 
@@ -595,6 +606,7 @@ class OpenAiCompatBackend(
         val action: String?,
         val scene: String?,
         val inputChars: Int,
+        val modelTier: String? = null,
     )
 
     private class ActiveCallHandle(

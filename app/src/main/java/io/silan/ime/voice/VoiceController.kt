@@ -194,6 +194,10 @@ data class VoiceUiState(
     val isCapturingOrFlushing: Boolean
         get() = isCapturing || phase is VoicePhase.Flushing
 
+    /** Keeps the screen awake during active recording, ASR tail flush, and voice polish. */
+    val shouldKeepScreenOn: Boolean
+        get() = isCapturingOrFlushing || phase is VoicePhase.Polishing
+
     val blocksKeyboardTouch: Boolean
         get() = (isCapturing && !isLatchedListening) || phase is VoicePhase.Flushing
 

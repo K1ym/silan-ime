@@ -1,10 +1,19 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- Brand-aligned Silan Canon C-B quarter mark (replaces generic AI sparkle per BRAND_GUIDELINES.md). -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="16dp"
     android:height="16dp"
-    android:viewportWidth="16"
-    android:viewportHeight="16">
-    <path
-        android:fillColor="#FF000000"
-        android:pathData="M8,1.2 L9.6,6.4 L14.8,8 L9.6,9.6 L8,14.8 L6.4,9.6 L1.2,8 L6.4,6.4 Z" />
+    android:viewportWidth="608"
+    android:viewportHeight="580">
+    <group
+        android:translateX="-296"
+        android:translateY="-324">
+        <path
+            android:fillAlpha="0.62"
+            android:fillColor="#FF000000"
+            android:pathData="M303.9,896 A169.92,169.92 0 0,1 347.96,768.09 A115.2,115.2 0 0,0 377.44,677.35 A169.92,169.92 0 0,1 690.23,567.93 L823.75,780.81 A135.98,135.98 0 0,0 760.02,896 Z" />
+        <path
+            android:fillColor="#FF000000"
+            android:pathData="M896,345.6 A115.2,115.2 0 0,1 848.29,335.26 A169.92,169.92 0 0,0 647.57,598.92 L808.77,791.69 A135.98,135.98 0 0,1 896,760.02 Z" />
+    </group>
 </vector>

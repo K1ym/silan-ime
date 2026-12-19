@@ -25,6 +25,7 @@ data class AiMetricEvent(
     val errorCategory: String? = null,
     val accepted: Boolean? = null,
     val hasKey: Boolean = true,
+    val modelTier: String? = null,
 )
 
 /**
@@ -78,6 +79,7 @@ class AiMetricsLogger(
             event.httpStatus?.let { append(" http=").append(it) }
             event.errorCategory?.let { append(" err=").append(it) }
             event.accepted?.let { append(" accepted=").append(it) }
+            event.modelTier?.let { append(" tier=").append(it) }
             append(" hasKey=").append(event.hasKey)
         }
     }

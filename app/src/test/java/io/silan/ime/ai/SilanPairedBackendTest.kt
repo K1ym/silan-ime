@@ -755,6 +755,43 @@ class SilanPairedBackendTest {
         assertTrue(failRef.get().exceptionOrNull() is AiError.ModelUnsupported)
     }
 
+    @Test
+    fun askSilanMultiTurnPacksHistoryIntoStrictFlatAssistPayload() {
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .addHeader("Content-Type", "text/event-stream; charset=utf-8")
+                .setBody(
+                    sse(
+                        "delta" to """{"event":"delta","text":"Are you free Thursday afternoon?"}""",
+                        "done" to """{"event":"done","fullText":"Are you free Thursday afternoon?","citations":[]}""",
+                    ),
+                ),
+        )
+        val backend = SilanPairedBackend(authClient = authClient)
+        val req = AiTaskRequest.AskSilan(
+            context = AiEditorContext(AppScene.CHAT, "", ""),
+            clientRequestId = "ask-mt-1",
+            instruction = "改成英文",
+            conversationHistory = listOf(
+                AskChatTurn(AskChatRole.USER, "帮我约周四下午"),
+                AskChatTurn(AskChatRole.ASSISTANT, "周四下午方便吗？"),
+            ),
+        )
+        val (_, res, err) = awaitStream(backend, req)
+        assertNull(err)
+        assertEquals("Are you free Thursday afternoon?", res?.fullText)
+
+        val recorded = server.takeRequest(1, TimeUnit.SECONDS)!!
+        val json = AiJson.parseObjectOrNull(recorded.body.readUtf8())!!
+        assertTrue("Only strict ImeAssistRequestSchema keys allowed: ${json.keys}", json.keys.all { it in ALLOWED_ASSIST_KEYS })
+        assertEquals("ask_silan", json["task"])
+        val inputText = json["inputText"] as String
+        assertTrue(inputText.contains("用户：帮我约周四下午"))
+        assertTrue(inputText.contains("Silan：周四下午方便吗？"))
+        assertTrue(inputText.contains("改成英文"))
+    }
+
     private companion object {
         val ALLOWED_ASSIST_KEYS: Set<String> = setOf(
             "task",

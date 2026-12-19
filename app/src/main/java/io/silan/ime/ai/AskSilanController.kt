@@ -192,6 +192,24 @@ data class AskVoiceGuidance(
         get() = downloadProgressFraction != null
 }
 
+/** One bubble inside the multi-turn Ask Silan chat thread (toString omits user/assistant text). */
+data class AskChatMessage(
+    val id: Long,
+    val role: AskChatRole,
+    val text: String,
+    val citations: List<String> = emptyList(),
+    val isStreaming: Boolean = false,
+    val isError: Boolean = false,
+    val error: AiError? = null,
+    val quotedClipboardExcerpt: String? = null,
+) {
+    val isCompletedAssistant: Boolean
+        get() = role == AskChatRole.ASSISTANT && !isStreaming && !isError && text.isNotBlank()
+
+    override fun toString(): String =
+        "AskChatMessage(id=$id, role=$role, chars=${text.length}, citations=${citations.size}, streaming=$isStreaming, error=$isError)"
+}
+
 /** State of the equal-height [AskSilanPanel] that replaces CandidateBar + KeyboardView. */
 sealed interface AskSilanPanelState {
     data object Hidden : AskSilanPanelState
@@ -227,6 +245,10 @@ sealed interface AskSilanPanelState {
         val hearingZeroAudioWarning: Boolean = false,
         val hearingSilenceWarning: Boolean = false,
         val hearingMode: VoiceListeningMode = VoiceListeningMode.HOLDING,
+        /** Multi-turn chat transcript persisted within the current editor session. */
+        val messages: List<AskChatMessage> = emptyList(),
+        /** Message id currently displaying a transient "已复制" badge. */
+        val copiedMessageId: Long? = null,
     ) : AskSilanPanelState {
         enum class Stage {
             ASK_MENU,
@@ -239,6 +261,12 @@ sealed interface AskSilanPanelState {
 
         val currentDraft: String?
             get() = drafts.getOrNull(currentDraftIndex)
+
+        val hasConversation: Boolean
+            get() = messages.isNotEmpty()
+
+        val userTurnCount: Int
+            get() = messages.count { it.role == AskChatRole.USER }
 
         val canBackfill: Boolean
             get() = stage == Stage.READY && !currentDraft.isNullOrEmpty()
@@ -265,7 +293,7 @@ sealed interface AskSilanPanelState {
         override fun toString(): String =
             "AskSilanPanelState.Visible(stage=$stage, scene=$scene, fieldMode=$fieldMode, " +
                 "hasClipboard=${quotedClipboard != null}, drafts=${drafts.size}, citations=${citations.size}, " +
-                "backfillMode=$backfillMode, selectionChanged=$selectionChanged, " +
+                "messages=${messages.size}, backfillMode=$backfillMode, selectionChanged=$selectionChanged, " +
                 "hearingChars=${hearingText.length}, hearingMode=$hearingMode, " +
                 "hearingCancelPending=$hearingCancelPending, " +
                 "hearingFlushing=$hearingFlushing, hasVoiceGuidance=${voiceGuidance != null})"
@@ -298,6 +326,7 @@ class AskSilanController(
     private val onCancelVoice: () -> Unit = {},
     private val onBackfillAccepted: (instruction: String, draft: String) -> Unit = { _, _ -> },
     private val appNameProvider: () -> String? = { null },
+    private val onCopyText: (String) -> Boolean = { false },
     private val onStateChanged: (AskSilanUiState) -> Unit = {},
 ) {
     private data class ContextSnapshot(
@@ -345,17 +374,26 @@ class AskSilanController(
 
     private var activeContext: ContextSnapshot? = null
     private var suspendedMenuPanel: AskSilanPanelState.Visible? = null
+    private var stageBeforeHearing: AskSilanPanelState.Visible.Stage = AskSilanPanelState.Visible.Stage.ASK_MENU
 
     private var activeCall: AiCallHandle? = null
     private var requestSeq: Long = 0L
     private var lastRequestPreviousDraft: String? = null
     private var lastRequestMakeShorter: Boolean = false
+    private var lastRequestWasRefinement: Boolean = false
+    private var lastRequestHistory: List<AskChatTurn> = emptyList()
+    private var preRefinementAssistant: AskChatMessage? = null
     private var draftCitationsHistory: List<List<String>> = emptyList()
+
+    private val conversationMessages = mutableListOf<AskChatMessage>()
+    private var nextMessageId: Long = 1L
+    private var activeSessionIdentity: String? = null
 
     private var undoRecord: UndoRecord? = null
     private var undoTimerToken: Runnable? = null
     private var restoredExpectedCursor: Int? = null
     private var noticeTimerToken: Runnable? = null
+    private var copyFeedbackTimerToken: Runnable? = null
 
     /** Updates editor sensitivity & configuration state on `onStartInputView`. */
     fun onEditorChanged(
@@ -369,8 +407,12 @@ class AskSilanController(
         instructionBuffer.clear()
         activeContext = null
         suspendedMenuPanel = null
+        stageBeforeHearing = AskSilanPanelState.Visible.Stage.ASK_MENU
         lastRequestPreviousDraft = null
         lastRequestMakeShorter = false
+        lastRequestWasRefinement = false
+        lastRequestHistory = emptyList()
+        preRefinementAssistant = null
         draftCitationsHistory = emptyList()
         undoRecord = null
         restoredExpectedCursor = null
@@ -381,6 +423,18 @@ class AskSilanController(
         latestSelStart = initialSelStart
         latestSelEnd = initialSelEnd
         lastVoiceUiState = VoiceUiState(micVisible = !editorBlocked)
+
+        val nextIdentity = if (editorBlocked || signal == null) {
+            null
+        } else {
+            "${signal.packageName.orEmpty()}|${signal.inputType}"
+        }
+        if (nextIdentity == null || (activeSessionIdentity != null && activeSessionIdentity != nextIdentity)) {
+            conversationMessages.clear()
+        } else {
+            stripUnfinishedTrailingTurn()
+        }
+        activeSessionIdentity = nextIdentity
 
         emitState(AskSilanUiState())
     }
@@ -430,12 +484,23 @@ class AskSilanController(
         val quickCommands = buildQuickCommands(snapshot.fieldMode, hasClipboard = false)
 
         val initialGuidance = mapVoiceGuidance(lastVoiceUiState.phase)?.takeIf { it.isDownloading }
+        stripUnfinishedTrailingTurn()
+        val persistedMessages = conversationMessages.toList()
+        val lastAssistant = persistedMessages.lastOrNull { it.isCompletedAssistant }
+        val lastUser = persistedMessages.lastOrNull { it.role == AskChatRole.USER }
+        val openStage = if (lastAssistant != null) {
+            AskSilanPanelState.Visible.Stage.READY
+        } else {
+            AskSilanPanelState.Visible.Stage.ASK_MENU
+        }
+        val restoredDrafts = lastAssistant?.let { listOf(it.text) }.orEmpty()
+        draftCitationsHistory = lastAssistant?.let { listOf(it.citations) }.orEmpty()
 
         emitState(
             AskSilanUiState(
                 bar = AskSilanBarState.Hidden,
                 panel = AskSilanPanelState.Visible(
-                    stage = AskSilanPanelState.Visible.Stage.ASK_MENU,
+                    stage = openStage,
                     scene = snapshot.scene,
                     fieldMode = snapshot.fieldMode,
                     contextPreview = preview,
@@ -444,14 +509,62 @@ class AskSilanController(
                     quotedClipboardExcerpt = null,
                     clipboardNotice = null,
                     instructionDraft = "",
-                    activeInstruction = "",
+                    activeInstruction = lastUser?.text.orEmpty(),
                     quickCommands = quickCommands,
+                    streamingText = lastAssistant?.text.orEmpty(),
+                    drafts = restoredDrafts,
+                    currentDraftIndex = restoredDrafts.lastIndex,
+                    citations = lastAssistant?.citations.orEmpty(),
                     backfillMode = snapshot.backfillMode,
                     voiceMicVisible = lastVoiceUiState.micVisible,
                     voiceGuidance = initialGuidance,
+                    messages = persistedMessages,
                 ),
             ),
         )
+    }
+
+    /** Clears conversation history and resets the panel to a fresh chat session. */
+    fun startNewConversation() {
+        val panel = state.panel as? AskSilanPanelState.Visible ?: return
+        val wasHearing = panel.stage == AskSilanPanelState.Visible.Stage.HEARING
+        cancelInFlightCall()
+        clearCopyFeedbackTimer()
+        instructionBuffer.clear()
+        suspendedMenuPanel = null
+        conversationMessages.clear()
+        lastRequestPreviousDraft = null
+        lastRequestMakeShorter = false
+        lastRequestWasRefinement = false
+        lastRequestHistory = emptyList()
+        preRefinementAssistant = null
+        draftCitationsHistory = emptyList()
+
+        emitState(
+            AskSilanUiState(
+                bar = AskSilanBarState.Hidden,
+                panel = clearHearingFields(panel).copy(
+                    stage = AskSilanPanelState.Visible.Stage.ASK_MENU,
+                    quotedClipboard = null,
+                    quotedClipboardExcerpt = null,
+                    clipboardNotice = null,
+                    instructionDraft = "",
+                    activeInstruction = "",
+                    quickCommands = buildQuickCommands(panel.fieldMode, hasClipboard = false),
+                    streamingText = "",
+                    drafts = emptyList(),
+                    currentDraftIndex = -1,
+                    citations = emptyList(),
+                    isMakingShorter = false,
+                    error = null,
+                    messages = emptyList(),
+                    copiedMessageId = null,
+                ),
+            ),
+        )
+        if (wasHearing) {
+            onCancelVoice()
+        }
     }
 
     /** Triggered when the user taps "去设置" on the unconfigured setup prompt. */
@@ -473,7 +586,12 @@ class AskSilanController(
      */
     fun toggleClipboardQuote(): Boolean {
         val panel = state.panel as? AskSilanPanelState.Visible ?: return false
-        if (panel.stage != AskSilanPanelState.Visible.Stage.ASK_MENU) return false
+        if (panel.stage == AskSilanPanelState.Visible.Stage.HEARING ||
+            panel.stage == AskSilanPanelState.Visible.Stage.LOADING ||
+            panel.stage == AskSilanPanelState.Visible.Stage.STREAMING
+        ) {
+            return false
+        }
 
         if (panel.quotedClipboard != null) {
             emitState(
@@ -555,12 +673,14 @@ class AskSilanController(
         cancelInFlightCall()
         val dismissVoicePrompt = panel.voiceGuidance != null && !panel.voiceGuidance.isDownloading
 
-        val initialText = when (panel.stage) {
-            AskSilanPanelState.Visible.Stage.ASK_MENU -> panel.instructionDraft
-            else -> panel.activeInstruction.ifBlank { panel.instructionDraft }
+        val initialText = panel.instructionDraft
+        val restoredStage = if (panel.messages.isNotEmpty() && panel.stage != AskSilanPanelState.Visible.Stage.ASK_MENU) {
+            AskSilanPanelState.Visible.Stage.READY
+        } else {
+            AskSilanPanelState.Visible.Stage.ASK_MENU
         }
         suspendedMenuPanel = clearHearingFields(panel).copy(
-            stage = AskSilanPanelState.Visible.Stage.ASK_MENU,
+            stage = restoredStage,
             instructionDraft = initialText,
             voiceGuidance = panel.voiceGuidance?.takeIf { it.isDownloading },
             error = null,
@@ -624,11 +744,16 @@ class AskSilanController(
         if (returnToMenu && menu != null) {
             val savedDraft = instructionBuffer.text
             suspendedMenuPanel = null
+            val targetStage = if (menu.messages.isNotEmpty() && menu.stage == AskSilanPanelState.Visible.Stage.READY) {
+                AskSilanPanelState.Visible.Stage.READY
+            } else {
+                AskSilanPanelState.Visible.Stage.ASK_MENU
+            }
             emitState(
                 AskSilanUiState(
                     bar = AskSilanBarState.Hidden,
                     panel = menu.copy(
-                        stage = AskSilanPanelState.Visible.Stage.ASK_MENU,
+                        stage = targetStage,
                         instructionDraft = savedDraft,
                     ),
                 ),
@@ -648,16 +773,18 @@ class AskSilanController(
         suspendedMenuPanel = null
         instructionBuffer.clear()
         dispatchAsk(
-            basePanel = menu.copy(instructionDraft = instruction),
+            basePanel = menu.copy(instructionDraft = ""),
             instruction = instruction,
             previousDraft = null,
             makeShorter = false,
             existingDrafts = emptyList(),
+            isRefinement = false,
+            isRetry = false,
         )
         return true
     }
 
-    /** Runs one of the dynamic quick commands directly from [AskSilanPanelState.Visible.Stage.ASK_MENU]. */
+    /** Runs one of the dynamic quick commands directly from the panel. */
     fun selectQuickCommand(command: String) {
         val panel = state.panel as? AskSilanPanelState.Visible ?: return
         if (panel.stage == AskSilanPanelState.Visible.Stage.HEARING) return
@@ -666,12 +793,15 @@ class AskSilanController(
         val dismissVoicePrompt = panel.voiceGuidance != null && !panel.voiceGuidance.isDownloading
         dispatchAsk(
             basePanel = clearHearingFields(panel).copy(
+                instructionDraft = "",
                 voiceGuidance = panel.voiceGuidance?.takeIf { it.isDownloading },
             ),
             instruction = trimmed,
             previousDraft = null,
             makeShorter = false,
             existingDrafts = emptyList(),
+            isRefinement = false,
+            isRetry = false,
         )
         if (dismissVoicePrompt) {
             onCancelVoice()
@@ -691,13 +821,16 @@ class AskSilanController(
         )
 
         val panel = state.panel as? AskSilanPanelState.Visible ?: return
+        val canAcceptHearing = panel.stage == AskSilanPanelState.Visible.Stage.ASK_MENU ||
+            panel.stage == AskSilanPanelState.Visible.Stage.HEARING ||
+            panel.stage == AskSilanPanelState.Visible.Stage.READY ||
+            panel.stage == AskSilanPanelState.Visible.Stage.ERROR
         when (val phase = voiceState.phase) {
             is VoicePhase.Listening -> {
                 if (phase.target != VoiceTarget.ASK_PANEL) return
-                if (panel.stage != AskSilanPanelState.Visible.Stage.ASK_MENU &&
-                    panel.stage != AskSilanPanelState.Visible.Stage.HEARING
-                ) {
-                    return
+                if (!canAcceptHearing) return
+                if (panel.stage != AskSilanPanelState.Visible.Stage.HEARING) {
+                    stageBeforeHearing = panel.stage
                 }
                 emitState(
                     state.copy(
@@ -720,10 +853,9 @@ class AskSilanController(
             }
             is VoicePhase.CancelPending -> {
                 if (phase.target != VoiceTarget.ASK_PANEL) return
-                if (panel.stage != AskSilanPanelState.Visible.Stage.ASK_MENU &&
-                    panel.stage != AskSilanPanelState.Visible.Stage.HEARING
-                ) {
-                    return
+                if (!canAcceptHearing) return
+                if (panel.stage != AskSilanPanelState.Visible.Stage.HEARING) {
+                    stageBeforeHearing = panel.stage
                 }
                 emitState(
                     state.copy(
@@ -741,10 +873,9 @@ class AskSilanController(
             }
             is VoicePhase.Flushing -> {
                 if (phase.target != VoiceTarget.ASK_PANEL) return
-                if (panel.stage != AskSilanPanelState.Visible.Stage.ASK_MENU &&
-                    panel.stage != AskSilanPanelState.Visible.Stage.HEARING
-                ) {
-                    return
+                if (!canAcceptHearing) return
+                if (panel.stage != AskSilanPanelState.Visible.Stage.HEARING) {
+                    stageBeforeHearing = panel.stage
                 }
                 emitState(
                     state.copy(
@@ -767,7 +898,7 @@ class AskSilanController(
             -> {
                 val guidance = mapVoiceGuidance(phase)
                 val base = if (panel.stage == AskSilanPanelState.Visible.Stage.HEARING) {
-                    clearHearingFields(panel).copy(stage = AskSilanPanelState.Visible.Stage.ASK_MENU)
+                    clearHearingFields(panel).copy(stage = resolveStageAfterHearing(panel))
                 } else {
                     panel
                 }
@@ -787,7 +918,7 @@ class AskSilanController(
             is VoicePhase.RawCommittedUndo,
             -> {
                 val base = if (panel.stage == AskSilanPanelState.Visible.Stage.HEARING) {
-                    clearHearingFields(panel).copy(stage = AskSilanPanelState.Visible.Stage.ASK_MENU)
+                    clearHearingFields(panel).copy(stage = resolveStageAfterHearing(panel))
                 } else {
                     panel
                 }
@@ -806,12 +937,12 @@ class AskSilanController(
     /**
      * Submits a raw spoken instruction captured via the panel's `pmic` button.
      * Skips cloud speech polishing and dispatches draft generation directly (Section 5.6).
-     * Blank transcripts never trigger generation and cleanly return to [ASK_MENU].
+     * Blank transcripts never trigger generation and cleanly return to the previous stage.
      */
     fun submitVoiceInstruction(rawInstruction: String): Boolean {
         val panel = state.panel as? AskSilanPanelState.Visible ?: return false
-        if (panel.stage != AskSilanPanelState.Visible.Stage.ASK_MENU &&
-            panel.stage != AskSilanPanelState.Visible.Stage.HEARING
+        if (panel.stage == AskSilanPanelState.Visible.Stage.LOADING ||
+            panel.stage == AskSilanPanelState.Visible.Stage.STREAMING
         ) {
             return false
         }
@@ -821,7 +952,7 @@ class AskSilanController(
                 emitState(
                     state.copy(
                         panel = clearHearingFields(panel).copy(
-                            stage = AskSilanPanelState.Visible.Stage.ASK_MENU,
+                            stage = resolveStageAfterHearing(panel),
                         ),
                     ),
                 )
@@ -830,13 +961,15 @@ class AskSilanController(
         }
         dispatchAsk(
             basePanel = clearHearingFields(panel).copy(
-                instructionDraft = trimmed,
+                instructionDraft = "",
                 voiceGuidance = null,
             ),
             instruction = trimmed,
             previousDraft = null,
             makeShorter = false,
             existingDrafts = emptyList(),
+            isRefinement = false,
+            isRetry = false,
         )
         return true
     }
@@ -846,6 +979,7 @@ class AskSilanController(
         val panel = state.panel as? AskSilanPanelState.Visible ?: return
         val wasHearing = panel.stage == AskSilanPanelState.Visible.Stage.HEARING
         cancelInFlightCall()
+        stripUnfinishedTrailingTurn()
         emitState(
             AskSilanUiState(
                 bar = AskSilanBarState.Hidden,
@@ -854,6 +988,7 @@ class AskSilanController(
                     streamingText = "",
                     error = null,
                     isMakingShorter = false,
+                    messages = conversationMessages.toList(),
                 ),
             ),
         )
@@ -873,6 +1008,8 @@ class AskSilanController(
             previousDraft = current,
             makeShorter = false,
             existingDrafts = panel.drafts,
+            isRefinement = true,
+            isRetry = false,
         )
     }
 
@@ -887,6 +1024,8 @@ class AskSilanController(
             previousDraft = current,
             makeShorter = true,
             existingDrafts = panel.drafts,
+            isRefinement = true,
+            isRetry = false,
         )
     }
 
@@ -901,6 +1040,8 @@ class AskSilanController(
             previousDraft = lastRequestPreviousDraft,
             makeShorter = lastRequestMakeShorter,
             existingDrafts = panel.drafts,
+            isRefinement = lastRequestWasRefinement,
+            isRetry = true,
         )
     }
 
@@ -918,18 +1059,49 @@ class AskSilanController(
         } else {
             (panel.currentDraftIndex + delta).coerceIn(0, panel.drafts.lastIndex)
         }
+        val chosenText = panel.drafts[targetIndex]
+        val chosenCitations = draftCitationsHistory.getOrNull(targetIndex).orEmpty()
+        updateTrailingAssistantMessage(
+            text = chosenText,
+            citations = chosenCitations,
+            isStreaming = false,
+            isError = false,
+            error = null,
+        )
         emitState(
             state.copy(
                 panel = panel.copy(
                     stage = AskSilanPanelState.Visible.Stage.READY,
                     currentDraftIndex = targetIndex,
-                    streamingText = panel.drafts[targetIndex],
-                    citations = draftCitationsHistory.getOrNull(targetIndex).orEmpty(),
+                    streamingText = chosenText,
+                    citations = chosenCitations,
                     error = null,
                     isMakingShorter = false,
+                    messages = conversationMessages.toList(),
                 ),
             ),
         )
+    }
+
+    /**
+     * Copies a completed assistant reply to the clipboard and briefly displays an inline badge
+     * without closing the chat panel.
+     */
+    fun copyMessage(messageId: Long): Boolean {
+        val panel = state.panel as? AskSilanPanelState.Visible ?: return false
+        val msg = panel.messages.firstOrNull { it.id == messageId && it.isCompletedAssistant }
+            ?: return false
+        if (!onCopyText(msg.text)) return false
+        clearCopyFeedbackTimer()
+        emitState(state.copy(panel = panel.copy(copiedMessageId = messageId)))
+        copyFeedbackTimerToken = scheduler.postDelayed(COPY_FEEDBACK_TIMEOUT_MS) {
+            copyFeedbackTimerToken = null
+            val cur = state.panel as? AskSilanPanelState.Visible ?: return@postDelayed
+            if (cur.copiedMessageId == messageId) {
+                emitState(state.copy(panel = cur.copy(copiedMessageId = null)))
+            }
+        }
+        return true
     }
 
     /**
@@ -938,11 +1110,25 @@ class AskSilanController(
      * - [AskBackfillMode.REPLACE_SELECTION]: verifies live selection still matches the locked snapshot
      *   before replacing; if drifted, refuses overwrite and switches to safe cursor insert.
      * - [AskBackfillMode.APPEND]: inserts at cursor without overwriting existing draft + 15s undo strip.
+     *
+     * When [messageId] is provided, backfills that specific assistant turn from the chat history;
+     * when null, backfills the active/latest draft.
      */
-    fun applyBackfill(): Boolean {
+    fun applyBackfill(messageId: Long? = null): Boolean {
         val panel = state.panel as? AskSilanPanelState.Visible ?: return false
-        if (!panel.canBackfill) return false
-        val draft = panel.currentDraft ?: return false
+        val draft = if (messageId != null) {
+            if (panel.stage == AskSilanPanelState.Visible.Stage.LOADING ||
+                panel.stage == AskSilanPanelState.Visible.Stage.STREAMING ||
+                panel.stage == AskSilanPanelState.Visible.Stage.HEARING
+            ) {
+                return false
+            }
+            panel.messages.firstOrNull { it.id == messageId && it.isCompletedAssistant }?.text
+                ?: return false
+        } else {
+            if (!panel.canBackfill) return false
+            panel.currentDraft ?: return false
+        }
         val context = activeContext ?: return false
 
         if (panel.backfillMode == AskBackfillMode.REPLACE_SELECTION && !panel.selectionChanged) {
@@ -1079,11 +1265,16 @@ class AskSilanController(
             )
         cancelInFlightCall()
         cancelAllTimers()
+        stripUnfinishedTrailingTurn()
         instructionBuffer.clear()
         activeContext = null
         suspendedMenuPanel = null
+        stageBeforeHearing = AskSilanPanelState.Visible.Stage.ASK_MENU
         lastRequestPreviousDraft = null
         lastRequestMakeShorter = false
+        lastRequestWasRefinement = false
+        lastRequestHistory = emptyList()
+        preRefinementAssistant = null
         draftCitationsHistory = emptyList()
         undoRecord = null
         restoredExpectedCursor = null
@@ -1119,6 +1310,8 @@ class AskSilanController(
         previousDraft: String?,
         makeShorter: Boolean,
         existingDrafts: List<String>,
+        isRefinement: Boolean,
+        isRetry: Boolean,
     ) {
         val context = activeContext ?: return
         cancelInFlightCall()
@@ -1127,9 +1320,91 @@ class AskSilanController(
         restoredExpectedCursor = null
         lastRequestPreviousDraft = previousDraft
         lastRequestMakeShorter = makeShorter
+        lastRequestWasRefinement = isRefinement
         if (existingDrafts.isEmpty()) {
             draftCitationsHistory = emptyList()
         }
+
+        val historyForRequest: List<AskChatTurn> = when {
+            isRetry -> {
+                // Replace the failed trailing assistant bubble in-place and reuse its exact history.
+                if (conversationMessages.lastOrNull()?.role == AskChatRole.ASSISTANT) {
+                    val failed = conversationMessages.last()
+                    conversationMessages[conversationMessages.lastIndex] = failed.copy(
+                        text = "",
+                        citations = emptyList(),
+                        isStreaming = true,
+                        isError = false,
+                        error = null,
+                    )
+                } else {
+                    conversationMessages.add(
+                        AskChatMessage(
+                            id = nextMessageId++,
+                            role = AskChatRole.ASSISTANT,
+                            text = "",
+                            isStreaming = true,
+                        ),
+                    )
+                }
+                lastRequestHistory
+            }
+            isRefinement -> {
+                // Keep prior completed turns (excluding the latest user+assistant pair being refined).
+                val priorCount = (conversationMessages.size - 2).coerceAtLeast(0)
+                val history = extractCompletedHistory(conversationMessages.take(priorCount))
+                if (conversationMessages.lastOrNull()?.role == AskChatRole.ASSISTANT) {
+                    val prevMsg = conversationMessages.last()
+                    if (prevMsg.isCompletedAssistant) {
+                        preRefinementAssistant = prevMsg
+                    }
+                    conversationMessages[conversationMessages.lastIndex] = prevMsg.copy(
+                        text = "",
+                        citations = emptyList(),
+                        isStreaming = true,
+                        isError = false,
+                        error = null,
+                    )
+                } else {
+                    preRefinementAssistant = null
+                    conversationMessages.add(
+                        AskChatMessage(
+                            id = nextMessageId++,
+                            role = AskChatRole.ASSISTANT,
+                            text = "",
+                            isStreaming = true,
+                        ),
+                    )
+                }
+                history
+            }
+            else -> {
+                preRefinementAssistant = null
+                stripUnfinishedTrailingTurn()
+                val history = extractCompletedHistory(conversationMessages)
+                conversationMessages.add(
+                    AskChatMessage(
+                        id = nextMessageId++,
+                        role = AskChatRole.USER,
+                        text = instruction,
+                        quotedClipboardExcerpt = basePanel.quotedClipboardExcerpt,
+                    ),
+                )
+                conversationMessages.add(
+                    AskChatMessage(
+                        id = nextMessageId++,
+                        role = AskChatRole.ASSISTANT,
+                        text = "",
+                        isStreaming = true,
+                    ),
+                )
+                while (conversationMessages.size > MAX_STORED_MESSAGES) {
+                    conversationMessages.removeAt(0)
+                }
+                history
+            }
+        }
+        lastRequestHistory = historyForRequest
 
         val seq = ++requestSeq
         val loadingPanel = basePanel.copy(
@@ -1142,16 +1417,27 @@ class AskSilanController(
             isMakingShorter = makeShorter,
             error = null,
             clipboardNotice = null,
+            copiedMessageId = null,
+            messages = conversationMessages.toList(),
         )
 
         val backend = backendProvider()
         if (backend == null) {
+            val authErr = AiError.Unauthorized()
+            updateTrailingAssistantMessage(
+                text = "",
+                citations = emptyList(),
+                isStreaming = false,
+                isError = true,
+                error = authErr,
+            )
             emitState(
                 AskSilanUiState(
                     bar = AskSilanBarState.Hidden,
                     panel = loadingPanel.copy(
                         stage = AskSilanPanelState.Visible.Stage.ERROR,
-                        error = AiError.Unauthorized(),
+                        error = authErr,
+                        messages = conversationMessages.toList(),
                     ),
                 ),
             )
@@ -1175,6 +1461,7 @@ class AskSilanController(
             quotedClipboard = basePanel.quotedClipboard,
             previousDraft = previousDraft,
             makeShorter = makeShorter,
+            conversationHistory = historyForRequest,
         )
 
         val streamBuffer = StringBuilder()
@@ -1187,12 +1474,21 @@ class AskSilanController(
                         if (seq != requestSeq) return@postMain
                         val cur = state.panel as? AskSilanPanelState.Visible ?: return@postMain
                         streamBuffer.append(textChunk)
+                        val live = streamBuffer.toString()
+                        updateTrailingAssistantMessage(
+                            text = live,
+                            citations = emptyList(),
+                            isStreaming = true,
+                            isError = false,
+                            error = null,
+                        )
                         emitState(
                             state.copy(
                                 panel = cur.copy(
                                     stage = AskSilanPanelState.Visible.Stage.STREAMING,
-                                    streamingText = streamBuffer.toString(),
+                                    streamingText = live,
                                     error = null,
+                                    messages = conversationMessages.toList(),
                                 ),
                             ),
                         )
@@ -1207,12 +1503,21 @@ class AskSilanController(
                         val raw = result.fullText.ifEmpty { streamBuffer.toString() }
                         val cleaned = AiOutputSanitizer.sanitize(raw, originalText = context.selection?.selectedText)
                         if (cleaned.isBlank()) {
+                            val emptyErr = AiError.Unknown("empty_output")
+                            updateTrailingAssistantMessage(
+                                text = "",
+                                citations = emptyList(),
+                                isStreaming = false,
+                                isError = true,
+                                error = emptyErr,
+                            )
                             emitState(
                                 state.copy(
                                     panel = cur.copy(
                                         stage = AskSilanPanelState.Visible.Stage.ERROR,
-                                        error = AiError.Unknown("empty_output"),
+                                        error = emptyErr,
                                         isMakingShorter = false,
+                                        messages = conversationMessages.toList(),
                                     ),
                                 ),
                             )
@@ -1220,6 +1525,14 @@ class AskSilanController(
                         }
                         val nextDrafts = (cur.drafts + cleaned).takeLast(MAX_DRAFTS)
                         draftCitationsHistory = (draftCitationsHistory + listOf(result.citations)).takeLast(MAX_DRAFTS)
+                        preRefinementAssistant = null
+                        updateTrailingAssistantMessage(
+                            text = cleaned,
+                            citations = result.citations,
+                            isStreaming = false,
+                            isError = false,
+                            error = null,
+                        )
                         emitState(
                             state.copy(
                                 panel = cur.copy(
@@ -1230,6 +1543,7 @@ class AskSilanController(
                                     citations = result.citations,
                                     isMakingShorter = false,
                                     error = null,
+                                    messages = conversationMessages.toList(),
                                 ),
                             ),
                         )
@@ -1242,12 +1556,20 @@ class AskSilanController(
                         activeCall = null
                         if (error is AiError.Cancelled) return@postMain
                         val cur = state.panel as? AskSilanPanelState.Visible ?: return@postMain
+                        updateTrailingAssistantMessage(
+                            text = "",
+                            citations = emptyList(),
+                            isStreaming = false,
+                            isError = true,
+                            error = error,
+                        )
                         emitState(
                             state.copy(
                                 panel = cur.copy(
                                     stage = AskSilanPanelState.Visible.Stage.ERROR,
                                     error = error,
                                     isMakingShorter = false,
+                                    messages = conversationMessages.toList(),
                                 ),
                             ),
                         )
@@ -1256,6 +1578,76 @@ class AskSilanController(
             },
         )
     }
+
+    private fun extractCompletedHistory(messages: List<AskChatMessage>): List<AskChatTurn> {
+        val turns = ArrayList<AskChatTurn>(messages.size)
+        var i = 0
+        while (i + 1 < messages.size) {
+            val u = messages[i]
+            val a = messages[i + 1]
+            if (u.role == AskChatRole.USER && u.text.isNotBlank() && a.isCompletedAssistant) {
+                turns.add(AskChatTurn(AskChatRole.USER, u.text.trim()))
+                turns.add(AskChatTurn(AskChatRole.ASSISTANT, a.text.trim()))
+                i += 2
+            } else {
+                i += 1
+            }
+        }
+        return turns.takeLast(MAX_HISTORY_TURNS)
+    }
+
+    private fun updateTrailingAssistantMessage(
+        text: String,
+        citations: List<String>,
+        isStreaming: Boolean,
+        isError: Boolean,
+        error: AiError?,
+    ) {
+        val lastIdx = conversationMessages.lastIndex
+        if (lastIdx < 0) return
+        val last = conversationMessages[lastIdx]
+        if (last.role != AskChatRole.ASSISTANT) return
+        conversationMessages[lastIdx] = last.copy(
+            text = text,
+            citations = citations,
+            isStreaming = isStreaming,
+            isError = isError,
+            error = error,
+        )
+    }
+
+    private fun stripUnfinishedTrailingTurn() {
+        val savedPrev = preRefinementAssistant
+        if (savedPrev != null && conversationMessages.lastOrNull()?.role == AskChatRole.ASSISTANT) {
+            val last = conversationMessages.last()
+            if (last.isStreaming || last.isError || last.text.isBlank()) {
+                conversationMessages[conversationMessages.lastIndex] = savedPrev
+                preRefinementAssistant = null
+                return
+            }
+        }
+        preRefinementAssistant = null
+        while (conversationMessages.isNotEmpty()) {
+            val last = conversationMessages.last()
+            if (last.role == AskChatRole.ASSISTANT && (last.isStreaming || last.isError || last.text.isBlank())) {
+                conversationMessages.removeAt(conversationMessages.lastIndex)
+                if (conversationMessages.lastOrNull()?.role == AskChatRole.USER) {
+                    conversationMessages.removeAt(conversationMessages.lastIndex)
+                }
+            } else if (last.role == AskChatRole.USER) {
+                conversationMessages.removeAt(conversationMessages.lastIndex)
+            } else {
+                break
+            }
+        }
+    }
+
+    private fun resolveStageAfterHearing(panel: AskSilanPanelState.Visible): AskSilanPanelState.Visible.Stage =
+        if (panel.messages.isNotEmpty() && stageBeforeHearing == AskSilanPanelState.Visible.Stage.READY) {
+            AskSilanPanelState.Visible.Stage.READY
+        } else {
+            AskSilanPanelState.Visible.Stage.ASK_MENU
+        }
 
     private fun captureContextSnapshot(): ContextSnapshot {
         val scene = EditorSensitivity.resolveAppScene(currentSignal?.packageName)
@@ -1296,6 +1688,7 @@ class AskSilanController(
 
     private fun emitInstructionTypingBar() {
         val hasClip = suspendedMenuPanel?.quotedClipboard != null
+        val isFollowUp = suspendedMenuPanel?.messages?.isNotEmpty() == true
         emitState(
             AskSilanUiState(
                 bar = AskSilanBarState.InstructionTyping(
@@ -1303,6 +1696,7 @@ class AskSilanController(
                     composing = instructionBuffer.composing,
                     textAfterCursor = instructionBuffer.textAfterCursor(),
                     hasClipboard = hasClip,
+                    placeholder = if (isFollowUp) FOLLOWUP_PLACEHOLDER else INSTRUCTION_PLACEHOLDER,
                 ),
                 panel = AskSilanPanelState.Hidden,
             ),
@@ -1363,9 +1757,15 @@ class AskSilanController(
         noticeTimerToken = null
     }
 
+    private fun clearCopyFeedbackTimer() {
+        copyFeedbackTimerToken?.let(scheduler::cancel)
+        copyFeedbackTimerToken = null
+    }
+
     private fun cancelAllTimers() {
         clearUndoInternal()
         clearNoticeInternal()
+        clearCopyFeedbackTimer()
     }
 
     private fun cancelInFlightCall() {
@@ -1456,12 +1856,17 @@ class AskSilanController(
     companion object {
         const val CLIPBOARD_MAX_AGE_MS = 120_000L
         const val MAX_DRAFTS = 3
+        const val MAX_HISTORY_TURNS = 10
+        const val MAX_STORED_MESSAGES = 20
         const val UNDO_TIMEOUT_MS = 15_000L
         const val NOTICE_TIMEOUT_MS = 2_000L
+        const val COPY_FEEDBACK_TIMEOUT_MS = 1_500L
         const val CONTEXT_EXCERPT_MAX_CHARS = 18
         const val CLIPBOARD_EXCERPT_MAX_CHARS = 16
         const val INSTRUCTION_PLACEHOLDER = "告诉 Silan 想写什么…"
         const val INSTRUCTION_VOICE_PLACEHOLDER = "告诉 Silan 想写什么，或按住说话…"
+        const val FOLLOWUP_PLACEHOLDER = "继续追问或调整语气…"
+        const val FOLLOWUP_VOICE_PLACEHOLDER = "继续追问，或按住说话…"
 
         private val CLIPBOARD_QUICK_COMMANDS = listOf(
             "帮我礼貌回复",

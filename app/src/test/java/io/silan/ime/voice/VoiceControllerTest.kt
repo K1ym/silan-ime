@@ -1028,6 +1028,45 @@ class VoiceControllerTest {
         }
     }
 
+    @Test
+    fun shouldKeepScreenOnTracksActiveVoiceCaptureFlushAndPolishOnly() {
+        val pendingFlushes = ArrayDeque<Runnable>()
+        val env = TestEnv(flushExecutor = Executor { pendingFlushes.addLast(it) })
+        env.controller.onEditorChanged(CHAT_SIGNAL, aiConfigured = true, autoPolishEnabled = true)
+
+        assertFalse(env.controller.state.shouldKeepScreenOn)
+
+        // Pressing / Latched listening keeps screen awake.
+        assertTrue(env.controller.onMicPressDown())
+        assertTrue(env.controller.state.shouldKeepScreenOn)
+        env.clock.advanceBy(100L)
+        env.controller.onMicRelease()
+        assertTrue(env.controller.state.isLatchedListening)
+        assertTrue(env.controller.state.shouldKeepScreenOn)
+
+        // Flushing keeps screen awake until ASR finishes.
+        env.asr.nextFinalResult = sampleFinal("长语音防熄屏测试")
+        assertFalse(env.controller.onMicPressDown())
+        assertTrue(env.controller.state.phase is VoicePhase.Flushing)
+        assertTrue(env.controller.state.shouldKeepScreenOn)
+
+        // Polishing keeps screen awake until AI result commits.
+        pendingFlushes.removeFirst().run()
+        assertTrue(env.controller.state.phase is VoicePhase.Polishing)
+        assertTrue(env.controller.state.shouldKeepScreenOn)
+
+        // Once committed into TidiedToggle -> screen can sleep again.
+        env.backend.calls.single().complete("长语音防熄屏测试。")
+        assertTrue(env.controller.state.phase is VoicePhase.TidiedToggle)
+        assertFalse(env.controller.state.shouldKeepScreenOn)
+
+        // Ask Silan panel capture also keeps screen awake and releases on cancel/finish.
+        assertTrue(env.controller.onMicPressDown(VoiceTarget.ASK_PANEL))
+        assertTrue(env.controller.state.shouldKeepScreenOn)
+        env.controller.onInputViewFinished()
+        assertFalse(env.controller.state.shouldKeepScreenOn)
+    }
+
     // ---- Test Harness ----
 
     private class TestEnv(

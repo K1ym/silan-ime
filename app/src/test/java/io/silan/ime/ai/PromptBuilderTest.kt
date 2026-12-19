@@ -106,9 +106,28 @@ class PromptBuilderTest {
         )
         val builtNoClip = PromptBuilder.build(withoutClipboard)
         assertEquals(0.5, builtNoClip.temperature, 1e-6)
-        assertEquals(256, builtNoClip.maxTokens)
+        assertEquals(512, builtNoClip.maxTokens)
         assertFalse(builtNoClip.messages[1].content.contains("<quoted_clipboard>"))
         assertFalse(builtNoClip.messages[1].content.contains("<draft>"))
+
+        val multiTurn = AiTaskRequest.AskSilan(
+            context = AiEditorContext(scene = AppScene.CHAT, textBeforeCursor = "", textAfterCursor = ""),
+            clientRequestId = "ask-mt",
+            instruction = "改成英文",
+            conversationHistory = listOf(
+                AskChatTurn(AskChatRole.USER, "帮我约周四下午"),
+                AskChatTurn(AskChatRole.ASSISTANT, "周四下午方便吗？"),
+            ),
+        )
+        val builtMt = PromptBuilder.build(multiTurn)
+        assertEquals(4, builtMt.messages.size)
+        assertEquals("system", builtMt.messages[0].role)
+        assertEquals("user", builtMt.messages[1].role)
+        assertEquals("帮我约周四下午", builtMt.messages[1].content)
+        assertEquals("assistant", builtMt.messages[2].role)
+        assertEquals("周四下午方便吗？", builtMt.messages[2].content)
+        assertEquals("user", builtMt.messages[3].role)
+        assertTrue(builtMt.messages[3].content.contains("<instruction>改成英文</instruction>"))
 
         val withClipboardAndShorter = AiTaskRequest.AskSilan(
             context = AiEditorContext(

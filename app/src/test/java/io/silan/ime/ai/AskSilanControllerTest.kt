@@ -901,6 +901,117 @@ class AskSilanControllerTest {
         assertEquals(AskSilanPanelState.Hidden, controller.state.panel)
     }
 
+    @Test
+    fun multiTurnChatPersistsWithinEditorSupportsFollowUpsPerTurnActionsAndResetsOnNewChatOrAppSwitch() {
+        val editor = FakeEditorBridge(text = "", selStart = 0, selEnd = 0)
+        val clipboard = FakeClipboardBridge(hasRecent = false)
+        val scheduler = FakeScheduler()
+        val backend = FakeAiBackend()
+        val copiedTexts = mutableListOf<String>()
+        val controller = AskSilanController(
+            backendProvider = { backend },
+            editorBridge = editor,
+            clipboardBridge = clipboard,
+            scheduler = scheduler,
+            onCopyText = { text ->
+                copiedTexts.add(text)
+                true
+            },
+        )
+
+        val wechatSignal = EditorSignal(inputType = InputType.TYPE_CLASS_TEXT, packageName = "com.tencent.mm")
+        controller.onEditorChanged(wechatSignal, configured = true)
+        controller.onMarkTapped()
+
+        // Turn 1
+        controller.selectQuickCommand("写一段约时间的消息")
+        val req1 = backend.calls[0].request as AiTaskRequest.AskSilan
+        assertTrue(req1.conversationHistory.isEmpty())
+        backend.calls[0].listener.onComplete(
+            AiCompletedResult(
+                fullText = "周四下午四点半方便一起过一下方案吗？",
+                citations = listOf("日程：周四 14:00–15:30 产品周会"),
+                ttftMs = 60,
+                totalMs = 150,
+            ),
+        )
+        val afterTurn1 = controller.state.panel as AskSilanPanelState.Visible
+        assertEquals(2, afterTurn1.messages.size)
+        assertEquals(AskChatRole.USER, afterTurn1.messages[0].role)
+        assertEquals(AskChatRole.ASSISTANT, afterTurn1.messages[1].role)
+        val turn1AssistantId = afterTurn1.messages[1].id
+
+        // Turn 2 via follow-up typing right from READY (input buffer starts empty for follow-up!)
+        controller.enterInstructionTyping()
+        assertTrue(controller.isInstructionTyping)
+        assertEquals("", controller.instructionBuffer.text)
+        assertTrue(controller.commitInstructionText("语气再口语一点，改成周五"))
+        assertTrue(controller.submitInstruction())
+
+        val req2 = backend.calls[1].request as AiTaskRequest.AskSilan
+        assertEquals("语气再口语一点，改成周五", req2.instruction)
+        assertEquals(
+            listOf(
+                AskChatTurn(AskChatRole.USER, "写一段约时间的消息"),
+                AskChatTurn(AskChatRole.ASSISTANT, "周四下午四点半方便一起过一下方案吗？"),
+            ),
+            req2.conversationHistory,
+        )
+        backend.calls[1].listener.onComplete(
+            AiCompletedResult(fullText = "周五下午四点半有空聊聊方案不？", ttftMs = 50, totalMs = 130),
+        )
+        val afterTurn2 = controller.state.panel as AskSilanPanelState.Visible
+        assertEquals(4, afterTurn2.messages.size)
+        assertEquals(2, afterTurn2.userTurnCount)
+
+        // Turn 3 via voice follow-up directly from READY
+        assertTrue(controller.submitVoiceInstruction("翻译成英文"))
+        val req3 = backend.calls[2].request as AiTaskRequest.AskSilan
+        assertEquals(4, req3.conversationHistory.size)
+        assertEquals("周五下午四点半有空聊聊方案不？", req3.conversationHistory.last().text)
+        backend.calls[2].listener.onComplete(
+            AiCompletedResult(fullText = "Are you free at 4:30 PM on Friday to go over the proposal?", ttftMs = 50, totalMs = 120),
+        )
+
+        // Per-message copy shows transient copied badge without closing panel
+        assertTrue(controller.copyMessage(turn1AssistantId))
+        assertEquals(listOf("周四下午四点半方便一起过一下方案吗？"), copiedTexts)
+        assertEquals(turn1AssistantId, (controller.state.panel as AskSilanPanelState.Visible).copiedMessageId)
+        scheduler.advanceBy(AskSilanController.COPY_FEEDBACK_TIMEOUT_MS)
+        assertNull((controller.state.panel as AskSilanPanelState.Visible).copiedMessageId)
+
+        // Close and reopen in same editor -> conversation memory is preserved!
+        controller.closePanel()
+        assertEquals(AskSilanPanelState.Hidden, controller.state.panel)
+        controller.onMarkTapped()
+        val reopened = controller.state.panel as AskSilanPanelState.Visible
+        assertEquals(AskSilanPanelState.Visible.Stage.READY, reopened.stage)
+        assertEquals(6, reopened.messages.size)
+
+        // Per-message backfill of Turn 1 reply (not just latest Turn 3!)
+        assertTrue(controller.applyBackfill(messageId = turn1AssistantId))
+        assertEquals("周四下午四点半方便一起过一下方案吗？", editor.text)
+
+        // Reopen & explicit "新对话" clears history
+        controller.onMarkTapped()
+        assertEquals(6, (controller.state.panel as AskSilanPanelState.Visible).messages.size)
+        controller.startNewConversation()
+        val cleared = controller.state.panel as AskSilanPanelState.Visible
+        assertEquals(AskSilanPanelState.Visible.Stage.ASK_MENU, cleared.stage)
+        assertTrue(cleared.messages.isEmpty())
+
+        // Cross-app editor switch clears memory for strict privacy isolation
+        controller.selectQuickCommand("写一段感谢回复")
+        backend.calls[3].listener.onComplete(AiCompletedResult("非常感谢！", ttftMs = 30, totalMs = 80))
+        assertEquals(2, (controller.state.panel as AskSilanPanelState.Visible).messages.size)
+        controller.onEditorChanged(
+            EditorSignal(inputType = InputType.TYPE_CLASS_TEXT, packageName = "com.google.android.gm"),
+            configured = true,
+        )
+        controller.onMarkTapped()
+        assertTrue((controller.state.panel as AskSilanPanelState.Visible).messages.isEmpty())
+    }
+
     private class FakeAiBackend : AiBackend {
         data class RecordedCall(
             val request: AiTaskRequest,

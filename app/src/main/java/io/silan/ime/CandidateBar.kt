@@ -2,6 +2,7 @@ package io.silan.ime
 
 import android.annotation.SuppressLint
 import android.content.Context
+import android.content.res.ColorStateList
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.LinearGradient
@@ -459,7 +460,11 @@ class CandidateBar(
         )
     }
 
-    private val completionSparkle = SparkleIconView(context, palette)
+    private val completionSparkle = ImageView(context).apply {
+        setImageResource(R.drawable.silan_quarter_mono)
+        imageTintList = ColorStateList.valueOf(palette.accent)
+        scaleType = ImageView.ScaleType.FIT_CENTER
+    }
     private val completionText = TextView(context).apply {
         setTextSize(TypedValue.COMPLEX_UNIT_SP, FeelDimens.COMPLETION_TEXT_SIZE_SP)
         typeface = ImeTypefaces.regular
@@ -2199,35 +2204,6 @@ class CandidateBar(
             val disTop = (h - disH) / 2
             val disLeft = capLeft + capW + dp(FeelDimens.COMPLETION_DISMISS_GAP_DP)
             completionDismissButton.layout(disLeft, disTop, disLeft + disW, disTop + disH)
-        }
-    }
-
-    /** Quiet cobalt 4-point sparkle glyph rendered inside the completion capsule. */
-    private inner class SparkleIconView(
-        context: Context,
-        pal: Palette,
-    ) : View(context) {
-        private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.FILL
-            color = pal.accent
-        }
-        private val path = Path().apply {
-            moveTo(12f, 2f)
-            cubicTo(12f, 8.2f, 15.8f, 12f, 22f, 12f)
-            cubicTo(15.8f, 12f, 12f, 15.8f, 12f, 22f)
-            cubicTo(12f, 15.8f, 8.2f, 12f, 2f, 12f)
-            cubicTo(8.2f, 12f, 12f, 8.2f, 12f, 2f)
-            close()
-        }
-
-        override fun onDraw(canvas: Canvas) {
-            val size = minOf(width, height).toFloat()
-            if (size <= 0f) return
-            canvas.save()
-            canvas.translate((width - size) * 0.5f, (height - size) * 0.5f)
-            canvas.scale(size / 24f, size / 24f)
-            canvas.drawPath(path, paint)
-            canvas.restore()
         }
     }
 

@@ -65,6 +65,26 @@ enum class TonePreset(val label: String, val metricTag: String) {
     DIRECT("更直接", "direct"),
 }
 
+/** Lightweight vs primary model tier for standalone OpenAI-compatible cost/latency routing. */
+enum class AiModelTier(val metricTag: String) {
+    FAST("fast"),
+    SMART("smart"),
+}
+
+/** Role inside a multi-turn Ask Silan conversation. */
+enum class AskChatRole {
+    USER,
+    ASSISTANT,
+}
+
+/** Compact historical turn sent with [AiTaskRequest.AskSilan] for multi-turn memory. */
+data class AskChatTurn(
+    val role: AskChatRole,
+    val text: String,
+) {
+    override fun toString(): String = "AskChatTurn(role=$role, chars=${text.length})"
+}
+
 /** Protocol-agnostic semantic task request so M5 can delegate prompt assembly to a Silan server. */
 sealed interface AiTaskRequest {
     val context: AiEditorContext
@@ -100,9 +120,10 @@ sealed interface AiTaskRequest {
         val quotedClipboard: String? = null,
         val previousDraft: String? = null,
         val makeShorter: Boolean = false,
+        val conversationHistory: List<AskChatTurn> = emptyList(),
     ) : AiTaskRequest {
         override fun toString(): String =
-            "AskSilan(id=$clientRequestId, instructionChars=${instruction.length}, selectedChars=${selectedText?.length ?: 0}, hasClipboard=${!quotedClipboard.isNullOrEmpty()}, makeShorter=$makeShorter)"
+            "AskSilan(id=$clientRequestId, instructionChars=${instruction.length}, selectedChars=${selectedText?.length ?: 0}, hasClipboard=${!quotedClipboard.isNullOrEmpty()}, makeShorter=$makeShorter, historyTurns=${conversationHistory.size})"
     }
 
     data class VoicePolish(
@@ -112,6 +133,22 @@ sealed interface AiTaskRequest {
     ) : AiTaskRequest {
         override fun toString(): String =
             "VoicePolish(id=$clientRequestId, chars=${rawTranscript.length})"
+    }
+
+    /** Recommended cost/latency model tier for standalone OpenAI-compatible routing. */
+    fun recommendedModelTier(): AiModelTier = when (this) {
+        is Complete -> AiModelTier.FAST
+        is VoicePolish -> AiModelTier.FAST
+        is Rewrite -> when (action) {
+            RewriteAction.POLISH,
+            RewriteAction.TRANSLATE,
+            RewriteAction.SHORTEN,
+            RewriteAction.CLIPBOARD_TRANSLATE,
+            RewriteAction.CLIPBOARD_SUMMARIZE,
+            -> AiModelTier.FAST
+            RewriteAction.TONE -> AiModelTier.SMART
+        }
+        is AskSilan -> AiModelTier.SMART
     }
 
     /** Returns a copy with all app-identifying context fields stripped for third-party fallback. */

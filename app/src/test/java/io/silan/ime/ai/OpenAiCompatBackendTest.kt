@@ -636,4 +636,75 @@ class OpenAiCompatBackendTest {
         val r3 = server.takeRequest(1, TimeUnit.SECONDS)!!.body.readUtf8()
         assertFalse(r3.contains("enable_thinking"))
     }
+
+    @Test
+    fun dualTierRoutingSelectsFastModelForLightTasksAndPrimaryModelForChatAndTone() {
+        val config = testConfig(preset = AiProviderPreset.CUSTOM, model = "smart-pro-model").copy(
+            fastModel = "cheap-flash-model",
+        )
+        val backend = OpenAiCompatBackend(
+            config = config,
+            thinkingUnsupportedCache = ConcurrentHashMap.newKeySet(),
+            transientRetryDelayMs = 0,
+        )
+
+        repeat(4) {
+            server.enqueue(
+                MockResponse()
+                    .setResponseCode(200)
+                    .addHeader("Content-Type", "text/event-stream")
+                    .setBody(sseBody("""{"choices":[{"index":0,"delta":{"content":"结果"}}]}""", "[DONE]")),
+            )
+        }
+
+        // 1. Simple translation -> FAST model
+        awaitStream(
+            backend,
+            AiTaskRequest.Rewrite(
+                context = AiEditorContext(AppScene.CHAT, "", ""),
+                clientRequestId = "tier-1",
+                selectedText = "明天见",
+                action = RewriteAction.TRANSLATE,
+            ),
+        )
+        val translateBody = server.takeRequest(1, TimeUnit.SECONDS)!!.body.readUtf8()
+        assertTrue("Expected fast model for translate: $translateBody", translateBody.contains("\"model\":\"cheap-flash-model\""))
+
+        // 2. Voice polish -> FAST model
+        awaitStream(backend, voicePolishRequest("嗯明天见"))
+        val voiceBody = server.takeRequest(1, TimeUnit.SECONDS)!!.body.readUtf8()
+        assertTrue("Expected fast model for voice polish: $voiceBody", voiceBody.contains("\"model\":\"cheap-flash-model\""))
+
+        // 3. Tone rewrite -> SMART primary model
+        awaitStream(
+            backend,
+            AiTaskRequest.Rewrite(
+                context = AiEditorContext(AppScene.EMAIL, "", ""),
+                clientRequestId = "tier-3",
+                selectedText = "明天不行",
+                action = RewriteAction.TONE,
+                tonePreset = TonePreset.POLITE,
+            ),
+        )
+        val toneBody = server.takeRequest(1, TimeUnit.SECONDS)!!.body.readUtf8()
+        assertTrue("Expected primary model for tone rewrite: $toneBody", toneBody.contains("\"model\":\"smart-pro-model\""))
+
+        // 4. Multi-turn AskSilan -> SMART primary model + native messages[] history
+        awaitStream(
+            backend,
+            AiTaskRequest.AskSilan(
+                context = AiEditorContext(AppScene.CHAT, "", ""),
+                clientRequestId = "tier-4",
+                instruction = "改成英文",
+                conversationHistory = listOf(
+                    AskChatTurn(AskChatRole.USER, "帮我约周四下午"),
+                    AskChatTurn(AskChatRole.ASSISTANT, "周四下午方便吗？"),
+                ),
+            ),
+        )
+        val askBody = server.takeRequest(1, TimeUnit.SECONDS)!!.body.readUtf8()
+        assertTrue("Expected primary model for ask_silan: $askBody", askBody.contains("\"model\":\"smart-pro-model\""))
+        assertTrue(askBody.contains("\"role\":\"user\",\"content\":\"帮我约周四下午\""))
+        assertTrue(askBody.contains("\"role\":\"assistant\",\"content\":\"周四下午方便吗？\""))
+    }
 }

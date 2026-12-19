@@ -84,12 +84,17 @@ data class AiEndpointConfig(
     val model: String,
     val apiKey: String,
     val completionEnabled: Boolean = true,
+    /** Optional lighter/cheaper model for fast tasks (complete, voice polish, simple rewrite). */
+    val fastModel: String = "",
 ) {
     val effectiveThinkingMode: ThinkingMode
         get() = AiPrefs.resolveThinkingMode(baseUrl = baseUrl, configured = preset.thinkingMode)
 
+    fun modelForTier(tier: AiModelTier): String =
+        if (tier == AiModelTier.FAST && fastModel.isNotBlank()) fastModel.trim() else model
+
     override fun toString(): String =
-        "AiEndpointConfig(preset=${preset.id}, baseUrl=$baseUrl, model=$model, hasKey=${apiKey.isNotEmpty()}, completionEnabled=$completionEnabled)"
+        "AiEndpointConfig(preset=${preset.id}, baseUrl=$baseUrl, model=$model, fastModel=$fastModel, hasKey=${apiKey.isNotEmpty()}, completionEnabled=$completionEnabled)"
 }
 
 /**
@@ -101,6 +106,7 @@ object AiPrefs {
     const val KEY_PRESET_ID = "preset_id"
     const val KEY_BASE_URL = "base_url"
     const val KEY_MODEL = "model"
+    const val KEY_FAST_MODEL = "fast_model"
     const val KEY_COMPLETION_ENABLED = "completion_enabled"
     const val KEY_COMPLETION_DAILY_LIMIT = "completion_daily_limit"
     const val KEY_COMPLETION_DAILY_DATE = "completion_daily_date"
@@ -124,6 +130,9 @@ object AiPrefs {
         val saved = sp.getString(KEY_MODEL, null)
         return saved ?: preset(context).defaultModel
     }
+
+    fun fastModel(context: Context): String =
+        prefs(context).getString(KEY_FAST_MODEL, null).orEmpty()
 
     /** Enabled by default once an API key is configured; takes effect in Task 3. */
     fun isCompletionEnabled(context: Context): Boolean =
@@ -155,11 +164,13 @@ object AiPrefs {
         preset: AiProviderPreset,
         baseUrl: String,
         model: String,
+        fastModel: String = fastModel(context),
     ) {
         prefs(context).edit()
             .putString(KEY_PRESET_ID, preset.id)
             .putString(KEY_BASE_URL, baseUrl.trim())
             .putString(KEY_MODEL, model.trim())
+            .putString(KEY_FAST_MODEL, fastModel.trim())
             .apply()
     }
 
@@ -181,6 +192,7 @@ object AiPrefs {
             model = modelName,
             apiKey = key,
             completionEnabled = isCompletionEnabled(context),
+            fastModel = fastModel(context).trim(),
         )
     }
 

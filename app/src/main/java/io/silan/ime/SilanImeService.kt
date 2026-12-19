@@ -17,6 +17,7 @@ import android.view.KeyCharacterMap
 import android.view.KeyEvent
 import android.view.View
 import android.view.WindowInsets
+import android.view.WindowManager
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.ExtractedTextRequest
 import android.view.inputmethod.InputConnection
@@ -122,6 +123,8 @@ class SilanImeService : InputMethodService() {
     private var deletePopupOverlay: CandidateDeletePopupOverlay? = null
     private var pendingDeleteAnchor: KeyRect? = null
     private var contentColumn: LinearLayout? = null
+    private var inputRootView: FrameLayout? = null
+    private var voiceKeepScreenOnActive: Boolean = false
     private lateinit var feedback: FeedbackController
     private lateinit var telemetry: TelemetryStore
     private lateinit var perf: PerfTracker
@@ -314,6 +317,13 @@ class SilanImeService : InputMethodService() {
                 typingAccumulator.recordAiInteraction(TypingEventKind.AI_ASK, draft, meta)
             },
             appNameProvider = ::resolveCurrentAppNameForSilan,
+            onCopyText = { text ->
+                runCatching {
+                    val cm = getSystemService(CLIPBOARD_SERVICE) as? ClipboardManager ?: return@runCatching false
+                    cm.setPrimaryClip(ClipData.newPlainText("Silan", text))
+                    true
+                }.getOrDefault(false)
+            },
             onStateChanged = ::applyAskSilanUiState,
         )
         rewriteController = RewriteController(
@@ -445,6 +455,7 @@ class SilanImeService : InputMethodService() {
             nextWordController.onInputViewFinished()
         }
         voiceController.onInputViewFinished()
+        updateVoiceKeepScreenOn(false)
         askSilanController.onInputViewFinished()
         rewriteController.onInputViewFinished()
         completionController.onInputViewFinished()
@@ -665,6 +676,9 @@ class SilanImeService : InputMethodService() {
                     onVoiceConfirmModelDownload = { voiceController.onConfirmModelDownload() },
                     onVoiceCancelModelDownload = { voiceController.onCancelModelDownload() },
                     onVoiceDismissPrompt = { voiceController.onDismissPrompt() },
+                    onNewConversation = { askSilanController.startNewConversation() },
+                    onBackfillMessage = { msgId -> askSilanController.applyBackfill(messageId = msgId) },
+                    onCopyMessage = { msgId -> askSilanController.copyMessage(msgId) },
                 ).apply {
                     layoutSpec = s
                     zhMode = zh
@@ -740,7 +754,7 @@ class SilanImeService : InputMethodService() {
         bar.setCandidateNotice(candidateDeleteController.activeNotice)
         syncIdleToolbarState()
         syncVoiceViews(voiceController.state)
-        return FrameLayout(this).apply {
+        val root = FrameLayout(this).apply {
             clipChildren = false
             clipToPadding = false
             addView(
@@ -765,6 +779,9 @@ class SilanImeService : InputMethodService() {
                 ),
             )
         }
+        inputRootView = root
+        updateVoiceKeepScreenOn(voiceController.state.shouldKeepScreenOn)
+        return root
     }
 
     override fun onEvaluateFullscreenMode(): Boolean = false
@@ -1102,6 +1119,7 @@ class SilanImeService : InputMethodService() {
         candidateDeleteController.reset()
         nextWordController.onInputViewFinished()
         voiceController.onInputViewFinished()
+        updateVoiceKeepScreenOn(false)
         askSilanController.onInputViewFinished()
         rewriteController.onInputViewFinished()
         completionController.onInputViewFinished()
@@ -1134,6 +1152,7 @@ class SilanImeService : InputMethodService() {
     override fun onWindowHidden() {
         super.onWindowHidden()
         voiceController.onInputViewFinished()
+        updateVoiceKeepScreenOn(false)
     }
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
@@ -1383,6 +1402,20 @@ class SilanImeService : InputMethodService() {
     private fun syncVoiceViews(state: VoiceUiState) {
         keyboard?.inputBlocked = state.blocksKeyboardTouch
         bar?.setVoiceUiState(state)
+        updateVoiceKeepScreenOn(state.shouldKeepScreenOn)
+    }
+
+    private fun updateVoiceKeepScreenOn(keepOn: Boolean) {
+        inputRootView?.keepScreenOn = keepOn
+        val imeWindow = window?.window
+        if (imeWindow != null) {
+            if (keepOn) {
+                imeWindow.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            } else {
+                imeWindow.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            }
+        }
+        voiceKeepScreenOnActive = keepOn
     }
 
     private fun createAskSilanEditorBridge(): AskSilanEditorBridge = object : AskSilanEditorBridge {

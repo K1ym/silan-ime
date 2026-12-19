@@ -1,0 +1,65 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Frameless Canon C-B Cobalt Glass symbol for light surfaces (exact silan-quarter-glass.svg palette). -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="24dp"
+    android:height="23dp"
+    android:viewportWidth="608"
+    android:viewportHeight="580">
+    <group
+        android:translateX="-296"
+        android:translateY="-324">
+        <path android:pathData="M303.9,896 A169.92,169.92 0 0,1 347.96,768.09 A115.2,115.2 0 0,0 377.44,677.35 A169.92,169.92 0 0,1 690.23,567.93 L823.75,780.81 A135.98,135.98 0 0,0 760.02,896 Z">
+            <aapt:attr name="android:fillColor">
+                <gradient
+                    android:endX="812.8"
+                    android:endY="904"
+                    android:startX="387.2"
+                    android:startY="324"
+                    android:type="linear">
+                    <item
+                        android:color="#CC5B98EE"
+                        android:offset="0.0" />
+                    <item
+                        android:color="#E02F5FA8"
+                        android:offset="0.52" />
+                    <item
+                        android:color="#D61D4487"
+                        android:offset="1.0" />
+                </gradient>
+            </aapt:attr>
+        </path>
+        <path
+            android:pathData="M303.9,896 A169.92,169.92 0 0,1 347.96,768.09 A115.2,115.2 0 0,0 377.44,677.35 A169.92,169.92 0 0,1 690.23,567.93 L823.75,780.81"
+            android:strokeAlpha="0.70"
+            android:strokeColor="#FFD4ECFF"
+            android:strokeLineCap="round"
+            android:strokeWidth="11" />
+        <path android:pathData="M896,345.6 A115.2,115.2 0 0,1 848.29,335.26 A169.92,169.92 0 0,0 647.57,598.92 L808.77,791.69 A135.98,135.98 0 0,1 896,760.02 Z">
+            <aapt:attr name="android:fillColor">
+                <gradient
+                    android:endX="843.2"
+                    android:endY="904"
+                    android:startX="356.8"
+                    android:startY="324"
+                    android:type="linear">
+                    <item
+                        android:color="#D176B4FA"
+                        android:offset="0.0" />
+                    <item
+                        android:color="#E0366FC4"
+                        android:offset="0.52" />
+                    <item
+                        android:color="#D6224D94"
+                        android:offset="1.0" />
+                </gradient>
+            </aapt:attr>
+        </path>
+        <path
+            android:pathData="M896,345.6 A115.2,115.2 0 0,1 848.29,335.26 A169.92,169.92 0 0,0 647.57,598.92 L808.77,791.69"
+            android:strokeAlpha="0.90"
+            android:strokeColor="#FFFFFFFF"
+            android:strokeLineCap="round"
+            android:strokeWidth="12" />
+    </group>
+</vector>

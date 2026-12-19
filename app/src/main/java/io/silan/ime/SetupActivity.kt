@@ -123,6 +123,7 @@ class SetupActivity : Activity() {
     private var aiApiKeyInput: EditText? = null
     private var aiBaseUrlInput: EditText? = null
     private var aiModelInput: EditText? = null
+    private var aiFastModelInput: EditText? = null
     private var aiTestButton: Button? = null
     private var aiClearKeyButton: Button? = null
     private var aiTestStatus: TextView? = null
@@ -1026,7 +1027,7 @@ class SetupActivity : Activity() {
         }
 
         val sectionDesc = TextView(this).apply {
-            text = "配置 API 密钥后开启改写、补全与叫 Silan；留空则键盘不显示任何 AI 功能"
+            text = "独立模式或配对离线时的备用接口；已配对 Silan 后端时由服务端按任务自动路由模型"
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
             typeface = ImeTypefaces.regular
             setTextColor(palette.hintInk)
@@ -1095,7 +1096,7 @@ class SetupActivity : Activity() {
             hint = MODEL_HINT,
             inputTypeFlags = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS,
             initialText = AiPrefs.model(this),
-            imeAction = EditorInfo.IME_ACTION_DONE,
+            imeAction = EditorInfo.IME_ACTION_NEXT,
         )
         aiModelInput = modelInput
 
@@ -1104,7 +1105,23 @@ class SetupActivity : Activity() {
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
             typeface = ImeTypefaces.medium
             setTextColor(palette.accent)
-            setOnClickListener { fetchModelList() }
+            setOnClickListener { fetchModelList(forFastModel = false) }
+        }
+
+        val fastModelInput = styledInput(
+            hint = "留空则统一使用主模型（填小模型可提速省费）",
+            inputTypeFlags = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS,
+            initialText = AiPrefs.fastModel(this),
+            imeAction = EditorInfo.IME_ACTION_DONE,
+        )
+        aiFastModelInput = fastModelInput
+
+        val fetchFastModelsLabel = TextView(this).apply {
+            text = "从列表选择"
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            typeface = ImeTypefaces.medium
+            setTextColor(palette.accent)
+            setOnClickListener { fetchModelList(forFastModel = true) }
         }
 
         val testBtn = Button(this).apply {
@@ -1237,8 +1254,11 @@ class SetupActivity : Activity() {
             addView(fieldLabel("Base URL"), marginBottomLp(dp(5f)))
             addView(baseUrlInput, marginBottomLp(dp(12f)))
 
-            addView(fieldLabel("模型", trailing = fetchModelsLabel), marginBottomLp(dp(5f)))
+            addView(fieldLabel("主模型（多轮对话 / 换语气）", trailing = fetchModelsLabel), marginBottomLp(dp(5f)))
             addView(modelInput, marginBottomLp(dp(12f)))
+
+            addView(fieldLabel("轻量模型（可选 · 翻译 / 补全 / 语音润色）", trailing = fetchFastModelsLabel), marginBottomLp(dp(5f)))
+            addView(fastModelInput, marginBottomLp(dp(12f)))
 
             addView(
                 actionsRow,
@@ -1283,6 +1303,7 @@ class SetupActivity : Activity() {
         if (preset != AiProviderPreset.CUSTOM) {
             aiBaseUrlInput?.setText(preset.defaultBaseUrl)
             aiModelInput?.setText("")
+            aiFastModelInput?.setText("")
         } else {
             val currentUrl = aiBaseUrlInput?.text?.toString()?.trim().orEmpty()
             val isKnownPresetUrl = AiProviderPreset.entries.any {
@@ -1291,6 +1312,7 @@ class SetupActivity : Activity() {
             if (isKnownPresetUrl) {
                 aiBaseUrlInput?.setText("")
                 aiModelInput?.setText("")
+                aiFastModelInput?.setText("")
             }
         }
         persistAiInputs(clearBlankKey = false)
@@ -1300,7 +1322,8 @@ class SetupActivity : Activity() {
     private fun persistAiInputs(clearBlankKey: Boolean): Boolean {
         val baseUrl = aiBaseUrlInput?.text?.toString()?.trim() ?: return true
         val model = aiModelInput?.text?.toString()?.trim() ?: return true
-        AiPrefs.saveEndpoint(this, selectedPreset, baseUrl, model)
+        val fastModel = aiFastModelInput?.text?.toString()?.trim().orEmpty()
+        AiPrefs.saveEndpoint(this, selectedPreset, baseUrl, model, fastModel)
 
         val typedKey = aiApiKeyInput?.text?.toString()?.trim().orEmpty()
         var savedOk = true
@@ -1329,6 +1352,7 @@ class SetupActivity : Activity() {
     private fun runAiConnectionTest() {
         val baseUrl = aiBaseUrlInput?.text?.toString()?.trim().orEmpty()
         val model = aiModelInput?.text?.toString()?.trim().orEmpty()
+        val fastModel = aiFastModelInput?.text?.toString()?.trim().orEmpty()
         val typedKey = aiApiKeyInput?.text?.toString()?.trim().orEmpty()
 
         if (!AiPrefs.isValidEndpointUrl(baseUrl)) {
@@ -1363,7 +1387,7 @@ class SetupActivity : Activity() {
             existing
         }
 
-        AiPrefs.saveEndpoint(this, selectedPreset, baseUrl, model)
+        AiPrefs.saveEndpoint(this, selectedPreset, baseUrl, model, fastModel)
         syncAiConfiguredUi()
 
         activeHealthCheck?.cancel()
@@ -1376,6 +1400,7 @@ class SetupActivity : Activity() {
             model = model,
             apiKey = effectiveKey,
             completionEnabled = AiPrefs.isCompletionEnabled(this),
+            fastModel = fastModel,
         )
         val backend = OpenAiCompatBackend(
             config = config,
@@ -1406,7 +1431,7 @@ class SetupActivity : Activity() {
         }
     }
 
-    private fun fetchModelList() {
+    private fun fetchModelList(forFastModel: Boolean = false) {
         val baseUrl = aiBaseUrlInput?.text?.toString()?.trim().orEmpty()
         if (!AiPrefs.isValidEndpointUrl(baseUrl)) {
             showTestStatus("先填写接口地址", StatusTone.ERROR)
@@ -1430,7 +1455,7 @@ class SetupActivity : Activity() {
                             showTestStatus("这个接口没有返回模型列表，请手动填写模型名", StatusTone.NEUTRAL)
                         } else {
                             aiTestStatus?.visibility = View.GONE
-                            showModelPickerDialog(models)
+                            showModelPickerDialog(models, forFastModel = forFastModel)
                         }
                     },
                     onFailure = { err ->
@@ -1446,17 +1471,18 @@ class SetupActivity : Activity() {
         }
     }
 
-    private fun showModelPickerDialog(models: List<String>) {
-        val current = aiModelInput?.text?.toString()?.trim().orEmpty()
+    private fun showModelPickerDialog(models: List<String>, forFastModel: Boolean = false) {
+        val targetInput = if (forFastModel) aiFastModelInput else aiModelInput
+        val current = targetInput?.text?.toString()?.trim().orEmpty()
         val themeRes = if (isDarkTheme) {
             android.R.style.Theme_Material_Dialog_Alert
         } else {
             android.R.style.Theme_Material_Light_Dialog_Alert
         }
         AlertDialog.Builder(this, themeRes)
-            .setTitle("选择模型")
+            .setTitle(if (forFastModel) "选择轻量模型" else "选择主模型")
             .setSingleChoiceItems(models.toTypedArray(), models.indexOf(current)) { dialog, which ->
-                aiModelInput?.setText(models[which])
+                targetInput?.setText(models[which])
                 persistAiInputs(clearBlankKey = false)
                 dialog.dismiss()
             }

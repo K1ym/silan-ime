@@ -9,6 +9,8 @@ import app.cash.paparazzi.Paparazzi
 import com.android.ide.common.rendering.api.SessionParams
 import io.silan.ime.ai.AppScene
 import io.silan.ime.ai.AskBackfillMode
+import io.silan.ime.ai.AskChatMessage
+import io.silan.ime.ai.AskChatRole
 import io.silan.ime.ai.AskFieldMode
 import io.silan.ime.ai.AskSilanBarState
 import io.silan.ime.ai.AskSilanController
@@ -31,6 +33,7 @@ enum class AskSilanSnapshotCase(val id: String) {
     INSTRUCTION_TYPING("instruction_typing"),
     DRAFT_READY("draft_ready"),
     DRAFT_WITH_CITATIONS("draft_with_citations"),
+    MULTI_TURN_CHAT("multi_turn_chat"),
     MENU_CLIPBOARD_QUOTED("menu_clipboard_quoted"),
     SETUP_PROMPT("setup_prompt"),
     ;
@@ -69,6 +72,7 @@ class AskSilanScreenshotTest(
                 AskSilanSnapshotCase.INSTRUCTION_TYPING,
                 AskSilanSnapshotCase.DRAFT_READY,
                 AskSilanSnapshotCase.DRAFT_WITH_CITATIONS,
+                AskSilanSnapshotCase.MULTI_TURN_CHAT,
             )
             for (formFactor in listOf(BoardFormFactor.PHONE_PORTRAIT, BoardFormFactor.TABLET_LANDSCAPE)) {
                 for (theme in BoardTheme.entries) {
@@ -323,6 +327,47 @@ private fun buildAskSilanRig(
                         "偏好：敲定时间时直接给出可用时段",
                     ),
                     backfillMode = AskBackfillMode.INSERT,
+                ),
+            )
+        }
+        AskSilanSnapshotCase.MULTI_TURN_CHAT -> {
+            bar.visibility = View.GONE
+            keyboard.visibility = View.GONE
+            panel.visibility = View.VISIBLE
+            panel.render(
+                AskSilanPanelState.Visible(
+                    stage = AskSilanPanelState.Visible.Stage.READY,
+                    scene = AppScene.CHAT,
+                    fieldMode = AskFieldMode.EMPTY,
+                    contextPreview = "当前：聊天 · 空白输入框",
+                    clipboardAvailable = false,
+                    activeInstruction = "口语一点，顺便带一句英文",
+                    drafts = listOf("周四四点半之后我都有空，到时一起过方案！See you at 4:30 PM on Thursday."),
+                    currentDraftIndex = 0,
+                    backfillMode = AskBackfillMode.INSERT,
+                    messages = listOf(
+                        AskChatMessage(
+                            id = 1L,
+                            role = AskChatRole.USER,
+                            text = "帮我回他周四四点半以后可以",
+                        ),
+                        AskChatMessage(
+                            id = 2L,
+                            role = AskChatRole.ASSISTANT,
+                            text = "周四可以的，四点半之后我方便过方案。",
+                            citations = listOf("日程：周四 14:00–15:30 产品周会"),
+                        ),
+                        AskChatMessage(
+                            id = 3L,
+                            role = AskChatRole.USER,
+                            text = "口语一点，顺便带一句英文",
+                        ),
+                        AskChatMessage(
+                            id = 4L,
+                            role = AskChatRole.ASSISTANT,
+                            text = "周四四点半之后我都有空，到时一起过方案！See you at 4:30 PM on Thursday.",
+                        ),
+                    ),
                 ),
             )
         }

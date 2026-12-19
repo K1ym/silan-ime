@@ -671,7 +671,9 @@ class SilanPairedBackend(
         private const val REWRITE_MIN_TOKENS = 128
         private const val REWRITE_MAX_TOKENS = 1024
         private const val COMPLETE_MAX_TOKENS = 32
-        private const val ASK_MAX_TOKENS = 256
+        private const val ASK_MAX_TOKENS = 512
+        private const val ASK_HISTORY_MAX_TURNS = 10
+        private const val ASK_HISTORY_MAX_CHARS = 3_200
         private const val VOICE_POLISH_MIN_TOKENS = 128
         private const val VOICE_POLISH_MAX_TOKENS = 4096
 
@@ -860,7 +862,20 @@ class SilanPairedBackend(
                         ?.trim()
                         ?.takeIf { it.isNotEmpty() }
                         ?.let { truncateSafely(it, EditorSensitivity.MAX_SELECTED_TEXT_CHARS) }
+                    val history = PromptBuilder.trimConversationHistory(
+                        history = request.conversationHistory,
+                        maxTurns = ASK_HISTORY_MAX_TURNS,
+                        maxTotalChars = ASK_HISTORY_MAX_CHARS,
+                    )
                     val input = buildString {
+                        if (history.isNotEmpty()) {
+                            append("对话历史（请结合上下文继续回复）：\n")
+                            for (turn in history) {
+                                val speaker = if (turn.role == AskChatRole.USER) "用户" else "Silan"
+                                append(speaker).append("：").append(turn.text).append('\n')
+                            }
+                            append("当前消息：\n")
+                        }
                         append(instruction)
                         if (draftCombined.isNotEmpty()) {
                             append("\n当前草稿：\n").append(draftCombined)

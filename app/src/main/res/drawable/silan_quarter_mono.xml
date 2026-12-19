@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Silan Canon C-B monochrome frameless quarter forget-me-not (exact silan-quarter-mono.svg). -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="20dp"
+    android:height="19dp"
+    android:viewportWidth="608"
+    android:viewportHeight="580">
+    <group
+        android:translateX="-296"
+        android:translateY="-324">
+        <path
+            android:fillAlpha="0.62"
+            android:fillColor="#FFFFFFFF"
+            android:pathData="M303.9,896 A169.92,169.92 0 0,1 347.96,768.09 A115.2,115.2 0 0,0 377.44,677.35 A169.92,169.92 0 0,1 690.23,567.93 L823.75,780.81 A135.98,135.98 0 0,0 760.02,896 Z" />
+        <path
+            android:fillColor="#FFFFFFFF"
+            android:pathData="M896,345.6 A115.2,115.2 0 0,1 848.29,335.26 A169.92,169.92 0 0,0 647.57,598.92 L808.77,791.69 A135.98,135.98 0 0,1 896,760.02 Z" />
+    </group>
+</vector>
