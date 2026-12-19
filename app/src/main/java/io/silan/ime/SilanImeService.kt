@@ -125,6 +125,7 @@ class SilanImeService : InputMethodService() {
     private var contentColumn: LinearLayout? = null
     private var inputRootView: FrameLayout? = null
     private var voiceKeepScreenOnActive: Boolean = false
+    private var lastAppliedLayoutSpec: KeyboardLayoutSpec? = null
     private lateinit var feedback: FeedbackController
     private lateinit var telemetry: TelemetryStore
     private lateinit var perf: PerfTracker
@@ -480,6 +481,7 @@ class SilanImeService : InputMethodService() {
         val palette = Palette.of(this)
         val density = resources.displayMetrics.density
         val spec = currentLayoutSpec(resources.configuration)
+        lastAppliedLayoutSpec = spec
         topOverflowPx = (FeelDimens.PREVIEW_TOP_OVERFLOW_DP * density).toInt()
         bottomPadPx = (spec.bottomPadDp * density).toInt()
         val bar = CandidateBar(
@@ -805,6 +807,7 @@ class SilanImeService : InputMethodService() {
         }
         val kb = keyboard ?: return
         val spec = currentLayoutSpec(resources.configuration)
+        lastAppliedLayoutSpec = spec
         if (kb.layoutSpec == spec) return
         popupOverlay?.clearAll()
         candidateDeleteController.dismissPopup()
@@ -815,9 +818,15 @@ class SilanImeService : InputMethodService() {
     private fun applyLayoutSpec(config: Configuration) {
         val density = resources.displayMetrics.density
         val spec = currentLayoutSpec(config)
-        bottomPadPx = (spec.bottomPadDp * density).toInt()
+        val nextBottomPadPx = (spec.bottomPadDp * density).toInt()
         popupOverlay?.clearAll()
         candidateDeleteController.dismissPopup()
+        if (spec == lastAppliedLayoutSpec && bottomPadPx == nextBottomPadPx) {
+            applyBottomPadding()
+            return
+        }
+        lastAppliedLayoutSpec = spec
+        bottomPadPx = nextBottomPadPx
         keyboard?.layoutSpec = spec
         panelHost?.applyLayoutSpec(spec)
         bar?.let { b ->
@@ -957,7 +966,23 @@ class SilanImeService : InputMethodService() {
         aiConfigured = AiBackendProvider.isConfigured(this)
         val signal = EditorSignal.from(info)
         currentEditorSignal = signal
-        capturePrimaryClip(isResync = true)
+        // Defer ClipboardManager IPC resync off the onStartInputView frame to eliminate 20-50ms jank spikes.
+        mainHandler.post {
+            if (currentEditorSignal == signal && !composing) {
+                val prevNewestId = if (clipboardPrefs.isEnabled()) clipboardStore.newestEntry()?.id else null
+                capturePrimaryClip(isResync = true)
+                val nextNewest = if (clipboardPrefs.isEnabled()) clipboardStore.newestEntry() else null
+                if (nextNewest != null && nextNewest.id != prevNewestId) {
+                    quickPasteController.onKeyboardOpened(
+                        newestEntry = nextNewest,
+                        aiConfigured = aiConfigured,
+                        editorAllowsAi = RewriteController.isRewriteAllowed(signal),
+                        uiIsZh = isUiChinese(),
+                        restarting = restarting,
+                    )
+                }
+            }
+        }
         quickPasteController.onKeyboardOpened(
             newestEntry = if (clipboardPrefs.isEnabled()) clipboardStore.newestEntry() else null,
             aiConfigured = aiConfigured,
@@ -2457,7 +2482,9 @@ class SilanImeService : InputMethodService() {
             "space" -> if (composing) {
                 lastSpaceCommitMs = null
                 lastSpaceCursorPos = -1
-                rimeKey(Keysym.SPACE)
+                if (rimeKey(Keysym.SPACE)) {
+                    telemetry.recordCandidatePick(0, fromGrid = false)
+                }
             } else {
                 nextWordController.onDirectInputOrSpace()
                 clearEnglishSuggestions(updateBar = true)
@@ -2729,12 +2756,14 @@ class SilanImeService : InputMethodService() {
         }
     }
 
-    private fun rimeKey(keysym: Int) {
-        if (!RimeEngine.ready) return
+    /** Sends [keysym] to Rime and returns `true` when it produced a committed text output. */
+    private fun rimeKey(keysym: Int): Boolean {
+        if (!RimeEngine.ready) return false
         val t0 = System.nanoTime()
         val snap = Rime.processKeySnapshot(keysym, 0)
         telemetry.recordRimeJniNanos(System.nanoTime() - t0)
         applyRimeSnapshot(snap, refreshUi = false)
+        return snap.committed != null
     }
 
     /** Pulls Rime's committed text and composition in one atomic JNI call. */

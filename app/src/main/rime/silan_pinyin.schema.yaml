@@ -65,6 +65,13 @@ speller:
     - derive/un$/uen/
     - derive/ui$/uei/
     - derive/iu$/iou/
+    # 零冲突高频手误容错（仅匹配普通话中绝不存在的拼写，避免污染精准音节）
+    - derive/([aeiou])ng$/$1gn/
+    - derive/([aeiou])ng$/$1mg/
+    - derive/ao$/oa/
+    - derive/([iu])a(o|ng?)$/a$1$2/
+    - derive/^you$/yiu/
+    - derive/^you$/yuo/
 
 translator:
   dictionary: silan_pinyin
@@ -74,6 +81,7 @@ translator:
   enable_sentence: true
   enable_encoder: true
   encode_commit_history: true
+  enable_correction: true
   max_phrase_length: 7
   initial_quality: 1.2
   preedit_format:

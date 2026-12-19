@@ -66,21 +66,22 @@ data class AiTimeoutPolicy(
             totalMs = 10_000L,
         )
 
-        // Paired Silan proxy timeout budgets (pairing-and-data.md §2.3): preserve direct-API feel
-        // with a small RTT buffer for Tailscale / Silan Connect tunnels on tight-budget tasks.
+        // Paired Silan proxy timeout budgets: account for tunnel RTT and non-blocking async
+        // execution when the user's Silan server runs a primary/strong model (real TTFT ~2.4–3.5s).
+        // Complete cancels in 0ms on any keystroke; VoicePolish allows instant "用原话" fallback.
         val SILAN_REWRITE = REWRITE
         val SILAN_COMPLETE = AiTimeoutPolicy(
-            connectMs = 2_000L,
-            ttftMs = 1_500L,
-            chunkReadMs = 1_000L,
-            totalMs = 2_400L,
+            connectMs = 2_500L,
+            ttftMs = 4_500L,
+            chunkReadMs = 1_500L,
+            totalMs = 6_500L,
         )
         val SILAN_ASK_SILAN = ASK_SILAN
         val SILAN_VOICE_POLISH = AiTimeoutPolicy(
             connectMs = 2_500L,
-            ttftMs = 2_600L,
-            chunkReadMs = 2_000L,
-            totalMs = 5_000L,
+            ttftMs = 6_500L,
+            chunkReadMs = 3_000L,
+            totalMs = 12_000L,
         )
         val SILAN_HEALTH_CHECK = AiTimeoutPolicy(
             connectMs = 2_500L,
@@ -96,9 +97,9 @@ data class AiTimeoutPolicy(
         const val VOICE_POLISH_MAX_TTFT_MS = 8_000L
         const val VOICE_POLISH_MAX_CHUNK_READ_MS = 5_000L
         const val VOICE_POLISH_MAX_TOTAL_MS = 35_000L
-        const val SILAN_VOICE_POLISH_MAX_TTFT_MS = 9_000L
-        const val SILAN_VOICE_POLISH_MAX_CHUNK_READ_MS = 5_000L
-        const val SILAN_VOICE_POLISH_MAX_TOTAL_MS = 38_000L
+        const val SILAN_VOICE_POLISH_MAX_TTFT_MS = 14_000L
+        const val SILAN_VOICE_POLISH_MAX_CHUNK_READ_MS = 6_000L
+        const val SILAN_VOICE_POLISH_MAX_TOTAL_MS = 45_000L
 
         /**
          * Scales the voice polish timeout budget with transcript length so long 3-minute

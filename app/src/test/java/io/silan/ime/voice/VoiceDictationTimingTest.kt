@@ -117,5 +117,9 @@ class VoiceDictationTimingTest {
         assertEquals(AiTimeoutPolicy.SILAN_VOICE_POLISH_MAX_TTFT_MS, clampedSilan.ttftMs)
         assertEquals(AiTimeoutPolicy.SILAN_VOICE_POLISH_MAX_CHUNK_READ_MS, clampedSilan.chunkReadMs)
         assertEquals(AiTimeoutPolicy.SILAN_VOICE_POLISH_MAX_TOTAL_MS, clampedSilan.totalMs)
+
+        // Paired Silan backend timeouts allow realistic tunnel + primary-model TTFT headroom.
+        assertTrue(AiTimeoutPolicy.SILAN_COMPLETE.ttftMs >= 4_000L)
+        assertTrue(AiTimeoutPolicy.SILAN_VOICE_POLISH.ttftMs >= 6_000L)
     }
 }
