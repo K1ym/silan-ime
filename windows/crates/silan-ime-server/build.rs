@@ -29,4 +29,15 @@ fn main() {
 }
 
 #[cfg(not(target_os = "windows"))]
-fn main() {}
+fn main() {
+    println!("cargo:rerun-if-env-changed=SILAN_WIN_RES_FILE");
+    let target_os = std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
+    if target_os == "windows" {
+        if let Ok(res_path) = std::env::var("SILAN_WIN_RES_FILE") {
+            if !res_path.is_empty() && std::path::Path::new(&res_path).is_file() {
+                println!("cargo:rerun-if-changed={res_path}");
+                println!("cargo:rustc-link-arg-bins={res_path}");
+            }
+        }
+    }
+}

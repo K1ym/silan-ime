@@ -23,5 +23,5 @@ if %errorlevel% neq 0 (
 echo [Silan IME] Starting silan_ime_server.exe...
 start "" "%~dp0silan_ime_server.exe"
 
-echo [Silan IME] Done! Press Win+Space to switch to "Silan 输入法".
+echo [Silan IME] Done! Press Win+Space to switch to "Silan IME".
 pause

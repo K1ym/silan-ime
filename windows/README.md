@@ -7,10 +7,14 @@ Silan 输入法 Windows 版采用经典双进程 TSF 架构（类似小狼毫 We
 
 ## 安装方式
 
-1. **推荐（安装程序）**：运行 `SilanIME-Setup-v*-win64.exe`（需要管理员权限以注册 TSF 组件）。安装完成后按 `Win + Space` 切换到 **Silan 输入法**。
-2. **便携版（ZIP）**：解压到固定目录（不要放到临时目录），右键以管理员身份运行 `install-portable.bat`；卸载时运行 `uninstall-portable.bat`。
+1. **安装程序（Inno Setup）**：如使用 `SilanIME-Setup-v*-win64.exe`，双击按引导安装即可自动注册 TSF 文本服务、配置开机自启并启动后台服务。
+2. **一键安装包（ZIP，推荐）**：解压 `SilanIME-v*-win64.zip` 后，直接双击 **`install.bat`**（会自动请求管理员 UAC 权限，将全部文件复制到 `C:\Program Files\SilanIME`，注册 `silan_tsf.dll`，配置开机自启并启动后台服务）。卸载请双击 **`uninstall.bat`**。
+3. **绿色原地注册**：如希望保留在自定义目录，右键以管理员身份运行 `install-portable.bat`；卸载运行 `uninstall-portable.bat`。
 
-> 提示：当前测试版安装包尚未购买商业 EV 代码签名证书，首次运行可能出现 Windows SmartScreen 提示，点击「更多信息 → 仍要运行」即可。
+> 提示：
+> - 首次启动后台服务时如未携带预编译词库，`librime` 会在后台自动编译全拼/双拼词库（约 5–8 秒，仅首次），随后即可瞬时响应。
+> - 安装完成后按 `Win + Space` 切换到 **Silan 输入法**。
+> - 当前版本暂未配置商业 EV 代码签名证书，如 Windows SmartScreen 弹出提示，点击「更多信息 → 仍要运行」即可。
 
 ## 常用快捷键
 

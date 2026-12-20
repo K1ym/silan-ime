@@ -310,8 +310,10 @@ impl RimeEngine {
             if let Some(init) = api_ref.initialize {
                 init(&mut traits);
             }
+            let needs_full_deploy = !prebuilt_path.join("silan_pinyin.table.bin").is_file()
+                && !staging_path.join("silan_pinyin.table.bin").is_file();
             if let Some(maint) = api_ref.start_maintenance {
-                if maint(0) != 0 {
+                if maint(if needs_full_deploy { 1 } else { 0 }) != 0 {
                     if let Some(join) = api_ref.join_maintenance_thread {
                         join();
                     }

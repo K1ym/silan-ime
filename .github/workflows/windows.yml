@@ -137,6 +137,8 @@ jobs:
           Copy-Item "windows/dist/librime-bin/*.dll" "$stage/"
           Copy-Item "windows/assets/silan.ico" "$stage/"
           Copy-Item "windows/README.md" "$stage/"
+          Copy-Item "windows/installer/install.bat" "$stage/"
+          Copy-Item "windows/installer/uninstall.bat" "$stage/"
           Copy-Item "windows/installer/install-portable.bat" "$stage/"
           Copy-Item "windows/installer/uninstall-portable.bat" "$stage/"
           Copy-Item -Recurse "windows/dist/rime_data" "$stage/rime_data"
