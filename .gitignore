@@ -8,6 +8,10 @@
 .plans/
 # Rust
 target/
+windows/dist/
+# Python
+__pycache__/
+*.pyc
 # Android / Gradle
 .gradle/
 build/

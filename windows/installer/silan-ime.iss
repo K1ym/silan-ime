@@ -1,0 +1,78 @@
+; Silan IME Windows x64 Installer Script (Inno Setup 6)
+; Compiles silan_tsf.dll (TSF COM Text Input Processor), silan_ime_server.exe,
+; librime v1.19.0, pre-deployed Silan dictionaries, and Silan brand icon into a single installer.
+
+#ifndef MyAppVersion
+  #define MyAppVersion "0.1.0"
+#endif
+
+#ifndef StageDir
+  #define StageDir "..\dist\stage"
+#endif
+
+#ifndef OutputDirPath
+  #define OutputDirPath "..\dist\release"
+#endif
+
+[Setup]
+AppId={{A7C4F912-6E31-4B5D-9E78-2B3C4D5E6F10}
+AppName=Silan IME
+AppVersion={#MyAppVersion}
+AppVerName=Silan IME {#MyAppVersion}
+AppPublisher=Silan
+AppPublisherURL=https://github.com/K1ym/silan-ime
+AppSupportURL=https://github.com/K1ym/silan-ime/issues
+DefaultDirName={autopf}\SilanIME
+DefaultGroupName=Silan IME
+DisableProgramGroupPage=yes
+ArchitecturesAllowed=x64compatible
+ArchitecturesInstallIn64BitMode=x64compatible
+PrivilegesRequired=admin
+OutputDir={#OutputDirPath}
+OutputBaseFilename=SilanIME-Setup-v{#MyAppVersion}-win64
+SetupIconFile=..\assets\silan.ico
+UninstallDisplayIcon={app}\silan.ico
+UninstallDisplayName=Silan IME ({#MyAppVersion})
+Compression=lzma2/ultra64
+SolidCompression=yes
+WizardStyle=modern
+CloseApplications=yes
+RestartApplications=no
+
+[Languages]
+Name: "english"; MessagesFile: "compiler:Default.isl"
+
+[Tasks]
+Name: "autostart"; Description: "Start Silan IME background service automatically on Windows sign-in"; Flags: checkedonce
+
+[Files]
+Source: "{#StageDir}\silan_tsf.dll"; DestDir: "{app}"; Flags: ignoreversion restartreplace uninsrestartdelete
+Source: "{#StageDir}\silan_ime_server.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#StageDir}\*.dll"; DestDir: "{app}"; Excludes: "silan_tsf.dll"; Flags: ignoreversion
+Source: "{#StageDir}\silan.ico"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#StageDir}\README.md"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#StageDir}\rime_data\*"; DestDir: "{app}\rime_data"; Flags: ignoreversion recursesubdirs createallsubdirs
+
+[Icons]
+Name: "{group}\Silan IME Server"; Filename: "{app}\silan_ime_server.exe"; IconFilename: "{app}\silan.ico"
+Name: "{group}\Uninstall Silan IME"; Filename: "{uninstallexe}"
+
+[Registry]
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "SilanIME"; ValueData: """{app}\silan_ime_server.exe"""; Tasks: autostart; Flags: uninsdeletevalue
+
+[Run]
+Filename: "{sys}\regsvr32.exe"; Parameters: "/s ""{app}\silan_tsf.dll"""; StatusMsg: "Registering Silan IME Text Service (TSF)..."; Flags: runhidden waituntilterminated
+Filename: "{app}\silan_ime_server.exe"; Description: "Launch Silan IME background service now"; Flags: nowait postinstall skipifsilent
+
+[UninstallRun]
+Filename: "{sys}\taskkill.exe"; Parameters: "/F /IM silan_ime_server.exe"; Flags: runhidden waituntilterminated; RunOnceId: "KillSilanServer"
+Filename: "{sys}\regsvr32.exe"; Parameters: "/u /s ""{app}\silan_tsf.dll"""; Flags: runhidden waituntilterminated; RunOnceId: "UnregSilanTsf"
+
+[Code]
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  ResultCode: Integer;
+begin
+  Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM silan_ime_server.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Result := '';
+end;

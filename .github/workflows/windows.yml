@@ -1,0 +1,227 @@
+name: windows
+
+on:
+  push:
+    branches: [main]
+    tags:
+      - "v*-windows*"
+  pull_request:
+    paths:
+      - "windows/**"
+      - "app/src/main/rime/**"
+      - "scripts/build-lexicon.py"
+      - ".github/workflows/windows.yml"
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Optional GitHub Release tag (e.g. v0.1.0-windows). Leave empty to only build artifacts."
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows-x64:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Determine release metadata
+        id: meta
+        run: |
+          $releaseTag = ""
+          if ("${{ github.ref_type }}" -eq "tag") {
+            $releaseTag = "${{ github.ref_name }}"
+          } elseif ("${{ inputs.release_tag }}" -ne "") {
+            $releaseTag = "${{ inputs.release_tag }}"
+          }
+
+          if ($releaseTag -ne "") {
+            $appVer = $releaseTag -replace '^v', '' -replace '-windows.*$', ''
+            if ([string]::IsNullOrWhiteSpace($appVer)) { $appVer = "0.1.0" }
+          } else {
+            $appVer = "0.1.0-dev"
+          }
+
+          "release_tag=$releaseTag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "app_version=$appVer" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          Write-Host "app_version=$appVer release_tag=$releaseTag"
+
+      - name: Setup Rust stable (MSVC x64)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: windows -> target
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Cache upstream lexicon sources
+        uses: actions/cache@v4
+        with:
+          path: third_party/lexicon-src
+          key: silan-lexicon-v1-f9aca0d3-a30ce79d-127336e9-16.0
+
+      - name: Download and verify librime v1.19.0 (Windows MSVC x64)
+        run: |
+          $url = "https://github.com/rime/librime/releases/download/1.19.0/rime-1.19.0-Windows-msvc-x64.7z"
+          $expectedSha = "bbe49f598d85f6877637ddc912eb2915cc9e0d3901cf0853d64296ae6606e124"
+          New-Item -ItemType Directory -Force -Path "windows/dist/librime-extract", "windows/dist/librime-bin" | Out-Null
+          $archive = "windows/dist/rime-1.19.0-Windows-msvc-x64.7z"
+          Invoke-WebRequest -Uri $url -OutFile $archive
+          $actualSha = (Get-FileHash -Path $archive -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actualSha -ne $expectedSha) {
+            throw "librime SHA-256 mismatch: expected=$expectedSha actual=$actualSha"
+          }
+          & 7z x $archive "-owindows/dist/librime-extract" -y | Out-Null
+
+          $allDlls = Get-ChildItem -Path "windows/dist/librime-extract" -Recurse -Filter "*.dll"
+          $deployer = Get-ChildItem -Path "windows/dist/librime-extract" -Recurse -Filter "rime_deployer.exe" | Select-Object -First 1
+          if (-not $deployer) { throw "rime_deployer.exe not found in librime archive" }
+          if (-not ($allDlls | Where-Object { $_.Name -ieq "rime.dll" })) {
+            throw "rime.dll not found in librime archive"
+          }
+
+          foreach ($dll in $allDlls) {
+            Copy-Item -Path $dll.FullName -Destination "windows/dist/librime-bin/" -Force
+            Write-Host "Staged librime DLL: $($dll.Name)"
+          }
+          Copy-Item -Path $deployer.FullName -Destination "windows/dist/librime-bin/" -Force
+          Write-Host "Staged rime_deployer.exe"
+
+      - name: Build and pre-deploy Silan Rime dictionaries
+        run: |
+          python windows/scripts/build-windows-rime-data.py `
+            --repo-root . `
+            --lex-src third_party/lexicon-src `
+            --out windows/dist/rime_data `
+            --deployer windows/dist/librime-bin/rime_deployer.exe
+
+      - name: Run Rust unit tests & live rime.dll integration test
+        working-directory: windows
+        env:
+          SILAN_RIME_TEST_DLL: ${{ github.workspace }}\windows\dist\librime-bin\rime.dll
+          SILAN_RIME_TEST_DATA: ${{ github.workspace }}\windows\dist\rime_data
+        run: |
+          cargo test --workspace -- --nocapture
+
+      - name: Build release binaries (silan_tsf.dll + silan_ime_server.exe)
+        working-directory: windows
+        run: |
+          cargo build --release --workspace
+
+      - name: Verify TSF COM DLL exports
+        run: |
+          python windows/scripts/verify-tsf-exports.py windows/target/release/silan_tsf.dll
+
+      - name: Stage Windows distribution payload
+        run: |
+          $stage = "windows/dist/stage"
+          $rel = "windows/dist/release"
+          Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $stage, $rel
+          New-Item -ItemType Directory -Force -Path $stage, $rel | Out-Null
+
+          Copy-Item "windows/target/release/silan_tsf.dll" "$stage/"
+          Copy-Item "windows/target/release/silan_ime_server.exe" "$stage/"
+          Copy-Item "windows/dist/librime-bin/*.dll" "$stage/"
+          Copy-Item "windows/assets/silan.ico" "$stage/"
+          Copy-Item "windows/README.md" "$stage/"
+          Copy-Item "windows/installer/install-portable.bat" "$stage/"
+          Copy-Item "windows/installer/uninstall-portable.bat" "$stage/"
+          Copy-Item -Recurse "windows/dist/rime_data" "$stage/rime_data"
+
+          Get-ChildItem $stage
+
+      - name: Build Inno Setup 6 installer
+        run: |
+          $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+            $cmd = Get-Command iscc -ErrorAction SilentlyContinue
+            if ($cmd) {
+              $iscc = $cmd.Source
+            } else {
+              choco install innosetup -y
+            }
+          }
+          & $iscc "/DMyAppVersion=${{ steps.meta.outputs.app_version }}" "windows/installer/silan-ime.iss"
+          if ($LASTEXITCODE -ne 0) { throw "ISCC failed with exit code $LASTEXITCODE" }
+
+      - name: Package portable ZIP and SHA256SUMS.txt
+        run: |
+          $ver = "${{ steps.meta.outputs.app_version }}"
+          $zipPath = "windows/dist/release/SilanIME-v$ver-win64-portable.zip"
+          Compress-Archive -Path "windows/dist/stage/*" -DestinationPath $zipPath -Force
+
+          $files = Get-ChildItem "windows/dist/release" -File | Where-Object { $_.Name -ne "SHA256SUMS.txt" } | Sort-Object Name
+          $lines = foreach ($f in $files) {
+            $hash = (Get-FileHash -Path $f.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$hash  $($f.Name)"
+          }
+          $lines | Out-File -FilePath "windows/dist/release/SHA256SUMS.txt" -Encoding ascii
+          Get-Content "windows/dist/release/SHA256SUMS.txt"
+
+      - name: Upload workflow artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: silan-ime-windows-x64-${{ steps.meta.outputs.app_version }}
+          path: windows/dist/release/*
+
+      - name: Publish GitHub Release
+        if: steps.meta.outputs.release_tag != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = "${{ steps.meta.outputs.release_tag }}"
+          $ver = "${{ steps.meta.outputs.app_version }}"
+          $template = @'
+          # Silan 输入法 Windows 版（v__VER__）
+
+          Windows 10/11 64 位原生系统级输入法（TSF COM + librime v1.19.0 + Direct2D/DWM 液态玻璃候选窗 + Silan v0.3 AI 与语音听写）。
+
+          ## 下载说明
+          - **`SilanIME-Setup-v__VER__-win64.exe`**（推荐）：一键安装程序，自动注册 TSF 文本服务、配置开机自启并启动后台服务。
+          - **`SilanIME-v__VER__-win64-portable.zip`**：绿色便携版，解压至固定目录后以管理员身份运行 `install-portable.bat`。
+          - **`SHA256SUMS.txt`**：安装包与便携版 SHA-256 校验值。
+
+          ## 主要特性
+          - **离线优先打字引擎**：内嵌 `librime v1.19.0` 与预编译零 LGPL 词库（全拼 / 模糊音 / 小鹤双拼 / 中英混输），本地零网络延迟。
+          - **Silan 液态玻璃候选窗**：Direct2D + DirectWrite + Windows 11 原生 Acrylic 亚克力毛玻璃（同步支持纸感极简皮肤、深浅色自动跟随、横竖排切换）。
+          - **Silan v0.3 后端原生配对**：RFC 9449 ES256 DPoP、30 天滚动续期、Windows DPAPI 凭据加密、流式 SSE 语义辅助与敏感进程自动屏蔽。
+          - **AI 与全局语音快捷键**：
+            - `Shift` 单按：中/英快速切换
+            - `Ctrl + Shift + Space`：多轮 **问思兰** 对话窗
+            - `Ctrl + Shift + R`：选中文本 **AI 润色改写**
+            - `Alt + V`：全局 **语音听写**（自动润色并粘贴上屏）
+
+          > **安装提示**：当前版本暂未配置商业 EV 代码签名证书，运行安装程序时 Windows SmartScreen 可能会弹出提示，点击「更多信息 → 仍要运行」即可。安装完成后按 `Win + Space` 切换到 **Silan 输入法**。
+          '@
+
+          $notes = $template.Replace('__VER__', $ver)
+          $notesFile = "windows/dist/RELEASE_NOTES.md"
+          $notes | Out-File -FilePath $notesFile -Encoding utf8
+
+          $assets = Get-ChildItem "windows/dist/release" -File | ForEach-Object { $_.FullName }
+
+          $exists = $false
+          try {
+            gh release view $tag *> $null
+            if ($LASTEXITCODE -eq 0) { $exists = $true }
+          } catch {}
+
+          if ($exists) {
+            gh release edit $tag --title "Silan IME Windows v$ver" --notes-file $notesFile
+            gh release upload $tag @assets --clobber
+          } else {
+            gh release create $tag @assets --title "Silan IME Windows v$ver" --notes-file $notesFile
+          }

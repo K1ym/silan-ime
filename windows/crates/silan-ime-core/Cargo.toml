@@ -1,0 +1,24 @@
+[package]
+name = "silan-ime-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[features]
+default = ["net"]
+net = ["dep:base64", "dep:p256", "dep:rand_core", "dep:sha2", "dep:ureq", "dep:uuid"]
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+base64 = { workspace = true, optional = true }
+p256 = { workspace = true, optional = true }
+rand_core = { workspace = true, optional = true }
+sha2 = { workspace = true, optional = true }
+uuid = { workspace = true, optional = true }
+
+[target.'cfg(windows)'.dependencies]
+ureq = { version = "2", default-features = false, features = ["json", "native-tls"], optional = true }
+
+[target.'cfg(not(windows))'.dependencies]
+ureq = { version = "2", default-features = false, features = ["json", "tls"], optional = true }
