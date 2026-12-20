@@ -190,24 +190,25 @@ jobs:
           $template = @'
           # Silan 输入法 Windows 版（v__VER__）
 
-          Windows 10/11 64 位原生系统级输入法（TSF COM + librime v1.19.0 + Direct2D/DWM 液态玻璃候选窗 + Silan v0.3 AI 与语音听写）。
+          Windows 10/11 64 位原生系统级输入法（TSF COM + librime v1.19.0 + Direct2D/DWM 液态玻璃候选窗 + 全新双页设置中心 + Silan v0.4 / v0.5 协议对齐）。
 
           ## 下载说明
-          - **`SilanIME-Setup-v__VER__-win64.exe`**（推荐）：一键安装程序，自动注册 TSF 文本服务、配置开机自启并启动后台服务。
+          - **`SilanIME-Setup-v__VER__-win64.exe`**（推荐）：一键安装程序，自动注册 TSF 文本服务、创建开始菜单 **Silan IME Settings** 入口、配置开机自启并启动后台服务。
           - **`SilanIME-v__VER__-win64-portable.zip`**：绿色便携版，解压至固定目录后以管理员身份运行 `install-portable.bat`。
           - **`SHA256SUMS.txt`**：安装包与便携版 SHA-256 校验值。
 
           ## 主要特性
           - **离线优先打字引擎**：内嵌 `librime v1.19.0` 与预编译零 LGPL 词库（全拼 / 模糊音 / 小鹤双拼 / 中英混输），本地零网络延迟。
-          - **Silan 液态玻璃候选窗**：Direct2D + DirectWrite + Windows 11 原生 Acrylic 亚克力毛玻璃（同步支持纸感极简皮肤、深浅色自动跟随、横竖排切换）。
-          - **Silan v0.3 后端原生配对**：RFC 9449 ES256 DPoP、30 天滚动续期、Windows DPAPI 凭据加密、流式 SSE 语义辅助与敏感进程自动屏蔽。
+          - **Silan v0.4 液态玻璃候选窗**：Direct2D + DirectWrite 精确字宽测量 + Windows 11 原生 Acrylic 毛玻璃 + 顶部 1px 光学高光檐 + 勿忘我钴蓝徽标；支持不抢焦点鼠标悬停、点击选词、翻页按钮与滚轮翻页。
+          - **全新 Windows 11 双页设置中心 & 液态玻璃问思兰**：Per-Monitor DPI 清晰字体、深浅色自动跟随、开始菜单 `Silan IME Settings` 与托盘单击/双击即开；支持 4 分区设置（常规与输入 / 外观与快捷键 / Silan 配对与 AI / 隐私与记忆）。
+          - **Silan v0.4 / v0.5 (`ime-m5`) 后端原生配对**：支持直接粘贴完整 `pairUrl` 自动解析、可选 `spaceId`、RFC 9449 ES256 DPoP 30 天续期、HTTP 410 彻底遗忘处理、`DELETE /api/ime/events?range=24h|all` 一键清理及 Windows DPAPI 凭据加密。
           - **AI 与全局语音快捷键**：
             - `Shift` 单按：中/英快速切换
-            - `Ctrl + Shift + Space`：多轮 **问思兰** 对话窗
+            - `Ctrl + Shift + Space`：多轮 **问思兰** 液态玻璃对话窗（按 Enter 直接发送）
             - `Ctrl + Shift + R`：选中文本 **AI 润色改写**
             - `Alt + V`：全局 **语音听写**（自动润色并粘贴上屏）
 
-          > **安装提示**：当前版本暂未配置商业 EV 代码签名证书，运行安装程序时 Windows SmartScreen 可能会弹出提示，点击「更多信息 → 仍要运行」即可。安装完成后按 `Win + Space` 切换到 **Silan 输入法**。
+          > **安装提示**：当前版本暂未配置商业 EV 代码签名证书，运行安装程序时 Windows SmartScreen 可能会弹出提示，点击「更多信息 → 仍要运行」即可。安装完成后按 `Win + Space` 切换到 **Silan 输入法**，在开始菜单打开 **Silan IME Settings** 或单击托盘图标即可进入设置中心。
           '@
 
           $notes = $template.Replace('__VER__', $ver)

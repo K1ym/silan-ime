@@ -68,6 +68,41 @@ pub fn send_unicode_text(text: &str) {
     }
 }
 
+/// Sends a single virtual-key tap (down + up) to the active foreground window.
+/// Used by candidate-window mouse clicks (`'1'..'9'`) and wheel paging (`VK_PRIOR`/`VK_NEXT`)
+/// so TSF processes the keystroke seamlessly without breaking inline composition.
+pub fn send_vk_tap(vk: u16) {
+    let inputs = [
+        INPUT {
+            r#type: INPUT_KEYBOARD,
+            Anonymous: INPUT_0 {
+                ki: KEYBDINPUT {
+                    wVk: VIRTUAL_KEY(vk),
+                    wScan: 0,
+                    dwFlags: Default::default(),
+                    time: 0,
+                    dwExtraInfo: 0,
+                },
+            },
+        },
+        INPUT {
+            r#type: INPUT_KEYBOARD,
+            Anonymous: INPUT_0 {
+                ki: KEYBDINPUT {
+                    wVk: VIRTUAL_KEY(vk),
+                    wScan: 0,
+                    dwFlags: KEYEVENTF_KEYUP,
+                    time: 0,
+                    dwExtraInfo: 0,
+                },
+            },
+        },
+    ];
+    unsafe {
+        let _ = SendInput(&inputs, std::mem::size_of::<INPUT>() as i32);
+    }
+}
+
 /// Captures the currently selected text in the active Windows app by issuing `Ctrl+C`,
 /// reading clipboard text, and restoring the previous clipboard content cleanly.
 pub fn capture_selection_via_copy() -> Option<String> {

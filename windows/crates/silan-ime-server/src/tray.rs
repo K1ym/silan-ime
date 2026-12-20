@@ -25,6 +25,8 @@ pub const IDM_SCHEMA_FUZZY: usize = 1011;
 pub const IDM_SCHEMA_XIAOHE: usize = 1012;
 pub const IDM_SKIN_GLASS: usize = 1020;
 pub const IDM_SKIN_PAPER: usize = 1021;
+pub const IDM_LAYOUT_HORIZ: usize = 1022;
+pub const IDM_LAYOUT_VERT: usize = 1023;
 pub const IDM_SETTINGS: usize = 1030;
 pub const IDM_REDEPLOY: usize = 1031;
 pub const IDM_EXIT: usize = 1099;
@@ -45,7 +47,7 @@ impl TrayIcon {
             ..Default::default()
         };
 
-        let tip: Vec<u16> = "Silan 输入法 · Alt+V 语音 / Ctrl+Shift+Space 叫 Silan"
+        let tip: Vec<u16> = "Silan 输入法 · 单击打开菜单 / 双击打开设置"
             .encode_utf16()
             .collect();
         let n = tip.len().min(nid.szTip.len() - 1);
@@ -77,7 +79,13 @@ impl TrayIcon {
         Self { hwnd, nid }
     }
 
-    pub fn show_menu(&self, active_schema: &str, active_skin: SkinId, voice_recording: bool) {
+    pub fn show_menu(
+        &self,
+        active_schema: &str,
+        active_skin: SkinId,
+        horizontal: bool,
+        voice_recording: bool,
+    ) {
         unsafe {
             let Ok(menu) = CreatePopupMenu() else {
                 return;
@@ -135,9 +143,21 @@ impl TrayIcon {
                 IDM_SKIN_PAPER,
                 w!("外观：素笺浮键"),
             );
+            let _ = AppendMenuW(
+                menu,
+                chk(horizontal),
+                IDM_LAYOUT_HORIZ,
+                w!("候选栏：横排"),
+            );
+            let _ = AppendMenuW(
+                menu,
+                chk(!horizontal),
+                IDM_LAYOUT_VERT,
+                w!("候选栏：竖排"),
+            );
             let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
 
-            let _ = AppendMenuW(menu, MF_STRING, IDM_SETTINGS, w!("设置与 Silan 配对..."));
+            let _ = AppendMenuW(menu, MF_STRING, IDM_SETTINGS, w!("打开设置中心与 Silan 配对..."));
             let _ = AppendMenuW(menu, MF_STRING, IDM_REDEPLOY, w!("重新部署 Rime 词库"));
             let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
             let _ = AppendMenuW(menu, MF_STRING, IDM_EXIT, w!("退出 Silan 输入法"));

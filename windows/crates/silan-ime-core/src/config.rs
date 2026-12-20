@@ -24,10 +24,12 @@ pub struct SilanConfig {
     pub openai_fast_model: String,
     pub openai_whisper_model: String,
 
-    // Silan v0.3 paired backend settings (tokens live in DPAPI-encrypted SecretBundle!)
+    // Silan v0.4 / v0.5 paired backend settings (tokens live in DPAPI-encrypted SecretBundle!)
     pub silan_server_url: String,
     pub silan_device_id: String,
     pub silan_compartment_id: String,
+    pub silan_space_id: String,
+    pub silan_allowed_space_ids: Vec<String>,
     pub silan_authority_epoch: u64,
     pub silan_scopes: Vec<String>,
     pub silan_access_expires_at_ms: i64,
@@ -54,6 +56,8 @@ impl Default for SilanConfig {
             silan_server_url: String::new(),
             silan_device_id: String::new(),
             silan_compartment_id: String::new(),
+            silan_space_id: String::new(),
+            silan_allowed_space_ids: Vec::new(),
             silan_authority_epoch: 0,
             silan_scopes: Vec::new(),
             silan_access_expires_at_ms: 0,
@@ -69,6 +73,11 @@ impl Default for SilanConfig {
 impl SilanConfig {
     pub fn is_silan_paired(&self) -> bool {
         !self.silan_server_url.trim().is_empty() && !self.silan_device_id.trim().is_empty()
+    }
+
+    pub fn active_space_id(&self) -> Option<&str> {
+        let s = self.silan_space_id.trim();
+        if s.is_empty() { None } else { Some(s) }
     }
 
     pub fn is_openai_configured(&self, secrets: &SecretBundle) -> bool {

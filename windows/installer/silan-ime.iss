@@ -3,7 +3,7 @@
 ; librime v1.19.0, pre-deployed Silan dictionaries, and Silan brand icon into a single installer.
 
 #ifndef MyAppVersion
-  #define MyAppVersion "0.1.0"
+  #define MyAppVersion "0.2.0"
 #endif
 
 #ifndef StageDir
@@ -55,6 +55,7 @@ Source: "{#StageDir}\README.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#StageDir}\rime_data\*"; DestDir: "{app}\rime_data"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
+Name: "{group}\Silan IME Settings"; Filename: "{app}\silan_ime_server.exe"; Parameters: "--settings"; IconFilename: "{app}\silan.ico"
 Name: "{group}\Silan IME Server"; Filename: "{app}\silan_ime_server.exe"; IconFilename: "{app}\silan.ico"
 Name: "{group}\Uninstall Silan IME"; Filename: "{uninstallexe}"
 

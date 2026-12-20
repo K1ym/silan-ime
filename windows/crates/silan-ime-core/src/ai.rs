@@ -163,13 +163,14 @@ impl AskSilanSession {
     }
 }
 
-/// Builds a strict flat Silan v0.3 `/api/ime/assist` request payload (no unknown fields!).
+/// Builds a strict flat Silan v0.4/v0.5 `/api/ime/assist` request payload (no unknown fields!).
 pub fn build_silan_assist_payload(
     task: AssistTask,
     input_text: &str,
     selected_text: Option<&str>,
     app_package: Option<&str>,
     locale: Option<&str>,
+    space_id: Option<&str>,
     max_output_tokens: Option<u32>,
 ) -> Value {
     let mut obj = Map::new();
@@ -183,6 +184,9 @@ pub fn build_silan_assist_payload(
     }
     if let Some(loc) = locale.filter(|s| !s.trim().is_empty()) {
         obj.insert("locale".into(), json!(loc));
+    }
+    if let Some(sid) = space_id.filter(|s| !s.trim().is_empty()) {
+        obj.insert("spaceId".into(), json!(sid));
     }
     if let Some(toks) = max_output_tokens {
         obj.insert("maxOutputTokens".into(), json!(toks));
@@ -403,6 +407,7 @@ where
             selected_text,
             app_name,
             Some("zh-CN"),
+            cfg.active_space_id(),
             Some(512),
         );
         return stream_silan_assist(
@@ -441,23 +446,36 @@ mod tests {
     use std::io::Cursor;
 
     #[test]
-    fn builds_strict_flat_silan_v03_assist_payload() {
+    fn builds_strict_flat_silan_v04_assist_payload_with_optional_space() {
         let p = build_silan_assist_payload(
             AssistTask::AskSilan,
             "帮我回他周四可以",
             Some("原消息"),
             Some("WeChat"),
             Some("zh-CN"),
+            Some("space-personal"),
             Some(256),
         );
         let obj = p.as_object().unwrap();
-        assert_eq!(obj.len(), 6);
+        assert_eq!(obj.len(), 7);
         assert_eq!(obj["task"], "ask_silan");
         assert_eq!(obj["inputText"], "帮我回他周四可以");
         assert_eq!(obj["selectedText"], "原消息");
         assert_eq!(obj["appPackage"], "WeChat");
         assert_eq!(obj["locale"], "zh-CN");
+        assert_eq!(obj["spaceId"], "space-personal");
         assert_eq!(obj["maxOutputTokens"], 256);
+
+        let p2 = build_silan_assist_payload(
+            AssistTask::Rewrite,
+            "润色",
+            None,
+            None,
+            None,
+            None,
+            None,
+        );
+        assert_eq!(p2.as_object().unwrap().len(), 2);
     }
 
     #[test]

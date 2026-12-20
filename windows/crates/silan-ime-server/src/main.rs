@@ -37,7 +37,7 @@ use silan_ime_core::config::{
 use silan_ime_core::dpop::DpopSigner;
 #[cfg(windows)]
 use silan_ime_core::events::{
-    is_sensitive_process, upload_single_event, TypingEvent, TypingEventType,
+    is_sensitive_process, upload_single_event, TypingEvent, TypingEventType, UploadOutcome,
 };
 #[cfg(windows)]
 use silan_ime_core::ipc::{CaretRect, IpcRequest, IpcResponse};
@@ -74,13 +74,15 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 #[cfg(windows)]
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW, PostMessageW,
+    CreateWindowExW, DefWindowProcW, DispatchMessageW, FindWindowW, GetMessageW, PostMessageW,
     PostQuitMessage, RegisterClassW, TranslateMessage, MSG, WM_APP, WM_COMMAND, WM_HOTKEY,
-    WM_LBUTTONDBLCLK, WM_RBUTTONUP, WNDCLASSW,
+    WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_RBUTTONUP, WNDCLASSW,
 };
 
 #[cfg(windows)]
 const WM_UPDATE_CANDIDATES: u32 = WM_APP + 20;
+#[cfg(windows)]
+const WM_OPEN_SETTINGS: u32 = WM_APP + 21;
 #[cfg(windows)]
 const HOTKEY_ASK_SILAN: i32 = 1;
 #[cfg(windows)]
@@ -197,7 +199,7 @@ impl ServerState {
         self.notify_ui_update();
     }
 
-    fn maybe_upload_typing_commit(&self, text: &str, process_name: &str, is_password: bool) {
+    fn maybe_upload_typing_commit(self: &Arc<Self>, text: &str, process_name: &str, is_password: bool) {
         if is_password || is_sensitive_process(process_name) || text.chars().count() < 2 {
             return;
         }
@@ -217,13 +219,25 @@ impl ServerState {
         } else {
             String::new()
         };
-        let ev = TypingEvent::new(TypingEventType::TypingCapture, text.to_string(), app_pkg);
+        let ev = TypingEvent::new(TypingEventType::TypingCapture, text.to_string(), app_pkg)
+            .with_space_id(cfg.active_space_id());
+        let st = self.clone();
         std::thread::spawn(move || {
-            let _ = upload_single_event(&cfg.silan_server_url, &secrets.silan_access_token, &signer, &ev);
+            if let Ok(UploadOutcome::CompartmentShredded) = upload_single_event(
+                &cfg.silan_server_url,
+                &secrets.silan_access_token,
+                &signer,
+                &ev,
+            ) {
+                // Backend compartment was permanently forgotten (HTTP 410): stop syncing until re-paired.
+                st.update_config_and_secrets(|c, _| {
+                    c.silan_typing_sync_enabled = false;
+                });
+            }
         });
     }
 
-    pub fn handle_ipc_request(&self, req: IpcRequest, owned_sessions: &mut Vec<u64>) -> IpcResponse {
+    pub fn handle_ipc_request(self: &Arc<Self>, req: IpcRequest, owned_sessions: &mut Vec<u64>) -> IpcResponse {
         match req {
             IpcRequest::Ping => IpcResponse::Pong {
                 version: silan_ime_core::VERSION.to_string(),
@@ -538,9 +552,20 @@ fn main() {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     }
 
+    let open_settings_on_start = std::env::args().any(|a| a == "--settings" || a == "/settings");
+
     // Single-instance guard per Windows user session.
+    // Launching a second instance (e.g. clicking "Silan IME Settings" or Start Menu icon)
+    // wakes the running server and brings up the Settings Hub immediately.
     let _mutex = unsafe { CreateMutexW(None, true, w!("Local\\SilanImeServerSingleInstance")) };
     if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
+        unsafe {
+            if let Ok(existing) = FindWindowW(w!("SilanImeServerHiddenWnd"), w!("Silan IME Server")) {
+                if !existing.0.is_null() {
+                    let _ = PostMessageW(existing, WM_OPEN_SETTINGS, WPARAM(0), LPARAM(0));
+                }
+            }
+        }
         return;
     }
 
@@ -650,6 +675,12 @@ fn main() {
 
     pipe_server::spawn_pipe_server(state.clone());
 
+    if open_settings_on_start {
+        unsafe {
+            let _ = PostMessageW(msg_hwnd, WM_OPEN_SETTINGS, WPARAM(0), LPARAM(0));
+        }
+    }
+
     let mut msg = MSG::default();
     unsafe {
         while GetMessageW(&mut msg, HWND::default(), 0, 0).as_bool() {
@@ -706,14 +737,27 @@ unsafe extern "system" fn server_wnd_proc(
             });
             LRESULT(0)
         }
+        WM_OPEN_SETTINGS => {
+            UI_CTX.with(|cell| {
+                if let Some(ctx) = cell.borrow().as_ref() {
+                    panel_wnd::open_settings_panel(ctx.state.clone());
+                }
+            });
+            LRESULT(0)
+        }
         tray::WM_TRAY_ICON => {
             let ev = (lparam.0 & 0xFFFF) as u32;
-            if ev == WM_RBUTTONUP {
+            if ev == WM_RBUTTONUP || ev == WM_LBUTTONUP {
                 UI_CTX.with(|cell| {
                     if let Some(ctx) = cell.borrow().as_ref() {
                         let cfg = ctx.state.config.lock().unwrap().clone();
                         let recording = ctx.state.active_recorder.lock().unwrap().is_some();
-                        ctx.tray.show_menu(&cfg.schema_id, cfg.skin, recording);
+                        ctx.tray.show_menu(
+                            &cfg.schema_id,
+                            cfg.skin,
+                            cfg.horizontal_candidates,
+                            recording,
+                        );
                     }
                 });
             } else if ev == WM_LBUTTONDBLCLK {
@@ -760,6 +804,12 @@ unsafe extern "system" fn server_wnd_proc(
                         };
                         ctx.state.update_config_and_secrets(|cfg, _| {
                             cfg.skin = skin;
+                        });
+                    }
+                    tray::IDM_LAYOUT_HORIZ | tray::IDM_LAYOUT_VERT => {
+                        let horiz = id == tray::IDM_LAYOUT_HORIZ;
+                        ctx.state.update_config_and_secrets(|cfg, _| {
+                            cfg.horizontal_candidates = horiz;
                         });
                     }
                     tray::IDM_SETTINGS => panel_wnd::open_settings_panel(ctx.state.clone()),

@@ -21,16 +21,20 @@ Silan 输入法 Windows 版采用经典双进程 TSF 架构（类似小狼毫 We
 - `Shift`（单按松开）：中 / 英文快速切换
 - `-` / `=` 或 `PageUp` / `PageDown`：候选词翻页
 - `1`–`9` / `Space`：选词上屏；`Enter`：直接上屏原始拼音；`Esc`：清除编码
-- `Ctrl + Shift + Space`：唤起 **问思兰** 多轮对话窗（支持 Silan v0.3 配对或自带 OpenAI 兼容模型）
+- `Ctrl + Shift + Space`：唤起 **问思兰** 液态玻璃多轮对话窗（支持 Silan v0.4/v0.5 配对或自带 OpenAI 兼容模型，按 Enter 发送）
 - `Ctrl + Shift + R`：对当前选中文本执行 **AI 润色 / 改写**
 - `Alt + V`：开始 / 结束 **语音听写**（自动润色并粘贴上屏）
 
-## 托盘菜单与配置
+## 设置中心与托盘菜单
 
-右键任务栏 Silan 图标可切换：
-- 输入方案：`Silan 拼音` / `Silan 拼音（模糊音）` / `Silan 小鹤双拼`
-- 皮肤风格：`液态玻璃（Liquid Glass）` / `纸感极简（Paper）`
-- 候选方向：横排 / 竖排
-- 配置 Silan v0.3 后端配对（RFC 9449 DPoP ES256 + DPAPI 加密持久化）或独立 OpenAI 兼容 API（含轻任务快模型路由）
+可通过以下任意方式打开全新的 **Silan 设置中心**（支持深浅色自动跟随与高分屏 DPI 清晰渲染）：
+- 开始菜单搜索并点击 **`Silan IME Settings`**（或在命令行运行 `silan_ime_server.exe --settings`）
+- 单击或右键任务栏托盘的 Silan 蓝色图标 → **打开设置中心与 Silan 配对...**（双击托盘图标也可直接进入设置）
+
+设置中心提供 4 个清晰分区：
+- **常规与输入**：切换 `Silan 拼音` / `模糊音` / `小鹤双拼`、横竖排候选栏、Shift 切换中英、重新部署与同步 Rime 词库
+- **外观与快捷键**：切换 `液态玻璃 (Win11 Acrylic)` / `素笺浮键`、快捷键一览
+- **Silan 配对与 AI**：直接粘贴 Silan v0.4/v0.5 配对链接 (`<origin>/pair#token=...`) 自动拆分完成 RFC 9449 ES256 DPoP 配对、支持可选 `Space ID`、健康检测与安全断开；或配置独立 OpenAI 兼容模型（含轻任务快模型路由）
+- **隐私与记忆**：控制非敏感打字数据同步、清理近 24 小时或全部云端记录 (`DELETE /api/ime/events?range=24h|all`)、打开本地配置与日志目录
 
 配置保存在 `%APPDATA%\SilanIME\config.json`，密钥经 Windows DPAPI 加密保存在 `%APPDATA%\SilanIME\secrets.bin`。

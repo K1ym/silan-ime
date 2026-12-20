@@ -1,5 +1,5 @@
-//! Silan v0.3 OAuth Pairing, 30-day Refresh Token Renewal, Health Check, and Disconnect client.
-//! Strictly aligned with `packages/contracts/src/ime.ts` and Android `SilanAuthClient.kt`.
+//! Silan v0.4 / v0.5 (`ime-m5`) OAuth Pairing, 30-day Refresh Token Renewal, Health Check,
+//! pairUrl parser, and Disconnect client. Strictly aligned with `packages/contracts/src/ime.ts`.
 
 use crate::dpop::DpopSigner;
 use crate::DEFAULT_SCOPES;
@@ -21,8 +21,42 @@ pub struct TokenGrant {
     pub scopes: Vec<String>,
     pub device_id: Option<String>,
     pub compartment_id: Option<String>,
+    pub allowed_space_ids: Vec<String>,
     pub authority_epoch: u64,
     pub jkt: Option<String>,
+}
+
+/// Parses a Silan v0.4/v0.5 QR / Web pairing URL (`<origin>/pair#token=<oneTimeToken>`)
+/// into `(origin, one_time_token)` without external URL parser dependencies.
+pub fn parse_pair_url(raw: &str) -> Option<(String, String)> {
+    let trimmed = raw.trim();
+    let (scheme, rest) = if let Some(r) = trimmed.strip_prefix("https://") {
+        ("https", r)
+    } else if let Some(r) = trimmed.strip_prefix("http://") {
+        ("http", r)
+    } else {
+        return None;
+    };
+    let (before_hash, frag) = rest.split_once('#')?;
+    let (host_port, path) = before_hash.split_once('/')?;
+    if host_port.is_empty() || host_port.contains(char::is_whitespace) {
+        return None;
+    }
+    let clean_path = path.split('?').next().unwrap_or("").trim_end_matches('/');
+    if clean_path != "pair" {
+        return None;
+    }
+    let token = frag.strip_prefix("token=")?.trim();
+    if token.len() < 16 || token.len() > 256 {
+        return None;
+    }
+    if !token
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+    {
+        return None;
+    }
+    Some((format!("{scheme}://{host_port}"), token.to_string()))
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -219,6 +253,17 @@ pub fn parse_token_response(val: &Value) -> Result<TokenGrant, String> {
             .or_else(|| val.get("compartment_id"))
             .and_then(Value::as_str)
             .map(str::to_string),
+        allowed_space_ids: val
+            .get("allowedSpaceIds")
+            .or_else(|| val.get("allowed_space_ids"))
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default(),
         authority_epoch: val
             .get("authorityEpoch")
             .or_else(|| val.get("authority_epoch"))
@@ -262,14 +307,37 @@ pub fn parse_health_response(val: &Value) -> Result<HealthStatus, String> {
     })
 }
 
+pub fn map_silan_http_error(code: u16, body: &str) -> String {
+    let lower = body.to_ascii_lowercase();
+    if code == 410 && lower.contains("compartmentshredded") {
+        return "该空间记忆已彻底遗忘 (HTTP 410)，请清空或更换 Space ID".into();
+    }
+    if code == 403 && lower.contains("space_not_authorized") {
+        return "当前设备未被授权访问此空间 (HTTP 403)".into();
+    }
+    if code == 503 && (lower.contains("asr") || lower.contains("unconfigured")) {
+        return "Silan 服务端未配置语音转写引擎 (HTTP 503)".into();
+    }
+    if code == 503 && lower.contains("incomplete_purge") {
+        return "服务端正在清理数据，请稍后重试 (HTTP 503)".into();
+    }
+    if code == 429 {
+        return "请求过于频繁，请稍后再试 (HTTP 429)".into();
+    }
+    if code == 401 {
+        return "Silan 会话凭证已失效，请重新检测或重新配对 (HTTP 401)".into();
+    }
+    let snippet: String = body.chars().take(240).collect();
+    format!("HTTP {code}: {snippet}")
+}
+
 pub fn format_ureq_err(err: ureq::Error) -> String {
     match err {
         ureq::Error::Status(code, resp) => {
             let body = resp.into_string().unwrap_or_default();
-            let snippet: String = body.chars().take(240).collect();
-            format!("HTTP {code}: {snippet}")
+            map_silan_http_error(code, &body)
         }
-        ureq::Error::Transport(t) => format!("network error: {t}"),
+        ureq::Error::Transport(t) => format!("网络请求失败: {t}"),
     }
 }
 
@@ -325,5 +393,23 @@ mod tests {
         assert!(h.ok);
         assert_eq!(h.protocol_version, "ime-m5");
         assert_eq!(h.authority_epoch, 7);
+    }
+
+    #[test]
+    fn parses_v04_pair_url_and_maps_v04_errors() {
+        let (origin, tok) =
+            parse_pair_url("https://silan.example.com:8443/pair#token=pair_tok_1234567890abcdef")
+                .unwrap();
+        assert_eq!(origin, "https://silan.example.com:8443");
+        assert_eq!(tok, "pair_tok_1234567890abcdef");
+        assert!(parse_pair_url("https://silan.example.com/other#token=short").is_none());
+        assert!(parse_pair_url("not-a-url").is_none());
+
+        let e410 = map_silan_http_error(410, r#"{"error":"CompartmentShredded"}"#);
+        assert!(e410.contains("彻底遗忘"));
+        let e403 = map_silan_http_error(403, r#"{"error":"space_not_authorized"}"#);
+        assert!(e403.contains("未被授权"));
+        let e503 = map_silan_http_error(503, r#"{"error":"asr_unconfigured"}"#);
+        assert!(e503.contains("语音转写"));
     }
 }
