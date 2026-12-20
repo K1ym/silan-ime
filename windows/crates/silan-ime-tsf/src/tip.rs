@@ -455,14 +455,15 @@ impl ITfEditSession_Impl for CompositionEditSession_Impl {
                     unsafe {
                         let _ = range.SetText(ec, 0, &utf16);
                         let _ = range.Collapse(ec, windows::Win32::UI::TextServices::TF_ANCHOR_END);
-                        let sel = TF_SELECTION {
+                        let mut sel = [TF_SELECTION {
                             range: std::mem::ManuallyDrop::new(Some(range.clone())),
                             style: TF_SELECTIONSTYLE {
                                 ase: TF_AE_NONE,
                                 fInterimChar: BOOL::from(false),
                             },
-                        };
-                        let _ = self.context.SetSelection(ec, &[sel]);
+                        }];
+                        let _ = self.context.SetSelection(ec, &sel);
+                        std::mem::ManuallyDrop::drop(&mut sel[0].range);
                     }
                 }
                 unsafe {
@@ -474,14 +475,15 @@ impl ITfEditSession_Impl for CompositionEditSession_Impl {
                 } {
                     unsafe {
                         let _ = range.Collapse(ec, windows::Win32::UI::TextServices::TF_ANCHOR_END);
-                        let sel = TF_SELECTION {
+                        let mut sel = [TF_SELECTION {
                             range: std::mem::ManuallyDrop::new(Some(range)),
                             style: TF_SELECTIONSTYLE {
                                 ase: TF_AE_NONE,
                                 fInterimChar: BOOL::from(false),
                             },
-                        };
-                        let _ = self.context.SetSelection(ec, &[sel]);
+                        }];
+                        let _ = self.context.SetSelection(ec, &sel);
+                        std::mem::ManuallyDrop::drop(&mut sel[0].range);
                     }
                 }
             }
@@ -517,14 +519,15 @@ impl ITfEditSession_Impl for CompositionEditSession_Impl {
                     }
                     let caret_range = range.Clone()?;
                     let _ = caret_range.Collapse(ec, windows::Win32::UI::TextServices::TF_ANCHOR_END);
-                    let sel = TF_SELECTION {
+                    let mut sel = [TF_SELECTION {
                         range: std::mem::ManuallyDrop::new(Some(caret_range)),
                         style: TF_SELECTIONSTYLE {
                             ase: TF_AE_NONE,
                             fInterimChar: BOOL::from(false),
                         },
-                    };
-                    let _ = self.context.SetSelection(ec, &[sel]);
+                    }];
+                    let _ = self.context.SetSelection(ec, &sel);
+                    std::mem::ManuallyDrop::drop(&mut sel[0].range);
                 }
             }
         } else if let Some(comp) = self.composition.borrow_mut().take() {

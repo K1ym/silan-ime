@@ -2,16 +2,20 @@
 
 use crate::guids::{
     CLSID_SILAN_IME, CLSID_SILAN_IME_STR, GUID_SILAN_PROFILE_ZH_CN,
-    GUID_TFCAT_TIPCAP_IMMERSIVEMODE, LANGID_ZH_CN, SILAN_IME_DISPLAY_NAME,
+    GUID_TFCAT_DISPLAYATTRIBUTEPROVIDER, GUID_TFCAT_TIPCAP_COMLESS,
+    GUID_TFCAT_TIPCAP_IMMERSIVEMODE, GUID_TFCAT_TIPCAP_INPUTMODECOMPARTMENT,
+    GUID_TFCAT_TIPCAP_SECUREMODE, LANGID_ZH_CN, SILAN_IME_DISPLAY_NAME, SILAN_TIP_PROFILE_ID,
 };
 use std::path::PathBuf;
-use windows::core::{Result, PCWSTR};
-use windows::Win32::Foundation::HMODULE;
+use windows::core::{Result, PCSTR, PCWSTR};
+use windows::Win32::Foundation::{FreeLibrary, BOOL, HMODULE};
 use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER,
     COINIT_APARTMENTTHREADED,
 };
-use windows::Win32::System::LibraryLoader::GetModuleFileNameW;
+use windows::Win32::System::LibraryLoader::{
+    GetModuleFileNameW, GetProcAddress, LoadLibraryW,
+};
 use windows::Win32::System::Registry::{
     RegCloseKey, RegCreateKeyExW, RegDeleteTreeW, RegSetValueExW, HKEY, HKEY_LOCAL_MACHINE,
     KEY_WRITE, REG_OPTION_NON_VOLATILE, REG_SZ,
@@ -22,6 +26,10 @@ use windows::Win32::UI::TextServices::{
     GUID_TFCAT_TIPCAP_UIELEMENTENABLED, GUID_TFCAT_TIP_KEYBOARD, ITfCategoryMgr,
     ITfInputProcessorProfileMgr,
 };
+
+const ILOT_UNINSTALL: u32 = 0x0000_0001;
+
+type InstallLayoutOrTipFn = unsafe extern "system" fn(psz: *const u16, dw_flags: u32) -> BOOL;
 
 fn to_wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
@@ -34,6 +42,24 @@ pub fn module_dll_path(hmodule: HMODULE) -> PathBuf {
         return PathBuf::new();
     }
     PathBuf::from(String::from_utf16_lossy(&buf[..len]))
+}
+
+fn call_install_layout_or_tip(uninstall: bool) {
+    let dll_name = to_wide("input.dll");
+    let Ok(hmod) = (unsafe { LoadLibraryW(PCWSTR(dll_name.as_ptr())) }) else {
+        return;
+    };
+    if let Some(proc) = unsafe { GetProcAddress(hmod, PCSTR(b"InstallLayoutOrTip\0".as_ptr())) } {
+        let func: InstallLayoutOrTipFn = unsafe { std::mem::transmute(proc) };
+        let tip = to_wide(SILAN_TIP_PROFILE_ID);
+        let flags = if uninstall { ILOT_UNINSTALL } else { 0 };
+        unsafe {
+            let _ = func(tip.as_ptr(), flags);
+        }
+    }
+    unsafe {
+        let _ = FreeLibrary(hmod);
+    }
 }
 
 fn reg_set_sz(hkey: HKEY, name: Option<&str>, value: &str) -> Result<()> {
@@ -107,6 +133,19 @@ fn unregister_com_server() {
     }
 }
 
+fn all_tsf_categories() -> [windows_core::GUID; 8] {
+    [
+        GUID_TFCAT_TIP_KEYBOARD,
+        GUID_TFCAT_TIPCAP_IMMERSIVEMODE,
+        GUID_TFCAT_TIPCAP_SYSTRAYSUPPORT,
+        GUID_TFCAT_TIPCAP_UIELEMENTENABLED,
+        GUID_TFCAT_TIPCAP_INPUTMODECOMPARTMENT,
+        GUID_TFCAT_TIPCAP_COMLESS,
+        GUID_TFCAT_TIPCAP_SECUREMODE,
+        GUID_TFCAT_DISPLAYATTRIBUTEPROVIDER,
+    ]
+}
+
 pub fn register_server(hmodule: HMODULE) -> Result<()> {
     let dll_path = module_dll_path(hmodule);
     let dll_str = dll_path.to_string_lossy().to_string();
@@ -141,13 +180,7 @@ pub fn register_server(hmodule: HMODULE) -> Result<()> {
 
         let cat_mgr: ITfCategoryMgr =
             unsafe { CoCreateInstance(&CLSID_TF_CategoryMgr, None, CLSCTX_INPROC_SERVER)? };
-        let categories = [
-            GUID_TFCAT_TIP_KEYBOARD,
-            GUID_TFCAT_TIPCAP_IMMERSIVEMODE,
-            GUID_TFCAT_TIPCAP_SYSTRAYSUPPORT,
-            GUID_TFCAT_TIPCAP_UIELEMENTENABLED,
-        ];
-        for cat in &categories {
+        for cat in &all_tsf_categories() {
             unsafe {
                 cat_mgr.RegisterCategory(&CLSID_SILAN_IME, cat, &CLSID_SILAN_IME)?;
             }
@@ -157,21 +190,21 @@ pub fn register_server(hmodule: HMODULE) -> Result<()> {
     if com_inited {
         unsafe { CoUninitialize() };
     }
-    res
+    res?;
+
+    // Enable the TIP in the current user's Windows 10/11 Win+Space language switcher.
+    call_install_layout_or_tip(false);
+    Ok(())
 }
 
 pub fn unregister_server() -> Result<()> {
+    call_install_layout_or_tip(true);
+
     let com_inited = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_ok() };
     let _ = (|| -> Result<()> {
         let cat_mgr: ITfCategoryMgr =
             unsafe { CoCreateInstance(&CLSID_TF_CategoryMgr, None, CLSCTX_INPROC_SERVER)? };
-        let categories = [
-            GUID_TFCAT_TIP_KEYBOARD,
-            GUID_TFCAT_TIPCAP_IMMERSIVEMODE,
-            GUID_TFCAT_TIPCAP_SYSTRAYSUPPORT,
-            GUID_TFCAT_TIPCAP_UIELEMENTENABLED,
-        ];
-        for cat in &categories {
+        for cat in &all_tsf_categories() {
             unsafe {
                 let _ = cat_mgr.UnregisterCategory(&CLSID_SILAN_IME, cat, &CLSID_SILAN_IME);
             }

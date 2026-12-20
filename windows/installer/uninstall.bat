@@ -15,7 +15,12 @@ echo [1/4] Stopping Silan IME background service...
 taskkill /F /IM silan_ime_server.exe >nul 2>&1
 timeout /t 1 /nobreak >nul
 
-echo [2/4] Unregistering TSF COM Text Service...
+echo [2/4] Disabling & unregistering TSF COM Text Service...
+if exist "%DEST%\register-tip-user.ps1" (
+  powershell -NoProfile -ExecutionPolicy Bypass -File "%DEST%\register-tip-user.ps1" -Action disable
+) else if exist "%~dp0register-tip-user.ps1" (
+  powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0register-tip-user.ps1" -Action disable
+)
 if exist "%DEST%\silan_tsf.dll" (
   regsvr32 /u /s "%DEST%\silan_tsf.dll"
 ) else if exist "%~dp0silan_tsf.dll" (

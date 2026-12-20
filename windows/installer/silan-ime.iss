@@ -15,7 +15,7 @@
 #endif
 
 [Setup]
-AppId={{A7C4F912-6E31-4B5D-9E78-2B3C4D5E6F10}
+AppId={{7C4E91A2-8B3F-4D62-A91E-52F0C8D41E01}
 AppName=Silan IME
 AppVersion={#MyAppVersion}
 AppVerName=Silan IME {#MyAppVersion}
@@ -50,6 +50,7 @@ Source: "{#StageDir}\silan_tsf.dll"; DestDir: "{app}"; Flags: ignoreversion rest
 Source: "{#StageDir}\silan_ime_server.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#StageDir}\*.dll"; DestDir: "{app}"; Excludes: "silan_tsf.dll"; Flags: ignoreversion
 Source: "{#StageDir}\silan.ico"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#StageDir}\register-tip-user.ps1"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#StageDir}\README.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#StageDir}\rime_data\*"; DestDir: "{app}\rime_data"; Flags: ignoreversion recursesubdirs createallsubdirs
 
@@ -61,11 +62,14 @@ Name: "{group}\Uninstall Silan IME"; Filename: "{uninstallexe}"
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "SilanIME"; ValueData: """{app}\silan_ime_server.exe"""; Tasks: autostart; Flags: uninsdeletevalue
 
 [Run]
+Filename: "{sys}\icacls.exe"; Parameters: """{app}"" /grant ""*S-1-15-2-1:(OI)(CI)RX"" /T /Q"; StatusMsg: "Granting Windows AppContainer read/execute permissions..."; Flags: runhidden waituntilterminated
 Filename: "{sys}\regsvr32.exe"; Parameters: "/s ""{app}\silan_tsf.dll"""; StatusMsg: "Registering Silan IME Text Service (TSF)..."; Flags: runhidden waituntilterminated
-Filename: "{app}\silan_ime_server.exe"; Description: "Launch Silan IME background service now"; Flags: nowait postinstall skipifsilent
+Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\register-tip-user.ps1"" -Action enable"; StatusMsg: "Adding Silan IME to Windows language switcher (Win+Space)..."; Flags: runhidden waituntilterminated runasoriginaluser
+Filename: "{app}\silan_ime_server.exe"; Description: "Launch Silan IME background service now"; Flags: nowait postinstall runasoriginaluser skipifsilent
 
 [UninstallRun]
 Filename: "{sys}\taskkill.exe"; Parameters: "/F /IM silan_ime_server.exe"; Flags: runhidden waituntilterminated; RunOnceId: "KillSilanServer"
+Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\register-tip-user.ps1"" -Action disable"; Flags: runhidden waituntilterminated runasoriginaluser; RunOnceId: "DisableSilanTip"
 Filename: "{sys}\regsvr32.exe"; Parameters: "/u /s ""{app}\silan_tsf.dll"""; Flags: runhidden waituntilterminated; RunOnceId: "UnregSilanTsf"
 
 [Code]
