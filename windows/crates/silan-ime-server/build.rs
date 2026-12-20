@@ -9,7 +9,7 @@ fn main() {
     res.set_manifest(
         r#"
 <assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0" xmlns:asmv3="urn:schemas-microsoft-com:asm.v3">
-  <assemblyIdentity version="0.2.0.0" processorArchitecture="*" name="Silan.Ime.Server" type="win32"/>
+  <assemblyIdentity version="0.2.1.0" processorArchitecture="*" name="Silan.Ime.Server" type="win32"/>
   <description>Silan Input Method Server</description>
   <dependency>
     <dependentAssembly>

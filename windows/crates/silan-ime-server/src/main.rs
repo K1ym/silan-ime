@@ -708,7 +708,7 @@ unsafe extern "system" fn server_wnd_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
-    match msg {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match msg {
         WM_UPDATE_CANDIDATES => {
             UI_CTX.with(|cell| {
                 if let Some(ctx) = cell.borrow().as_ref() {
@@ -720,29 +720,25 @@ unsafe extern "system" fn server_wnd_proc(
         }
         WM_HOTKEY => {
             let id = wparam.0 as i32;
-            UI_CTX.with(|cell| {
-                let binding = cell.borrow();
-                let Some(ctx) = binding.as_ref() else {
-                    return;
-                };
+            let state_opt = UI_CTX.with(|cell| cell.borrow().as_ref().map(|ctx| ctx.state.clone()));
+            if let Some(st) = state_opt {
                 match id {
-                    HOTKEY_ASK_SILAN => panel_wnd::open_ask_panel(ctx.state.clone(), None),
+                    HOTKEY_ASK_SILAN => panel_wnd::open_ask_panel(st, None),
                     HOTKEY_REWRITE => {
                         let sel = clipboard::capture_selection_via_copy();
-                        panel_wnd::open_ask_panel(ctx.state.clone(), sel);
+                        panel_wnd::open_ask_panel(st, sel);
                     }
-                    HOTKEY_VOICE => ctx.state.toggle_voice_dictation(),
+                    HOTKEY_VOICE => st.toggle_voice_dictation(),
                     _ => {}
                 }
-            });
+            }
             LRESULT(0)
         }
         WM_OPEN_SETTINGS => {
-            UI_CTX.with(|cell| {
-                if let Some(ctx) = cell.borrow().as_ref() {
-                    panel_wnd::open_settings_panel(ctx.state.clone());
-                }
-            });
+            let state_opt = UI_CTX.with(|cell| cell.borrow().as_ref().map(|ctx| ctx.state.clone()));
+            if let Some(st) = state_opt {
+                panel_wnd::open_settings_panel(st);
+            }
             LRESULT(0)
         }
         tray::WM_TRAY_ICON => {
@@ -761,72 +757,74 @@ unsafe extern "system" fn server_wnd_proc(
                     }
                 });
             } else if ev == WM_LBUTTONDBLCLK {
-                UI_CTX.with(|cell| {
-                    if let Some(ctx) = cell.borrow().as_ref() {
-                        panel_wnd::open_settings_panel(ctx.state.clone());
-                    }
-                });
+                let state_opt = UI_CTX.with(|cell| cell.borrow().as_ref().map(|ctx| ctx.state.clone()));
+                if let Some(st) = state_opt {
+                    panel_wnd::open_settings_panel(st);
+                }
             }
             LRESULT(0)
         }
         WM_COMMAND => {
             let id = (wparam.0 & 0xFFFF) as usize;
-            UI_CTX.with(|cell| {
-                let binding = cell.borrow();
-                let Some(ctx) = binding.as_ref() else {
-                    return;
-                };
-                match id {
-                    tray::IDM_ASK_SILAN => panel_wnd::open_ask_panel(ctx.state.clone(), None),
-                    tray::IDM_REWRITE_SEL => {
-                        let sel = clipboard::capture_selection_via_copy();
-                        panel_wnd::open_ask_panel(ctx.state.clone(), sel);
-                    }
-                    tray::IDM_VOICE_TOGGLE => ctx.state.toggle_voice_dictation(),
-                    tray::IDM_SCHEMA_PINYIN | tray::IDM_SCHEMA_FUZZY | tray::IDM_SCHEMA_XIAOHE => {
-                        let schema = match id {
-                            tray::IDM_SCHEMA_FUZZY => SCHEMA_PINYIN_FUZZY,
-                            tray::IDM_SCHEMA_XIAOHE => SCHEMA_SHUANGPIN_XIAOHE,
-                            _ => SCHEMA_PINYIN,
-                        };
-                        ctx.state.update_config_and_secrets(|cfg, _| {
-                            cfg.schema_id = schema.to_string();
-                        });
-                        if let Some(engine) = ctx.state.rime.lock().unwrap().as_mut() {
-                            engine.set_active_schema(schema);
-                        }
-                    }
-                    tray::IDM_SKIN_GLASS | tray::IDM_SKIN_PAPER => {
-                        let skin = if id == tray::IDM_SKIN_GLASS {
-                            SkinId::LiquidGlass
-                        } else {
-                            SkinId::PaperElevated
-                        };
-                        ctx.state.update_config_and_secrets(|cfg, _| {
-                            cfg.skin = skin;
-                        });
-                    }
-                    tray::IDM_LAYOUT_HORIZ | tray::IDM_LAYOUT_VERT => {
-                        let horiz = id == tray::IDM_LAYOUT_HORIZ;
-                        ctx.state.update_config_and_secrets(|cfg, _| {
-                            cfg.horizontal_candidates = horiz;
-                        });
-                    }
-                    tray::IDM_SETTINGS => panel_wnd::open_settings_panel(ctx.state.clone()),
-                    tray::IDM_REDEPLOY => {
-                        if let Some(engine) = ctx.state.rime.lock().unwrap().as_mut() {
-                            engine.redeploy();
-                        }
-                    }
-                    tray::IDM_EXIT => {
-                        ctx.cand_wnd.hide();
-                        PostQuitMessage(0);
-                    }
-                    _ => {}
+            let state_opt = UI_CTX.with(|cell| cell.borrow().as_ref().map(|ctx| ctx.state.clone()));
+            let Some(st) = state_opt else {
+                return LRESULT(0);
+            };
+            match id {
+                tray::IDM_ASK_SILAN => panel_wnd::open_ask_panel(st, None),
+                tray::IDM_REWRITE_SEL => {
+                    let sel = clipboard::capture_selection_via_copy();
+                    panel_wnd::open_ask_panel(st, sel);
                 }
-            });
+                tray::IDM_VOICE_TOGGLE => st.toggle_voice_dictation(),
+                tray::IDM_SCHEMA_PINYIN | tray::IDM_SCHEMA_FUZZY | tray::IDM_SCHEMA_XIAOHE => {
+                    let schema = match id {
+                        tray::IDM_SCHEMA_FUZZY => SCHEMA_PINYIN_FUZZY,
+                        tray::IDM_SCHEMA_XIAOHE => SCHEMA_SHUANGPIN_XIAOHE,
+                        _ => SCHEMA_PINYIN,
+                    };
+                    st.update_config_and_secrets(|cfg, _| {
+                        cfg.schema_id = schema.to_string();
+                    });
+                    if let Some(engine) = st.rime.lock().unwrap().as_mut() {
+                        engine.set_active_schema(schema);
+                    }
+                }
+                tray::IDM_SKIN_GLASS | tray::IDM_SKIN_PAPER => {
+                    let skin = if id == tray::IDM_SKIN_GLASS {
+                        SkinId::LiquidGlass
+                    } else {
+                        SkinId::PaperElevated
+                    };
+                    st.update_config_and_secrets(|cfg, _| {
+                        cfg.skin = skin;
+                    });
+                }
+                tray::IDM_LAYOUT_HORIZ | tray::IDM_LAYOUT_VERT => {
+                    let horiz = id == tray::IDM_LAYOUT_HORIZ;
+                    st.update_config_and_secrets(|cfg, _| {
+                        cfg.horizontal_candidates = horiz;
+                    });
+                }
+                tray::IDM_SETTINGS => panel_wnd::open_settings_panel(st),
+                tray::IDM_REDEPLOY => {
+                    if let Some(engine) = st.rime.lock().unwrap().as_mut() {
+                        engine.redeploy();
+                    }
+                }
+                tray::IDM_EXIT => {
+                    UI_CTX.with(|cell| {
+                        if let Some(ctx) = cell.borrow().as_ref() {
+                            ctx.cand_wnd.hide();
+                        }
+                    });
+                    PostQuitMessage(0);
+                }
+                _ => {}
+            }
             LRESULT(0)
         }
         _ => DefWindowProcW(hwnd, msg, wparam, lparam),
-    }
+    }))
+    .unwrap_or_else(|_| DefWindowProcW(hwnd, msg, wparam, lparam))
 }

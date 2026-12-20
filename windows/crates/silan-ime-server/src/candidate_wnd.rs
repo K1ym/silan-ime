@@ -303,21 +303,53 @@ impl CandidateWindow {
     }
 
     pub fn update(&self, vm: CandidateViewModel) {
+        let mut dwm_update: Option<(HWND, SkinId, bool)> = None;
+        let mut hide_hwnd: Option<HWND> = None;
+        let mut show_rect: Option<(HWND, i32, i32, i32, i32)> = None;
+
         WND_INSTANCE.with(|cell| {
-            let mut opt = cell.borrow_mut();
+            let Ok(mut opt) = cell.try_borrow_mut() else {
+                return;
+            };
             let Some(inner) = opt.as_mut() else {
                 return;
             };
             let is_dark = is_system_dark_mode();
             if is_dark != inner.last_dark || vm.skin != inner.last_skin {
-                apply_dwm_glass(inner.hwnd, vm.skin, is_dark);
+                dwm_update = Some((inner.hwnd, vm.skin, is_dark));
                 inner.last_dark = is_dark;
                 inner.last_skin = vm.skin;
             }
             inner.vm = vm;
             inner.hovered = None;
-            inner.reposition_and_show();
+            match inner.plan_reposition() {
+                Some(rect) => show_rect = Some(rect),
+                None => hide_hwnd = Some(inner.hwnd),
+            }
         });
+
+        // Execute all Win32 windowing calls strictly outside RefCell borrow_mut()!
+        if let Some((hwnd, skin, is_dark)) = dwm_update {
+            apply_dwm_glass(hwnd, skin, is_dark);
+        }
+        if let Some(hwnd) = hide_hwnd {
+            unsafe {
+                let _ = ShowWindow(hwnd, SW_HIDE);
+            }
+        } else if let Some((hwnd, x, y, px_w, px_h)) = show_rect {
+            unsafe {
+                let _ = SetWindowPos(
+                    hwnd,
+                    HWND_TOPMOST,
+                    x,
+                    y,
+                    px_w,
+                    px_h,
+                    SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                );
+                let _ = InvalidateRect(hwnd, None, false);
+            }
+        }
     }
 
     pub fn hide(&self) {
@@ -469,14 +501,11 @@ impl CandidateWindowInner {
         }
     }
 
-    fn reposition_and_show(&mut self) {
+    fn plan_reposition(&mut self) -> Option<(HWND, i32, i32, i32, i32)> {
         let should_show = self.vm.voice_banner.is_some()
             || (self.vm.visible && (!self.vm.preedit.is_empty() || !self.vm.candidates.is_empty()));
         if !should_show {
-            unsafe {
-                let _ = ShowWindow(self.hwnd, SW_HIDE);
-            }
-            return;
+            return None;
         }
 
         let scale = self.dpi_scale();
@@ -528,18 +557,7 @@ impl CandidateWindowInner {
             y = (anchor.top - px_h - gap).max(work.top + 8);
         }
 
-        unsafe {
-            let _ = SetWindowPos(
-                self.hwnd,
-                HWND_TOPMOST,
-                x,
-                y,
-                px_w,
-                px_h,
-                SWP_NOACTIVATE | SWP_SHOWWINDOW,
-            );
-            let _ = InvalidateRect(self.hwnd, None, false);
-        }
+        Some((self.hwnd, x, y, px_w, px_h))
     }
 
     fn ensure_rt(&mut self, width: u32, height: u32) -> windows::core::Result<ID2D1HwndRenderTarget> {
@@ -906,13 +924,15 @@ unsafe extern "system" fn wnd_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
-    match msg {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match msg {
         WM_PAINT => {
             let mut ps = PAINTSTRUCT::default();
             BeginPaint(hwnd, &mut ps);
             WND_INSTANCE.with(|cell| {
-                if let Some(inner) = cell.borrow_mut().as_mut() {
-                    inner.paint();
+                if let Ok(mut guard) = cell.try_borrow_mut() {
+                    if let Some(inner) = guard.as_mut() {
+                        inner.paint();
+                    }
                 }
             });
             let _ = EndPaint(hwnd, &ps);
@@ -923,46 +943,62 @@ unsafe extern "system" fn wnd_proc(
         WM_MOUSEMOVE => {
             let x = (lparam.0 & 0xFFFF) as i16 as i32;
             let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
+            let mut need_track = false;
+            let mut need_redraw = false;
             WND_INSTANCE.with(|cell| {
-                if let Some(inner) = cell.borrow_mut().as_mut() {
-                    if !inner.tracking_mouse {
-                        let mut tme = TRACKMOUSEEVENT {
-                            cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
-                            dwFlags: TME_LEAVE,
-                            hwndTrack: hwnd,
-                            dwHoverTime: 0,
-                        };
-                        let _ = TrackMouseEvent(&mut tme);
-                        inner.tracking_mouse = true;
-                    }
-                    let hit = inner.hit_test_px(x, y);
-                    if hit != inner.hovered {
-                        inner.hovered = hit;
-                        let _ = InvalidateRect(hwnd, None, false);
+                if let Ok(mut guard) = cell.try_borrow_mut() {
+                    if let Some(inner) = guard.as_mut() {
+                        if !inner.tracking_mouse {
+                            inner.tracking_mouse = true;
+                            need_track = true;
+                        }
+                        let hit = inner.hit_test_px(x, y);
+                        if hit != inner.hovered {
+                            inner.hovered = hit;
+                            need_redraw = true;
+                        }
                     }
                 }
             });
+            if need_track {
+                let mut tme = TRACKMOUSEEVENT {
+                    cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+                    dwFlags: TME_LEAVE,
+                    hwndTrack: hwnd,
+                    dwHoverTime: 0,
+                };
+                let _ = TrackMouseEvent(&mut tme);
+            }
+            if need_redraw {
+                let _ = InvalidateRect(hwnd, None, false);
+            }
             LRESULT(0)
         }
         WM_MOUSELEAVE => {
+            let mut need_redraw = false;
             WND_INSTANCE.with(|cell| {
-                if let Some(inner) = cell.borrow_mut().as_mut() {
-                    inner.tracking_mouse = false;
-                    if inner.hovered.is_some() {
-                        inner.hovered = None;
-                        let _ = InvalidateRect(hwnd, None, false);
+                if let Ok(mut guard) = cell.try_borrow_mut() {
+                    if let Some(inner) = guard.as_mut() {
+                        inner.tracking_mouse = false;
+                        if inner.hovered.is_some() {
+                            inner.hovered = None;
+                            need_redraw = true;
+                        }
                     }
                 }
             });
+            if need_redraw {
+                let _ = InvalidateRect(hwnd, None, false);
+            }
             LRESULT(0)
         }
         WM_LBUTTONDOWN => {
             let x = (lparam.0 & 0xFFFF) as i16 as i32;
             let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
             let action = WND_INSTANCE.with(|cell| {
-                cell.borrow()
-                    .as_ref()
-                    .and_then(|inner| inner.hit_test_px(x, y))
+                cell.try_borrow()
+                    .ok()
+                    .and_then(|g| g.as_ref().and_then(|inner| inner.hit_test_px(x, y)))
             });
             if let Some(act) = action {
                 match act {
@@ -994,5 +1030,6 @@ unsafe extern "system" fn wnd_proc(
             LRESULT(0)
         }
         _ => DefWindowProcW(hwnd, msg, wparam, lparam),
-    }
+    }))
+    .unwrap_or_else(|_| DefWindowProcW(hwnd, msg, wparam, lparam))
 }

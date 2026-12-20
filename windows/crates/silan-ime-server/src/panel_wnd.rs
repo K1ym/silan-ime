@@ -20,7 +20,8 @@ use silan_ime_core::palette::{Palette, Rgba, SkinId};
 use silan_ime_core::silan_auth::{
     check_health, disconnect, exchange_pairing_token, parse_pair_url,
 };
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{BOOL, COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
@@ -195,20 +196,20 @@ impl Drop for ThemeResources {
 struct AskPanelState {
     hwnd: HWND,
     dpi: u32,
-    theme: ThemeResources,
+    theme: RefCell<ThemeResources>,
     history_edit: HWND,
     input_edit: HWND,
-    prev_foreground: HWND,
-    selected_text: Option<String>,
-    thinking: bool,
+    prev_foreground: Cell<isize>,
+    selected_text: RefCell<Option<String>>,
+    thinking: Cell<bool>,
     state: Arc<ServerState>,
 }
 
 struct SettingsPanelState {
     hwnd: HWND,
     dpi: u32,
-    theme: ThemeResources,
-    active_tab: usize,
+    theme: RefCell<ThemeResources>,
+    active_tab: Cell<usize>,
     // Tab control groups for fast visibility switching
     tab_controls: [Vec<HWND>; 4],
     // Tab 0 controls
@@ -232,7 +233,7 @@ struct SettingsPanelState {
     appname_toggle: HWND,
     // Persistent bar
     status_lbl: HWND,
-    status_tone: StatusTone,
+    status_tone: Cell<StatusTone>,
     // Sidebar tab buttons
     tab_btns: [HWND; 4],
     // Async status handoff
@@ -241,9 +242,17 @@ struct SettingsPanelState {
 }
 
 thread_local! {
-    static ASK_PANEL: RefCell<Option<AskPanelState>> = const { RefCell::new(None) };
-    static SETTINGS_PANEL: RefCell<Option<SettingsPanelState>> = const { RefCell::new(None) };
+    static ASK_PANEL: RefCell<Option<Rc<AskPanelState>>> = const { RefCell::new(None) };
+    static SETTINGS_PANEL: RefCell<Option<Rc<SettingsPanelState>>> = const { RefCell::new(None) };
     static ORIG_INPUT_WNDPROC: RefCell<WNDPROC> = const { RefCell::new(None) };
+}
+
+fn get_ask_panel() -> Option<Rc<AskPanelState>> {
+    ASK_PANEL.with(|cell| cell.borrow().clone())
+}
+
+fn get_settings_panel() -> Option<Rc<SettingsPanelState>> {
+    SETTINGS_PANEL.with(|cell| cell.borrow().clone())
 }
 
 fn colorref(c: Rgba) -> COLORREF {
@@ -827,41 +836,40 @@ pub fn open_ask_panel(state: Arc<ServerState>, initial_selection: Option<String>
         let _ = create_ctrl(hwnd, w!("BUTTON"), "复制最新回复", btn, 156, 438, 128, 34, IDC_ASK_COPY, dpi, theme.font_body);
 
         ASK_PANEL.with(|cell| {
-            *cell.borrow_mut() = Some(AskPanelState {
+            *cell.borrow_mut() = Some(Rc::new(AskPanelState {
                 hwnd,
                 dpi,
-                theme,
+                theme: RefCell::new(theme),
                 history_edit,
                 input_edit,
-                prev_foreground: prev_fg,
-                selected_text: initial_selection.clone(),
-                thinking: false,
+                prev_foreground: Cell::new(prev_fg.0 as isize),
+                selected_text: RefCell::new(initial_selection.clone()),
+                thinking: Cell::new(false),
                 state: state.clone(),
-            });
+            }));
         });
     }
 
-    ASK_PANEL.with(|cell| {
-        if let Some(p) = cell.borrow_mut().as_mut() {
-            let is_dark = crate::candidate_wnd::is_system_dark_mode();
-            if p.theme.is_dark != is_dark {
-                p.theme = ThemeResources::new(is_dark, p.dpi);
-                apply_win11_backdrop(p.hwnd, is_dark, DWMSBT_TRANSIENTWINDOW);
-            }
-            if prev_fg != p.hwnd {
-                p.prev_foreground = prev_fg;
-            }
-            p.selected_text = initial_selection;
-            render_ask_transcript(p);
-            unsafe {
-                let _ = ShowWindow(p.hwnd, SW_RESTORE);
-                let _ = ShowWindow(p.hwnd, SW_SHOW);
-                let _ = SetForegroundWindow(p.hwnd);
-                let _ = SetFocus(p.input_edit);
-                let _ = InvalidateRect(p.hwnd, None, true);
-            }
+    if let Some(p) = get_ask_panel() {
+        let is_dark = crate::candidate_wnd::is_system_dark_mode();
+        let theme_changed = p.theme.borrow().is_dark != is_dark;
+        if theme_changed {
+            *p.theme.borrow_mut() = ThemeResources::new(is_dark, p.dpi);
+            apply_win11_backdrop(p.hwnd, is_dark, DWMSBT_TRANSIENTWINDOW);
         }
-    });
+        if prev_fg != p.hwnd {
+            p.prev_foreground.set(prev_fg.0 as isize);
+        }
+        *p.selected_text.borrow_mut() = initial_selection;
+        render_ask_transcript(&p);
+        unsafe {
+            let _ = ShowWindow(p.hwnd, SW_RESTORE);
+            let _ = ShowWindow(p.hwnd, SW_SHOW);
+            let _ = SetForegroundWindow(p.hwnd);
+            let _ = SetFocus(p.input_edit);
+            let _ = InvalidateRect(p.hwnd, None, true);
+        }
+    }
 }
 
 unsafe extern "system" fn ask_input_subclass_proc(
@@ -870,30 +878,32 @@ unsafe extern "system" fn ask_input_subclass_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
-    if msg == WM_KEYDOWN && wparam.0 == VK_RETURN.0 as usize {
-        ASK_PANEL.with(|cell| {
-            if let Some(p) = cell.borrow().as_ref() {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        if msg == WM_KEYDOWN && wparam.0 == VK_RETURN.0 as usize {
+            if let Some(p) = get_ask_panel() {
                 let _ = PostMessageW(p.hwnd, WM_COMMAND, WPARAM(IDC_ASK_SEND), LPARAM(0));
             }
-        });
-        return LRESULT(0);
-    }
-    let orig = ORIG_INPUT_WNDPROC.with(|c| *c.borrow());
-    if orig.is_some() {
-        CallWindowProcW(orig, hwnd, msg, wparam, lparam)
-    } else {
-        DefWindowProcW(hwnd, msg, wparam, lparam)
-    }
+            return LRESULT(0);
+        }
+        let orig = ORIG_INPUT_WNDPROC.with(|c| *c.borrow());
+        if orig.is_some() {
+            CallWindowProcW(orig, hwnd, msg, wparam, lparam)
+        } else {
+            DefWindowProcW(hwnd, msg, wparam, lparam)
+        }
+    }))
+    .unwrap_or_else(|_| DefWindowProcW(hwnd, msg, wparam, lparam))
 }
 
 fn render_ask_transcript(p: &AskPanelState) {
     let mut out = String::new();
-    if let Some(ref sel) = p.selected_text {
+    let sel_copy = p.selected_text.borrow().clone();
+    if let Some(ref sel) = sel_copy {
         let preview: String = sel.chars().take(120).collect();
         out.push_str(&format!("[已选中原文] {preview}\r\n\r\n"));
     }
     let session = p.state.ask_session.lock().unwrap();
-    if session.messages.is_empty() && out.is_empty() && !p.thinking {
+    if session.messages.is_empty() && out.is_empty() && !p.thinking.get() {
         out.push_str(
             "输入任意问题直接与 Silan 多轮对话，按 Enter 发送。\r\n\
              或选中任意文本按 Ctrl+Shift+R 快速润色、翻译、精简。",
@@ -915,10 +925,11 @@ fn render_ask_transcript(p: &AskPanelState) {
             }
             out.push_str("\r\n");
         }
-        if p.thinking {
+        if p.thinking.get() {
             out.push_str("Silan：思考中…\r\n");
         }
     }
+    drop(session);
     set_control_text(p.history_edit, &out);
     unsafe {
         let len = GetWindowTextLengthW(p.history_edit) as usize;
@@ -996,254 +1007,243 @@ unsafe extern "system" fn ask_wnd_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
-    match msg {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match msg {
         WM_ERASEBKGND => LRESULT(1),
         WM_PAINT => {
             let mut ps = PAINTSTRUCT::default();
             let hdc = BeginPaint(hwnd, &mut ps);
-            ASK_PANEL.with(|cell| {
-                if let Some(p) = cell.borrow().as_ref() {
-                    let dpi = p.dpi;
-                    let pal = &p.theme.pal;
-                    let mut rc = RECT::default();
-                    let _ = GetClientRect(hwnd, &mut rc);
-                    let _ = FillRect(hdc, &rc, p.theme.window_brush);
+            if let Some(p) = get_ask_panel() {
+                let theme = p.theme.borrow();
+                let dpi = p.dpi;
+                let pal = &theme.pal;
+                let mut rc = RECT::default();
+                let _ = GetClientRect(hwnd, &mut rc);
+                let _ = FillRect(hdc, &rc, theme.window_brush);
 
-                    // Top header emblem & title
-                    draw_cobalt_emblem(hdc, scale(18, dpi), scale(17, dpi), scale(22, dpi), pal);
-                    draw_text_line(
-                        hdc,
-                        "问思兰",
-                        RECT {
-                            left: scale(48, dpi),
-                            top: scale(13, dpi),
-                            right: scale(160, dpi),
-                            bottom: scale(42, dpi),
-                        },
-                        p.theme.font_title,
-                        pal.ink,
-                        DT_LEFT.0 | DT_VCENTER.0 | DT_SINGLELINE.0,
-                    );
+                draw_cobalt_emblem(hdc, scale(18, dpi), scale(17, dpi), scale(22, dpi), pal);
+                draw_text_line(
+                    hdc,
+                    "问思兰",
+                    RECT {
+                        left: scale(48, dpi),
+                        top: scale(13, dpi),
+                        right: scale(160, dpi),
+                        bottom: scale(42, dpi),
+                    },
+                    theme.font_title,
+                    pal.ink,
+                    DT_LEFT.0 | DT_VCENTER.0 | DT_SINGLELINE.0,
+                );
 
-                    // Route status badge pill
-                    let cfg = p.state.config.lock().unwrap();
-                    let sec = p.state.secrets.lock().unwrap();
-                    let (badge_txt, badge_color) = if cfg.is_silan_paired() {
-                        ("Silan 后端已连接 · ime-m5", pal.status_ok)
-                    } else if cfg.is_openai_configured(&sec) {
-                        ("独立模型模式", pal.accent)
-                    } else {
-                        ("未配置 AI（前往设置）", pal.status_warn)
-                    };
-                    drop(sec);
-                    drop(cfg);
-                    let badge_rc = RECT {
+                let cfg = p.state.config.lock().unwrap();
+                let sec = p.state.secrets.lock().unwrap();
+                let (badge_txt, badge_color) = if cfg.is_silan_paired() {
+                    ("Silan 后端已连接 · ime-m5", pal.status_ok)
+                } else if cfg.is_openai_configured(&sec) {
+                    ("独立模型模式", pal.accent)
+                } else {
+                    ("未配置 AI（前往设置）", pal.status_warn)
+                };
+                drop(sec);
+                drop(cfg);
+                draw_text_line(
+                    hdc,
+                    badge_txt,
+                    RECT {
                         left: scale(132, dpi),
                         top: scale(17, dpi),
                         right: scale(350, dpi),
                         bottom: scale(39, dpi),
-                    };
-                    draw_text_line(
-                        hdc,
-                        badge_txt,
-                        badge_rc,
-                        p.theme.font_small,
-                        badge_color,
-                        DT_LEFT.0 | DT_VCENTER.0 | DT_SINGLELINE.0,
-                    );
+                    },
+                    theme.font_small,
+                    badge_color,
+                    DT_LEFT.0 | DT_VCENTER.0 | DT_SINGLELINE.0,
+                );
 
-                    // Rounded card container behind transcript EDIT
-                    draw_round_box(
-                        hdc,
-                        RECT {
-                            left: scale(18, dpi),
-                            top: scale(94, dpi),
-                            right: scale(582, dpi),
-                            bottom: scale(382, dpi),
-                        },
-                        scale(10, dpi),
-                        pal.card_bg,
-                        Some(pal.card_border),
-                    );
+                draw_round_box(
+                    hdc,
+                    RECT {
+                        left: scale(18, dpi),
+                        top: scale(94, dpi),
+                        right: scale(582, dpi),
+                        bottom: scale(382, dpi),
+                    },
+                    scale(10, dpi),
+                    pal.card_bg,
+                    Some(pal.card_border),
+                );
 
-                    // Rounded field frame behind input EDIT
-                    draw_round_box(
-                        hdc,
-                        RECT {
-                            left: scale(18, dpi),
-                            top: scale(391, dpi),
-                            right: scale(492, dpi),
-                            bottom: scale(425, dpi),
-                        },
-                        scale(8, dpi),
-                        pal.field_bg,
-                        Some(pal.card_border),
-                    );
+                draw_round_box(
+                    hdc,
+                    RECT {
+                        left: scale(18, dpi),
+                        top: scale(391, dpi),
+                        right: scale(492, dpi),
+                        bottom: scale(425, dpi),
+                    },
+                    scale(8, dpi),
+                    pal.field_bg,
+                    Some(pal.card_border),
+                );
 
-                    // Bottom hint
-                    draw_text_line(
-                        hdc,
-                        "Enter 发送 · 保留多轮上下文记忆",
-                        RECT {
-                            left: scale(300, dpi),
-                            top: scale(438, dpi),
-                            right: scale(582, dpi),
-                            bottom: scale(472, dpi),
-                        },
-                        p.theme.font_small,
-                        pal.ink_muted,
-                        DT_LEFT.0 | DT_VCENTER.0 | DT_SINGLELINE.0,
-                    );
-                }
-            });
+                draw_text_line(
+                    hdc,
+                    "Enter 发送 · 保留多轮上下文记忆",
+                    RECT {
+                        left: scale(300, dpi),
+                        top: scale(438, dpi),
+                        right: scale(582, dpi),
+                        bottom: scale(472, dpi),
+                    },
+                    theme.font_small,
+                    pal.ink_muted,
+                    DT_LEFT.0 | DT_VCENTER.0 | DT_SINGLELINE.0,
+                );
+            }
             let _ = EndPaint(hwnd, &ps);
             LRESULT(0)
         }
         WM_CTLCOLOREDIT => {
             let hdc = HDC(wparam.0 as *mut _);
-            ASK_PANEL.with(|cell| {
-                if let Some(p) = cell.borrow().as_ref() {
-                    SetTextColor(hdc, colorref(p.theme.pal.ink));
-                    SetBkColor(hdc, colorref(p.theme.pal.field_bg));
-                    return LRESULT(p.theme.field_brush.0 as isize);
-                }
-                DefWindowProcW(hwnd, msg, wparam, lparam)
-            })
+            if let Some(p) = get_ask_panel() {
+                let theme = p.theme.borrow();
+                SetTextColor(hdc, colorref(theme.pal.ink));
+                SetBkColor(hdc, colorref(theme.pal.field_bg));
+                return LRESULT(theme.field_brush.0 as isize);
+            }
+            DefWindowProcW(hwnd, msg, wparam, lparam)
         }
         WM_CTLCOLORSTATIC => {
             let hdc = HDC(wparam.0 as *mut _);
             let ctrl = HWND(lparam.0 as *mut _);
-            ASK_PANEL.with(|cell| {
-                if let Some(p) = cell.borrow().as_ref() {
-                    SetTextColor(hdc, colorref(p.theme.pal.ink));
-                    if ctrl == p.history_edit {
-                        SetBkColor(hdc, colorref(p.theme.pal.card_bg));
-                        return LRESULT(p.theme.card_brush.0 as isize);
-                    }
-                    SetBkColor(hdc, colorref(p.theme.pal.window_bg));
-                    return LRESULT(p.theme.window_brush.0 as isize);
+            if let Some(p) = get_ask_panel() {
+                let theme = p.theme.borrow();
+                SetTextColor(hdc, colorref(theme.pal.ink));
+                if ctrl == p.history_edit {
+                    SetBkColor(hdc, colorref(theme.pal.card_bg));
+                    return LRESULT(theme.card_brush.0 as isize);
                 }
-                DefWindowProcW(hwnd, msg, wparam, lparam)
-            })
+                SetBkColor(hdc, colorref(theme.pal.window_bg));
+                return LRESULT(theme.window_brush.0 as isize);
+            }
+            DefWindowProcW(hwnd, msg, wparam, lparam)
         }
         WM_DRAWITEM => {
             let dis = &*(lparam.0 as *const DRAWITEMSTRUCT);
-            ASK_PANEL.with(|cell| {
-                if let Some(p) = cell.borrow().as_ref() {
-                    let kind = match dis.CtlID as usize {
-                        IDC_ASK_SEND | IDC_ASK_INSERT => ButtonKind::PrimaryCobalt,
-                        _ => ButtonKind::GlassSecondary,
-                    };
-                    draw_owner_button(dis, kind, 0, p.theme.window_brush, &p.theme, p.dpi);
-                }
-            });
+            if let Some(p) = get_ask_panel() {
+                let theme = p.theme.borrow();
+                let kind = match dis.CtlID as usize {
+                    IDC_ASK_SEND | IDC_ASK_INSERT => ButtonKind::PrimaryCobalt,
+                    _ => ButtonKind::GlassSecondary,
+                };
+                draw_owner_button(dis, kind, 0, theme.window_brush, &theme, p.dpi);
+            }
             LRESULT(1)
         }
         WM_PANEL_RENDER => {
-            ASK_PANEL.with(|cell| {
-                if let Some(p) = cell.borrow_mut().as_mut() {
-                    p.thinking = wparam.0 != 0;
-                    render_ask_transcript(p);
-                }
-            });
+            if let Some(p) = get_ask_panel() {
+                p.thinking.set(wparam.0 != 0);
+                render_ask_transcript(&p);
+            }
             LRESULT(0)
         }
         WM_COMMAND => {
             let id = (wparam.0 & 0xFFFF) as usize;
-            ASK_PANEL.with(|cell| {
-                let binding = cell.borrow();
-                let Some(p) = binding.as_ref() else {
-                    return;
-                };
-                match id {
-                    IDC_ASK_SEND => {
-                        let q = get_control_text(p.input_edit).trim().to_string();
-                        if !q.is_empty() {
-                            set_control_text(p.input_edit, "");
-                            trigger_ask_or_rewrite(
-                                p.hwnd,
-                                p.state.clone(),
-                                AssistTask::AskSilan,
-                                false,
-                                q,
-                                p.selected_text.clone(),
-                            );
-                        }
+            let notify = (wparam.0 >> 16) & 0xFFFF;
+            if notify != 0 {
+                return LRESULT(0);
+            }
+            let Some(p) = get_ask_panel() else {
+                return LRESULT(0);
+            };
+            match id {
+                IDC_ASK_SEND => {
+                    let q = get_control_text(p.input_edit).trim().to_string();
+                    if !q.is_empty() {
+                        set_control_text(p.input_edit, "");
+                        let sel = p.selected_text.borrow().clone();
+                        trigger_ask_or_rewrite(
+                            p.hwnd,
+                            p.state.clone(),
+                            AssistTask::AskSilan,
+                            false,
+                            q,
+                            sel,
+                        );
                     }
-                    IDC_REWRITE_POLISH
-                    | IDC_REWRITE_EN
-                    | IDC_REWRITE_ZH
-                    | IDC_REWRITE_SHORT
-                    | IDC_REWRITE_FORMAL => {
-                        let action = match id {
-                            IDC_REWRITE_POLISH => RewriteAction::Polish,
-                            IDC_REWRITE_EN => RewriteAction::TranslateEn,
-                            IDC_REWRITE_ZH => RewriteAction::TranslateZh,
-                            IDC_REWRITE_SHORT => RewriteAction::Shorten,
-                            _ => RewriteAction::Formal,
-                        };
-                        let target = p
-                            .selected_text
-                            .clone()
-                            .filter(|s| !s.trim().is_empty())
-                            .or_else(|| {
-                                let t = get_control_text(p.input_edit);
-                                if t.trim().is_empty() { None } else { Some(t) }
-                            });
-                        if let Some(sel) = target {
-                            trigger_ask_or_rewrite(
-                                p.hwnd,
-                                p.state.clone(),
-                                AssistTask::Rewrite,
-                                action.prefers_fast_model(),
-                                action.instruction().to_string(),
-                                Some(sel),
-                            );
-                        }
-                    }
-                    IDC_ASK_NEW => {
-                        p.state.ask_session.lock().unwrap().clear();
-                        render_ask_transcript(p);
-                    }
-                    IDC_ASK_COPY => {
-                        let last = p
-                            .state
-                            .ask_session
-                            .lock()
-                            .unwrap()
-                            .messages
-                            .iter()
-                            .rev()
-                            .find(|m| m.role == ChatRole::Assistant)
-                            .map(|m| m.text.clone());
-                        if let Some(txt) = last {
-                            let _ = crate::clipboard::set_clipboard_text(&txt);
-                        }
-                    }
-                    IDC_ASK_INSERT => {
-                        let last = p
-                            .state
-                            .ask_session
-                            .lock()
-                            .unwrap()
-                            .messages
-                            .iter()
-                            .rev()
-                            .find(|m| m.role == ChatRole::Assistant)
-                            .map(|m| m.text.clone());
-                        if let Some(txt) = last {
-                            let target_fg = p.prev_foreground;
-                            let _ = ShowWindow(p.hwnd, SW_HIDE);
-                            let _ = SetForegroundWindow(target_fg);
-                            std::thread::spawn(move || {
-                                std::thread::sleep(std::time::Duration::from_millis(90));
-                                crate::clipboard::send_unicode_text(&txt);
-                            });
-                        }
-                    }
-                    _ => {}
                 }
-            });
+                IDC_REWRITE_POLISH
+                | IDC_REWRITE_EN
+                | IDC_REWRITE_ZH
+                | IDC_REWRITE_SHORT
+                | IDC_REWRITE_FORMAL => {
+                    let action = match id {
+                        IDC_REWRITE_POLISH => RewriteAction::Polish,
+                        IDC_REWRITE_EN => RewriteAction::TranslateEn,
+                        IDC_REWRITE_ZH => RewriteAction::TranslateZh,
+                        IDC_REWRITE_SHORT => RewriteAction::Shorten,
+                        _ => RewriteAction::Formal,
+                    };
+                    let sel_opt = p.selected_text.borrow().clone();
+                    let target = sel_opt
+                        .filter(|s| !s.trim().is_empty())
+                        .or_else(|| {
+                            let t = get_control_text(p.input_edit);
+                            if t.trim().is_empty() { None } else { Some(t) }
+                        });
+                    if let Some(sel) = target {
+                        trigger_ask_or_rewrite(
+                            p.hwnd,
+                            p.state.clone(),
+                            AssistTask::Rewrite,
+                            action.prefers_fast_model(),
+                            action.instruction().to_string(),
+                            Some(sel),
+                        );
+                    }
+                }
+                IDC_ASK_NEW => {
+                    p.state.ask_session.lock().unwrap().clear();
+                    render_ask_transcript(&p);
+                }
+                IDC_ASK_COPY => {
+                    let last = p
+                        .state
+                        .ask_session
+                        .lock()
+                        .unwrap()
+                        .messages
+                        .iter()
+                        .rev()
+                        .find(|m| m.role == ChatRole::Assistant)
+                        .map(|m| m.text.clone());
+                    if let Some(txt) = last {
+                        let _ = crate::clipboard::set_clipboard_text(&txt);
+                    }
+                }
+                IDC_ASK_INSERT => {
+                    let last = p
+                        .state
+                        .ask_session
+                        .lock()
+                        .unwrap()
+                        .messages
+                        .iter()
+                        .rev()
+                        .find(|m| m.role == ChatRole::Assistant)
+                        .map(|m| m.text.clone());
+                    if let Some(txt) = last {
+                        let target_fg = HWND(p.prev_foreground.get() as *mut _);
+                        let _ = ShowWindow(p.hwnd, SW_HIDE);
+                        let _ = SetForegroundWindow(target_fg);
+                        std::thread::spawn(move || {
+                            std::thread::sleep(std::time::Duration::from_millis(90));
+                            crate::clipboard::send_unicode_text(&txt);
+                        });
+                    }
+                }
+                _ => {}
+            }
             LRESULT(0)
         }
         WM_CLOSE => {
@@ -1251,7 +1251,8 @@ unsafe extern "system" fn ask_wnd_proc(
             LRESULT(0)
         }
         _ => DefWindowProcW(hwnd, msg, wparam, lparam),
-    }
+    }))
+    .unwrap_or_else(|_| DefWindowProcW(hwnd, msg, wparam, lparam))
 }
 
 // ============================================================================
@@ -1398,11 +1399,11 @@ pub fn open_settings_panel(state: Arc<ServerState>) {
         let _ = create_ctrl(hwnd, w!("BUTTON"), "保存设置", btn, 580, 504, 114, 36, IDC_SET_SAVE_BTN, dpi, theme.font_heading);
 
         SETTINGS_PANEL.with(|cell| {
-            *cell.borrow_mut() = Some(SettingsPanelState {
+            *cell.borrow_mut() = Some(Rc::new(SettingsPanelState {
                 hwnd,
                 dpi,
-                theme,
-                active_tab: 0,
+                theme: RefCell::new(theme),
+                active_tab: Cell::new(0),
                 tab_controls: [tab0_ctrls, tab1_ctrls, tab2_ctrls, tab3_ctrls],
                 schema_btns: [sc_py, sc_fz, sc_xh],
                 layout_btns: [ly_hz, ly_vt],
@@ -1420,34 +1421,33 @@ pub fn open_settings_panel(state: Arc<ServerState>) {
                 sync_toggle,
                 appname_toggle,
                 status_lbl,
-                status_tone: StatusTone::Neutral,
+                status_tone: Cell::new(StatusTone::Neutral),
                 tab_btns: [tab0, tab1, tab2, tab3],
                 pending_async: Arc::new(Mutex::new(None)),
                 state: state.clone(),
-            });
+            }));
         });
     }
 
-    SETTINGS_PANEL.with(|cell| {
-        if let Some(p) = cell.borrow_mut().as_mut() {
-            let is_dark = crate::candidate_wnd::is_system_dark_mode();
-            if p.theme.is_dark != is_dark {
-                p.theme = ThemeResources::new(is_dark, p.dpi);
-                apply_win11_backdrop(p.hwnd, is_dark, DWMSBT_MAINWINDOW);
-            }
-            populate_settings_fields(p);
-            switch_settings_tab(p, p.active_tab);
-            unsafe {
-                let _ = ShowWindow(p.hwnd, SW_RESTORE);
-                let _ = ShowWindow(p.hwnd, SW_SHOW);
-                let _ = SetForegroundWindow(p.hwnd);
-                let _ = InvalidateRect(p.hwnd, None, true);
-            }
+    if let Some(p) = get_settings_panel() {
+        let is_dark = crate::candidate_wnd::is_system_dark_mode();
+        let theme_changed = p.theme.borrow().is_dark != is_dark;
+        if theme_changed {
+            *p.theme.borrow_mut() = ThemeResources::new(is_dark, p.dpi);
+            apply_win11_backdrop(p.hwnd, is_dark, DWMSBT_MAINWINDOW);
         }
-    });
+        populate_settings_fields(&p);
+        switch_settings_tab(&p, p.active_tab.get());
+        unsafe {
+            let _ = ShowWindow(p.hwnd, SW_RESTORE);
+            let _ = ShowWindow(p.hwnd, SW_SHOW);
+            let _ = SetForegroundWindow(p.hwnd);
+            let _ = InvalidateRect(p.hwnd, None, true);
+        }
+    }
 }
 
-fn populate_settings_fields(p: &mut SettingsPanelState) {
+fn populate_settings_fields(p: &SettingsPanelState) {
     let cfg = p.state.config.lock().unwrap().clone();
     let secrets = p.state.secrets.lock().unwrap().clone();
     set_control_text(p.silan_url, &cfg.silan_server_url);
@@ -1459,7 +1459,7 @@ fn populate_settings_fields(p: &mut SettingsPanelState) {
     refresh_pairing_summary(p);
 }
 
-fn refresh_pairing_summary(p: &mut SettingsPanelState) {
+fn refresh_pairing_summary(p: &SettingsPanelState) {
     let cfg = p.state.config.lock().unwrap().clone();
     let summary = if cfg.is_silan_paired() {
         let space_note = if !cfg.silan_allowed_space_ids.is_empty() {
@@ -1486,19 +1486,20 @@ fn refresh_pairing_summary(p: &mut SettingsPanelState) {
     }
 }
 
-fn set_settings_status(p: &mut SettingsPanelState, text: &str, tone: StatusTone) {
-    p.status_tone = tone;
+fn set_settings_status(p: &SettingsPanelState, text: &str, tone: StatusTone) {
+    p.status_tone.set(tone);
     set_control_text(p.status_lbl, text);
     unsafe {
         let _ = InvalidateRect(p.status_lbl, None, true);
     }
 }
 
-fn switch_settings_tab(p: &mut SettingsPanelState, tab: usize) {
-    p.active_tab = tab.min(3);
+fn switch_settings_tab(p: &SettingsPanelState, tab: usize) {
+    let idx_active = tab.min(3);
+    p.active_tab.set(idx_active);
     unsafe {
         for (idx, group) in p.tab_controls.iter().enumerate() {
-            let cmd = if idx == p.active_tab { SW_SHOW } else { SW_HIDE };
+            let cmd = if idx == idx_active { SW_SHOW } else { SW_HIDE };
             for &h in group {
                 let _ = ShowWindow(h, cmd);
             }
@@ -1529,13 +1530,15 @@ fn post_async_settings_result(
 }
 
 unsafe fn paint_settings_hub(hdc: HDC, p: &SettingsPanelState) {
+    let theme = p.theme.borrow();
     let dpi = p.dpi;
-    let pal = &p.theme.pal;
+    let pal = &theme.pal;
+    let active_tab = p.active_tab.get();
     let mut rc = RECT::default();
     let _ = GetClientRect(p.hwnd, &mut rc);
 
     // 1. Right main sheet background
-    let _ = FillRect(hdc, &rc, p.theme.window_brush);
+    let _ = FillRect(hdc, &rc, theme.window_brush);
 
     // 2. Left sidebar sheet (`184` DIP wide)
     let sidebar_w = scale(184, dpi);
@@ -1545,7 +1548,7 @@ unsafe fn paint_settings_hub(hdc: HDC, p: &SettingsPanelState) {
         right: sidebar_w,
         bottom: rc.bottom,
     };
-    let _ = FillRect(hdc, &sidebar_rc, p.theme.sidebar_brush);
+    let _ = FillRect(hdc, &sidebar_rc, theme.sidebar_brush);
 
     // Crisp 1px vertical divider between sidebar & content sheet
     let div_pen = CreatePen(PS_SOLID, 1, colorref(blend_rgba(pal.divider, pal.window_bg)));
@@ -1571,7 +1574,7 @@ unsafe fn paint_settings_hub(hdc: HDC, p: &SettingsPanelState) {
             right: scale(176, dpi),
             bottom: scale(42, dpi),
         },
-        p.theme.font_heading,
+        theme.font_heading,
         pal.ink,
         DT_LEFT.0 | DT_VCENTER.0 | DT_SINGLELINE.0,
     );
@@ -1584,7 +1587,7 @@ unsafe fn paint_settings_hub(hdc: HDC, p: &SettingsPanelState) {
             right: scale(176, dpi),
             bottom: scale(58, dpi),
         },
-        p.theme.font_small,
+        theme.font_small,
         pal.ink_muted,
         DT_LEFT.0 | DT_VCENTER.0 | DT_SINGLELINE.0,
     );
@@ -1599,7 +1602,7 @@ unsafe fn paint_settings_hub(hdc: HDC, p: &SettingsPanelState) {
             right: scale(172, dpi),
             bottom: scale(522, dpi),
         },
-        p.theme.font_small,
+        theme.font_small,
         pal.ink_muted,
         DT_LEFT.0 | DT_VCENTER.0 | DT_SINGLELINE.0,
     );
@@ -1612,7 +1615,7 @@ unsafe fn paint_settings_hub(hdc: HDC, p: &SettingsPanelState) {
             right: scale(172, dpi),
             bottom: scale(540, dpi),
         },
-        p.theme.font_small,
+        theme.font_small,
         pal.ink_muted,
         DT_LEFT.0 | DT_VCENTER.0 | DT_SINGLELINE.0,
     );
@@ -1640,7 +1643,7 @@ unsafe fn paint_settings_hub(hdc: HDC, p: &SettingsPanelState) {
                 right: scale(x + w - 16, dpi),
                 bottom: scale(y + 34, dpi),
             },
-            p.theme.font_heading,
+            theme.font_heading,
             pal.ink,
             DT_LEFT.0 | DT_VCENTER.0 | DT_SINGLELINE.0,
         );
@@ -1671,13 +1674,13 @@ unsafe fn paint_settings_hub(hdc: HDC, p: &SettingsPanelState) {
                 right: scale(x + w, dpi),
                 bottom: scale(y + h, dpi),
             },
-            if muted { p.theme.font_small } else { p.theme.font_body },
+            if muted { theme.font_small } else { theme.font_body },
             if muted { pal.ink_muted } else { pal.ink_secondary },
             DT_LEFT.0 | DT_VCENTER.0 | DT_SINGLELINE.0,
         );
     };
 
-    let header_title = match p.active_tab {
+    let header_title = match active_tab {
         0 => "常规与输入",
         1 => "外观与快捷键",
         2 => "Silan 配对与 AI",
@@ -1692,12 +1695,12 @@ unsafe fn paint_settings_hub(hdc: HDC, p: &SettingsPanelState) {
             right: scale(690, dpi),
             bottom: scale(48, dpi),
         },
-        p.theme.font_title,
+        theme.font_title,
         pal.ink,
         DT_LEFT.0 | DT_VCENTER.0 | DT_SINGLELINE.0,
     );
 
-    match p.active_tab {
+    match active_tab {
         0 => {
             draw_card(204, 58, 492, 214, "输入方案与候选栏");
             draw_label(220, 86, 200, 20, "拼音 / 双拼方案", true);
@@ -1756,7 +1759,7 @@ unsafe fn paint_settings_hub(hdc: HDC, p: &SettingsPanelState) {
                         right: scale(366, dpi),
                         bottom: scale(y + 24, dpi),
                     },
-                    p.theme.font_small,
+                    theme.font_small,
                     pal.accent,
                     DT_LEFT.0 | DT_VCENTER.0 | DT_SINGLELINE.0,
                 );
@@ -1826,451 +1829,495 @@ unsafe extern "system" fn settings_wnd_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
-    match msg {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match msg {
         WM_ERASEBKGND => LRESULT(1),
         WM_PAINT => {
             let mut ps = PAINTSTRUCT::default();
             let hdc = BeginPaint(hwnd, &mut ps);
-            SETTINGS_PANEL.with(|cell| {
-                if let Some(p) = cell.borrow().as_ref() {
-                    paint_settings_hub(hdc, p);
-                }
-            });
+            if let Some(p) = get_settings_panel() {
+                paint_settings_hub(hdc, &p);
+            }
             let _ = EndPaint(hwnd, &ps);
             LRESULT(0)
         }
         WM_CTLCOLOREDIT => {
             let hdc = HDC(wparam.0 as *mut _);
-            SETTINGS_PANEL.with(|cell| {
-                if let Some(p) = cell.borrow().as_ref() {
-                    SetTextColor(hdc, colorref(p.theme.pal.ink));
-                    SetBkColor(hdc, colorref(p.theme.pal.field_bg));
-                    return LRESULT(p.theme.field_brush.0 as isize);
-                }
-                DefWindowProcW(hwnd, msg, wparam, lparam)
-            })
+            if let Some(p) = get_settings_panel() {
+                let theme = p.theme.borrow();
+                SetTextColor(hdc, colorref(theme.pal.ink));
+                SetBkColor(hdc, colorref(theme.pal.field_bg));
+                return LRESULT(theme.field_brush.0 as isize);
+            }
+            DefWindowProcW(hwnd, msg, wparam, lparam)
         }
         WM_CTLCOLORSTATIC | WM_CTLCOLORBTN => {
             let hdc = HDC(wparam.0 as *mut _);
             let ctrl = HWND(lparam.0 as *mut _);
-            SETTINGS_PANEL.with(|cell| {
-                if let Some(p) = cell.borrow().as_ref() {
-                    if ctrl == p.status_lbl {
-                        let col = match p.status_tone {
-                            StatusTone::Ok => p.theme.pal.status_ok,
-                            StatusTone::Err => p.theme.pal.status_err,
-                            StatusTone::Neutral => p.theme.pal.ink_secondary,
-                        };
-                        SetTextColor(hdc, colorref(col));
-                        SetBkColor(hdc, colorref(p.theme.pal.window_bg));
-                        return LRESULT(p.theme.window_brush.0 as isize);
-                    }
-                    if ctrl == p.pair_summary {
-                        let paired = p.state.config.lock().unwrap().is_silan_paired();
-                        let col = if paired {
-                            p.theme.pal.status_ok
-                        } else {
-                            p.theme.pal.ink_muted
-                        };
-                        SetTextColor(hdc, colorref(col));
-                        SetBkColor(hdc, colorref(p.theme.pal.card_bg));
-                        return LRESULT(p.theme.card_brush.0 as isize);
-                    }
-                    SetTextColor(hdc, colorref(p.theme.pal.ink_secondary));
-                    SetBkColor(hdc, colorref(p.theme.pal.card_bg));
-                    return LRESULT(p.theme.card_brush.0 as isize);
+            if let Some(p) = get_settings_panel() {
+                let theme = p.theme.borrow();
+                if ctrl == p.status_lbl {
+                    let col = match p.status_tone.get() {
+                        StatusTone::Ok => theme.pal.status_ok,
+                        StatusTone::Err => theme.pal.status_err,
+                        StatusTone::Neutral => theme.pal.ink_secondary,
+                    };
+                    SetTextColor(hdc, colorref(col));
+                    SetBkColor(hdc, colorref(theme.pal.window_bg));
+                    return LRESULT(theme.window_brush.0 as isize);
                 }
-                DefWindowProcW(hwnd, msg, wparam, lparam)
-            })
+                if ctrl == p.pair_summary {
+                    let paired = p.state.config.lock().unwrap().is_silan_paired();
+                    let col = if paired {
+                        theme.pal.status_ok
+                    } else {
+                        theme.pal.ink_muted
+                    };
+                    SetTextColor(hdc, colorref(col));
+                    SetBkColor(hdc, colorref(theme.pal.card_bg));
+                    return LRESULT(theme.card_brush.0 as isize);
+                }
+                SetTextColor(hdc, colorref(theme.pal.ink_secondary));
+                SetBkColor(hdc, colorref(theme.pal.card_bg));
+                return LRESULT(theme.card_brush.0 as isize);
+            }
+            DefWindowProcW(hwnd, msg, wparam, lparam)
         }
         WM_DRAWITEM => {
             let dis = &*(lparam.0 as *const DRAWITEMSTRUCT);
-            SETTINGS_PANEL.with(|cell| {
-                if let Some(p) = cell.borrow().as_ref() {
-                    let cfg = p.state.config.lock().unwrap();
-                    let kind = match dis.CtlID as usize {
-                        IDC_TAB_GENERAL => ButtonKind::SidebarTab { tab_idx: 0 },
-                        IDC_TAB_APPEARANCE => ButtonKind::SidebarTab { tab_idx: 1 },
-                        IDC_TAB_SILAN_AI => ButtonKind::SidebarTab { tab_idx: 2 },
-                        IDC_TAB_PRIVACY => ButtonKind::SidebarTab { tab_idx: 3 },
-                        IDC_SET_SCHEMA_PINYIN => ButtonKind::ChoicePill {
-                            active: cfg.schema_id == SCHEMA_PINYIN,
-                        },
-                        IDC_SET_SCHEMA_FUZZY => ButtonKind::ChoicePill {
-                            active: cfg.schema_id == SCHEMA_PINYIN_FUZZY,
-                        },
-                        IDC_SET_SCHEMA_XIAOHE => ButtonKind::ChoicePill {
-                            active: cfg.schema_id == SCHEMA_SHUANGPIN_XIAOHE,
-                        },
-                        IDC_SET_LAYOUT_HORIZ => ButtonKind::ChoicePill {
-                            active: cfg.horizontal_candidates,
-                        },
-                        IDC_SET_LAYOUT_VERT => ButtonKind::ChoicePill {
-                            active: !cfg.horizontal_candidates,
-                        },
-                        IDC_SET_SKIN_GLASS => ButtonKind::ChoicePill {
-                            active: cfg.skin == SkinId::LiquidGlass,
-                        },
-                        IDC_SET_SKIN_PAPER => ButtonKind::ChoicePill {
-                            active: cfg.skin == SkinId::PaperElevated,
-                        },
-                        IDC_SET_SHIFT_TOGGLE => ButtonKind::ToggleSwitch {
-                            checked: cfg.shift_toggles_ascii,
-                        },
-                        IDC_SET_POLISH_TOGGLE => ButtonKind::ToggleSwitch {
-                            checked: cfg.voice_auto_polish,
-                        },
-                        IDC_SET_SYNC_TOGGLE => ButtonKind::ToggleSwitch {
-                            checked: cfg.silan_typing_sync_enabled,
-                        },
-                        IDC_SET_APPNAME_TOGGLE => ButtonKind::ToggleSwitch {
-                            checked: cfg.silan_include_app_name,
-                        },
-                        IDC_SET_SAVE_BTN | IDC_SET_PAIR_BTN | IDC_SET_OPEN_ASK_BTN => {
-                            ButtonKind::PrimaryCobalt
-                        }
-                        IDC_SET_DISCONNECT_BTN | IDC_SET_DEL_ALL_BTN => ButtonKind::Destructive,
-                        _ => ButtonKind::GlassSecondary,
-                    };
-                    drop(cfg);
-                    let bg_brush = match dis.CtlID as usize {
-                        IDC_TAB_GENERAL | IDC_TAB_APPEARANCE | IDC_TAB_SILAN_AI | IDC_TAB_PRIVACY => {
-                            p.theme.sidebar_brush
-                        }
-                        IDC_SET_SAVE_BTN => p.theme.window_brush,
-                        _ => p.theme.card_brush,
-                    };
-                    draw_owner_button(dis, kind, p.active_tab, bg_brush, &p.theme, p.dpi);
-                }
-            });
+            if let Some(p) = get_settings_panel() {
+                let theme = p.theme.borrow();
+                let cfg = p.state.config.lock().unwrap();
+                let kind = match dis.CtlID as usize {
+                    IDC_TAB_GENERAL => ButtonKind::SidebarTab { tab_idx: 0 },
+                    IDC_TAB_APPEARANCE => ButtonKind::SidebarTab { tab_idx: 1 },
+                    IDC_TAB_SILAN_AI => ButtonKind::SidebarTab { tab_idx: 2 },
+                    IDC_TAB_PRIVACY => ButtonKind::SidebarTab { tab_idx: 3 },
+                    IDC_SET_SCHEMA_PINYIN => ButtonKind::ChoicePill {
+                        active: cfg.schema_id == SCHEMA_PINYIN,
+                    },
+                    IDC_SET_SCHEMA_FUZZY => ButtonKind::ChoicePill {
+                        active: cfg.schema_id == SCHEMA_PINYIN_FUZZY,
+                    },
+                    IDC_SET_SCHEMA_XIAOHE => ButtonKind::ChoicePill {
+                        active: cfg.schema_id == SCHEMA_SHUANGPIN_XIAOHE,
+                    },
+                    IDC_SET_LAYOUT_HORIZ => ButtonKind::ChoicePill {
+                        active: cfg.horizontal_candidates,
+                    },
+                    IDC_SET_LAYOUT_VERT => ButtonKind::ChoicePill {
+                        active: !cfg.horizontal_candidates,
+                    },
+                    IDC_SET_SKIN_GLASS => ButtonKind::ChoicePill {
+                        active: cfg.skin == SkinId::LiquidGlass,
+                    },
+                    IDC_SET_SKIN_PAPER => ButtonKind::ChoicePill {
+                        active: cfg.skin == SkinId::PaperElevated,
+                    },
+                    IDC_SET_SHIFT_TOGGLE => ButtonKind::ToggleSwitch {
+                        checked: cfg.shift_toggles_ascii,
+                    },
+                    IDC_SET_POLISH_TOGGLE => ButtonKind::ToggleSwitch {
+                        checked: cfg.voice_auto_polish,
+                    },
+                    IDC_SET_SYNC_TOGGLE => ButtonKind::ToggleSwitch {
+                        checked: cfg.silan_typing_sync_enabled,
+                    },
+                    IDC_SET_APPNAME_TOGGLE => ButtonKind::ToggleSwitch {
+                        checked: cfg.silan_include_app_name,
+                    },
+                    IDC_SET_SAVE_BTN | IDC_SET_PAIR_BTN | IDC_SET_OPEN_ASK_BTN => {
+                        ButtonKind::PrimaryCobalt
+                    }
+                    IDC_SET_DISCONNECT_BTN | IDC_SET_DEL_ALL_BTN => ButtonKind::Destructive,
+                    _ => ButtonKind::GlassSecondary,
+                };
+                drop(cfg);
+                let bg_brush = match dis.CtlID as usize {
+                    IDC_TAB_GENERAL | IDC_TAB_APPEARANCE | IDC_TAB_SILAN_AI | IDC_TAB_PRIVACY => {
+                        theme.sidebar_brush
+                    }
+                    IDC_SET_SAVE_BTN => theme.window_brush,
+                    _ => theme.card_brush,
+                };
+                draw_owner_button(dis, kind, p.active_tab.get(), bg_brush, &theme, p.dpi);
+            }
             LRESULT(1)
         }
         WM_SETTINGS_ASYNC_DONE => {
-            SETTINGS_PANEL.with(|cell| {
-                if let Some(p) = cell.borrow_mut().as_mut() {
-                    let result = p.pending_async.lock().unwrap().take();
-                    if let Some((msg_text, tone, refresh)) = result {
-                        if refresh {
-                            populate_settings_fields(p);
-                            set_control_text(p.pair_token, "");
-                        }
-                        set_settings_status(p, &msg_text, tone);
-                        let _ = InvalidateRect(p.hwnd, None, true);
+            if let Some(p) = get_settings_panel() {
+                let result = p.pending_async.lock().unwrap().take();
+                if let Some((msg_text, tone, refresh)) = result {
+                    if refresh {
+                        populate_settings_fields(&p);
+                        set_control_text(p.pair_token, "");
                     }
+                    set_settings_status(&p, &msg_text, tone);
+                    let _ = InvalidateRect(p.hwnd, None, true);
                 }
-            });
+            }
             LRESULT(0)
         }
         WM_COMMAND => {
             let id = (wparam.0 & 0xFFFF) as usize;
-            let mut open_ask_after: Option<Arc<ServerState>> = None;
-            SETTINGS_PANEL.with(|cell| {
-                let mut binding = cell.borrow_mut();
-                let Some(p) = binding.as_mut() else {
-                    return;
-                };
-                match id {
-                    IDC_TAB_GENERAL => switch_settings_tab(p, 0),
-                    IDC_TAB_APPEARANCE => switch_settings_tab(p, 1),
-                    IDC_TAB_SILAN_AI => switch_settings_tab(p, 2),
-                    IDC_TAB_PRIVACY => switch_settings_tab(p, 3),
+            let notify = (wparam.0 >> 16) & 0xFFFF;
+            // Only act on BN_CLICKED (0) — ignore EN_CHANGE / EN_UPDATE / EN_SETFOCUS from EDIT controls!
+            if notify != 0 {
+                return LRESULT(0);
+            }
+            let Some(p) = get_settings_panel() else {
+                return LRESULT(0);
+            };
+            match id {
+                IDC_TAB_GENERAL => switch_settings_tab(&p, 0),
+                IDC_TAB_APPEARANCE => switch_settings_tab(&p, 1),
+                IDC_TAB_SILAN_AI => switch_settings_tab(&p, 2),
+                IDC_TAB_PRIVACY => switch_settings_tab(&p, 3),
 
-                    IDC_SET_SCHEMA_PINYIN | IDC_SET_SCHEMA_FUZZY | IDC_SET_SCHEMA_XIAOHE => {
-                        let schema = match id {
-                            IDC_SET_SCHEMA_FUZZY => SCHEMA_PINYIN_FUZZY,
-                            IDC_SET_SCHEMA_XIAOHE => SCHEMA_SHUANGPIN_XIAOHE,
-                            _ => SCHEMA_PINYIN,
-                        };
-                        p.state.update_config_and_secrets(|cfg, _| {
-                            cfg.schema_id = schema.to_string();
-                        });
-                        if let Some(engine) = p.state.rime.lock().unwrap().as_mut() {
-                            engine.set_active_schema(schema);
-                        }
-                        for &b in &p.schema_btns {
-                            let _ = InvalidateRect(b, None, true);
-                        }
-                        set_settings_status(p, &format!("已切换输入方案：{schema}"), StatusTone::Ok);
+                IDC_SET_SCHEMA_PINYIN | IDC_SET_SCHEMA_FUZZY | IDC_SET_SCHEMA_XIAOHE => {
+                    let schema = match id {
+                        IDC_SET_SCHEMA_FUZZY => SCHEMA_PINYIN_FUZZY,
+                        IDC_SET_SCHEMA_XIAOHE => SCHEMA_SHUANGPIN_XIAOHE,
+                        _ => SCHEMA_PINYIN,
+                    };
+                    p.state.update_config_and_secrets(|cfg, _| {
+                        cfg.schema_id = schema.to_string();
+                    });
+                    if let Some(engine) = p.state.rime.lock().unwrap().as_mut() {
+                        engine.set_active_schema(schema);
                     }
-                    IDC_SET_LAYOUT_HORIZ | IDC_SET_LAYOUT_VERT => {
-                        let horiz = id == IDC_SET_LAYOUT_HORIZ;
-                        p.state.update_config_and_secrets(|cfg, _| {
-                            cfg.horizontal_candidates = horiz;
-                        });
-                        for &b in &p.layout_btns {
-                            let _ = InvalidateRect(b, None, true);
-                        }
-                        set_settings_status(
-                            p,
-                            if horiz { "已切换为横排候选栏" } else { "已切换为竖排候选栏" },
-                            StatusTone::Ok,
-                        );
+                    for &b in &p.schema_btns {
+                        let _ = InvalidateRect(b, None, true);
                     }
-                    IDC_SET_SHIFT_TOGGLE => {
-                        let mut new_val = false;
-                        p.state.update_config_and_secrets(|cfg, _| {
-                            cfg.shift_toggles_ascii = !cfg.shift_toggles_ascii;
-                            new_val = cfg.shift_toggles_ascii;
-                        });
-                        let _ = InvalidateRect(p.shift_toggle, None, true);
-                        set_settings_status(
-                            p,
-                            if new_val {
-                                "已开启：单按 Shift 切换中/英文"
-                            } else {
-                                "已关闭：单按 Shift 切换中/英文"
-                            },
-                            StatusTone::Ok,
-                        );
+                    set_settings_status(&p, &format!("已切换输入方案：{schema}"), StatusTone::Ok);
+                }
+                IDC_SET_LAYOUT_HORIZ | IDC_SET_LAYOUT_VERT => {
+                    let horiz = id == IDC_SET_LAYOUT_HORIZ;
+                    p.state.update_config_and_secrets(|cfg, _| {
+                        cfg.horizontal_candidates = horiz;
+                    });
+                    for &b in &p.layout_btns {
+                        let _ = InvalidateRect(b, None, true);
                     }
-                    IDC_SET_REDEPLOY_BTN => {
-                        let ok = if let Some(engine) = p.state.rime.lock().unwrap().as_mut() {
-                            engine.redeploy();
-                            true
+                    set_settings_status(
+                        &p,
+                        if horiz { "已切换为横排候选栏" } else { "已切换为竖排候选栏" },
+                        StatusTone::Ok,
+                    );
+                }
+                IDC_SET_SHIFT_TOGGLE => {
+                    let mut new_val = false;
+                    p.state.update_config_and_secrets(|cfg, _| {
+                        cfg.shift_toggles_ascii = !cfg.shift_toggles_ascii;
+                        new_val = cfg.shift_toggles_ascii;
+                    });
+                    let _ = InvalidateRect(p.shift_toggle, None, true);
+                    set_settings_status(
+                        &p,
+                        if new_val {
+                            "已开启：单按 Shift 切换中/英文"
                         } else {
-                            false
-                        };
-                        if ok {
-                            set_settings_status(p, "Rime 词库已重新部署", StatusTone::Ok);
+                            "已关闭：单按 Shift 切换中/英文"
+                        },
+                        StatusTone::Ok,
+                    );
+                }
+                IDC_SET_REDEPLOY_BTN => {
+                    let ok = if let Some(engine) = p.state.rime.lock().unwrap().as_mut() {
+                        engine.redeploy();
+                        true
+                    } else {
+                        false
+                    };
+                    if ok {
+                        set_settings_status(&p, "Rime 词库已重新部署", StatusTone::Ok);
+                    } else {
+                        set_settings_status(&p, "Rime 引擎尚未就绪", StatusTone::Err);
+                    }
+                }
+                IDC_SET_SYNC_DICT_BTN => {
+                    let ok = if let Some(engine) = p.state.rime.lock().unwrap().as_mut() {
+                        engine.sync_user_data();
+                        true
+                    } else {
+                        false
+                    };
+                    if ok {
+                        set_settings_status(&p, "Rime 用户词典已同步保存", StatusTone::Ok);
+                    } else {
+                        set_settings_status(&p, "Rime 引擎尚未就绪", StatusTone::Err);
+                    }
+                }
+                IDC_SET_SKIN_GLASS | IDC_SET_SKIN_PAPER => {
+                    let skin = if id == IDC_SET_SKIN_GLASS {
+                        SkinId::LiquidGlass
+                    } else {
+                        SkinId::PaperElevated
+                    };
+                    p.state.update_config_and_secrets(|cfg, _| {
+                        cfg.skin = skin;
+                    });
+                    for &b in &p.skin_btns {
+                        let _ = InvalidateRect(b, None, true);
+                    }
+                    set_settings_status(
+                        &p,
+                        if skin == SkinId::LiquidGlass {
+                            "外观已切换为液态玻璃 (Win11 Acrylic)"
                         } else {
-                            set_settings_status(p, "Rime 引擎尚未就绪", StatusTone::Err);
-                        }
-                    }
-                    IDC_SET_SYNC_DICT_BTN => {
-                        let ok = if let Some(engine) = p.state.rime.lock().unwrap().as_mut() {
-                            engine.sync_user_data();
-                            true
-                        } else {
-                            false
-                        };
-                        if ok {
-                            set_settings_status(p, "Rime 用户词典已同步保存", StatusTone::Ok);
-                        } else {
-                            set_settings_status(p, "Rime 引擎尚未就绪", StatusTone::Err);
-                        }
-                    }
-                    IDC_SET_SKIN_GLASS | IDC_SET_SKIN_PAPER => {
-                        let skin = if id == IDC_SET_SKIN_GLASS {
-                            SkinId::LiquidGlass
-                        } else {
-                            SkinId::PaperElevated
-                        };
-                        p.state.update_config_and_secrets(|cfg, _| {
-                            cfg.skin = skin;
-                        });
-                        for &b in &p.skin_btns {
-                            let _ = InvalidateRect(b, None, true);
-                        }
-                        set_settings_status(
-                            p,
-                            if skin == SkinId::LiquidGlass {
-                                "外观已切换为液态玻璃 (Win11 Acrylic)"
-                            } else {
-                                "外观已切换为素笺浮键"
-                            },
-                            StatusTone::Ok,
-                        );
-                    }
-                    IDC_SET_OPEN_ASK_BTN => {
-                        open_ask_after = Some(p.state.clone());
-                    }
-                    IDC_SET_POLISH_TOGGLE => {
-                        let mut v = false;
-                        p.state.update_config_and_secrets(|cfg, _| {
-                            cfg.voice_auto_polish = !cfg.voice_auto_polish;
-                            v = cfg.voice_auto_polish;
-                        });
-                        let _ = InvalidateRect(p.polish_toggle, None, true);
-                        set_settings_status(
-                            p,
-                            if v { "语音成文自动 AI 润色已开启" } else { "语音成文自动 AI 润色已关闭" },
-                            StatusTone::Ok,
-                        );
-                    }
-                    IDC_SET_SYNC_TOGGLE => {
-                        let mut v = false;
-                        p.state.update_config_and_secrets(|cfg, _| {
-                            cfg.silan_typing_sync_enabled = !cfg.silan_typing_sync_enabled;
-                            v = cfg.silan_typing_sync_enabled;
-                        });
-                        let _ = InvalidateRect(p.sync_toggle, None, true);
-                        set_settings_status(
-                            p,
-                            if v { "已开启非敏感打字数据同步" } else { "已关闭打字数据同步" },
-                            StatusTone::Ok,
-                        );
-                    }
-                    IDC_SET_APPNAME_TOGGLE => {
-                        let mut v = false;
-                        p.state.update_config_and_secrets(|cfg, _| {
-                            cfg.silan_include_app_name = !cfg.silan_include_app_name;
-                            v = cfg.silan_include_app_name;
-                        });
-                        let _ = InvalidateRect(p.appname_toggle, None, true);
-                        set_settings_status(
-                            p,
-                            if v { "已开启：同步事件附带应用名" } else { "已关闭：同步事件不附带应用名" },
-                            StatusTone::Ok,
-                        );
-                    }
-                    IDC_SET_SAVE_BTN => {
-                        let raw_silan = get_control_text(p.silan_url).trim().to_string();
-                        let silan_url = parse_pair_url(&raw_silan)
-                            .map(|(origin, _)| origin)
-                            .unwrap_or(raw_silan);
-                        let space_id = get_control_text(p.space_id).trim().to_string();
-                        let oai_url = get_control_text(p.oai_url).trim().to_string();
-                        let oai_key = get_control_text(p.oai_key).trim().to_string();
-                        let oai_model = get_control_text(p.oai_model).trim().to_string();
-                        let oai_fast = get_control_text(p.oai_fast).trim().to_string();
-                        p.state.update_config_and_secrets(|cfg, secrets| {
-                            cfg.silan_server_url = silan_url.clone();
-                            cfg.silan_space_id = space_id;
-                            cfg.openai_base_url = oai_url;
-                            cfg.openai_model = oai_model;
-                            cfg.openai_fast_model = oai_fast;
-                            secrets.openai_api_key = oai_key;
-                        });
-                        set_control_text(p.silan_url, &silan_url);
-                        set_settings_status(p, "所有设置已保存（凭据经 Windows DPAPI 加密）", StatusTone::Ok);
-                    }
-                    IDC_SET_PAIR_BTN => {
-                        let raw_url = get_control_text(p.silan_url).trim().to_string();
-                        let raw_tok = get_control_text(p.pair_token).trim().to_string();
-                        let space_id = get_control_text(p.space_id).trim().to_string();
+                            "外观已切换为素笺浮键"
+                        },
+                        StatusTone::Ok,
+                    );
+                }
+                IDC_SET_OPEN_ASK_BTN => {
+                    open_ask_panel(p.state.clone(), None);
+                }
+                IDC_SET_POLISH_TOGGLE => {
+                    let mut v = false;
+                    p.state.update_config_and_secrets(|cfg, _| {
+                        cfg.voice_auto_polish = !cfg.voice_auto_polish;
+                        v = cfg.voice_auto_polish;
+                    });
+                    let _ = InvalidateRect(p.polish_toggle, None, true);
+                    set_settings_status(
+                        &p,
+                        if v { "语音成文自动 AI 润色已开启" } else { "语音成文自动 AI 润色已关闭" },
+                        StatusTone::Ok,
+                    );
+                }
+                IDC_SET_SYNC_TOGGLE => {
+                    let mut v = false;
+                    p.state.update_config_and_secrets(|cfg, _| {
+                        cfg.silan_typing_sync_enabled = !cfg.silan_typing_sync_enabled;
+                        v = cfg.silan_typing_sync_enabled;
+                    });
+                    let _ = InvalidateRect(p.sync_toggle, None, true);
+                    set_settings_status(
+                        &p,
+                        if v { "已开启非敏感打字数据同步" } else { "已关闭打字数据同步" },
+                        StatusTone::Ok,
+                    );
+                }
+                IDC_SET_APPNAME_TOGGLE => {
+                    let mut v = false;
+                    p.state.update_config_and_secrets(|cfg, _| {
+                        cfg.silan_include_app_name = !cfg.silan_include_app_name;
+                        v = cfg.silan_include_app_name;
+                    });
+                    let _ = InvalidateRect(p.appname_toggle, None, true);
+                    set_settings_status(
+                        &p,
+                        if v { "已开启：同步事件附带应用名" } else { "已关闭：同步事件不附带应用名" },
+                        StatusTone::Ok,
+                    );
+                }
+                IDC_SET_SAVE_BTN => {
+                    let raw_silan = get_control_text(p.silan_url).trim().to_string();
+                    let silan_url = parse_pair_url(&raw_silan)
+                        .map(|(origin, _)| origin)
+                        .unwrap_or(raw_silan);
+                    let space_id = get_control_text(p.space_id).trim().to_string();
+                    let oai_url = get_control_text(p.oai_url).trim().to_string();
+                    let oai_key = get_control_text(p.oai_key).trim().to_string();
+                    let oai_model = get_control_text(p.oai_model).trim().to_string();
+                    let oai_fast = get_control_text(p.oai_fast).trim().to_string();
+                    p.state.update_config_and_secrets(|cfg, secrets| {
+                        cfg.silan_server_url = silan_url.clone();
+                        cfg.silan_space_id = space_id;
+                        cfg.openai_base_url = oai_url;
+                        cfg.openai_model = oai_model;
+                        cfg.openai_fast_model = oai_fast;
+                        secrets.openai_api_key = oai_key;
+                    });
+                    set_control_text(p.silan_url, &silan_url);
+                    set_settings_status(&p, "所有设置已保存（凭据经 Windows DPAPI 加密）", StatusTone::Ok);
+                }
+                IDC_SET_PAIR_BTN => {
+                    let raw_url = get_control_text(p.silan_url).trim().to_string();
+                    let raw_tok = get_control_text(p.pair_token).trim().to_string();
+                    let space_id = get_control_text(p.space_id).trim().to_string();
 
-                        // Support pasting full Silan v0.4/v0.5 pairUrl into either input box
-                        let (server, tok) = if let Some((origin, parsed_tok)) =
-                            parse_pair_url(&raw_url).or_else(|| parse_pair_url(&raw_tok))
-                        {
-                            (origin, parsed_tok)
-                        } else {
-                            (raw_url, raw_tok)
-                        };
+                    let (server, tok) = if let Some((origin, parsed_tok)) =
+                        parse_pair_url(&raw_url).or_else(|| parse_pair_url(&raw_tok))
+                    {
+                        (origin, parsed_tok)
+                    } else {
+                        (raw_url, raw_tok)
+                    };
 
-                        if server.is_empty() || tok.is_empty() {
-                            set_settings_status(
-                                p,
-                                "请填写 Silan 地址与配对码，或直接粘贴完整 pairUrl",
-                                StatusTone::Err,
-                            );
-                            return;
-                        }
-                        set_settings_status(p, "正在与 Silan 后端完成 DPoP 配对…", StatusTone::Neutral);
-                        let state = p.state.clone();
-                        let slot = p.pending_async.clone();
-                        let hwnd_raw = p.hwnd.0 as isize;
-                        std::thread::spawn(move || {
-                            let signer = state.ensure_dpop_signer();
-                            let label = format!(
-                                "Silan Windows IME ({})",
-                                std::env::var("COMPUTERNAME").unwrap_or_else(|_| "PC".into())
-                            );
-                            match exchange_pairing_token(&server, &tok, &label, &signer) {
-                                Ok(grant) => {
-                                    let dev = grant.device_id.clone().unwrap_or_default();
-                                    let default_space = if space_id.is_empty()
-                                        && grant.allowed_space_ids.len() == 1
-                                    {
-                                        grant.allowed_space_ids[0].clone()
-                                    } else {
-                                        space_id
-                                    };
-                                    state.update_config_and_secrets(|cfg, secrets| {
-                                        cfg.silan_server_url = server.clone();
-                                        cfg.silan_device_id = grant.device_id.unwrap_or_default();
-                                        cfg.silan_compartment_id =
-                                            grant.compartment_id.unwrap_or_default();
-                                        cfg.silan_allowed_space_ids = grant.allowed_space_ids;
-                                        cfg.silan_space_id = default_space;
-                                        cfg.silan_authority_epoch = grant.authority_epoch;
-                                        cfg.silan_scopes = grant.scopes;
-                                        cfg.silan_access_expires_at_ms = grant.access_expires_at_ms;
-                                        cfg.silan_renewal_expires_at_ms =
-                                            grant.renewal_expires_at_ms;
-                                        secrets.silan_access_token = grant.access_token;
-                                        if let Some(rt) = grant.refresh_token {
-                                            secrets.silan_refresh_token = rt;
-                                        }
-                                    });
-                                    post_async_settings_result(
-                                        hwnd_raw,
-                                        &slot,
-                                        format!("配对成功 · device={dev}"),
-                                        StatusTone::Ok,
-                                        true,
-                                    );
-                                }
-                                Err(e) => {
-                                    post_async_settings_result(
-                                        hwnd_raw,
-                                        &slot,
-                                        format!("配对失败：{e}"),
-                                        StatusTone::Err,
-                                        false,
-                                    );
-                                }
-                            }
-                        });
+                    if server.is_empty() || tok.is_empty() {
+                        set_settings_status(
+                            &p,
+                            "请填写 Silan 地址与配对码，或直接粘贴完整 pairUrl",
+                            StatusTone::Err,
+                        );
+                        return LRESULT(0);
                     }
-                    IDC_SET_HEALTH_BTN => {
-                        set_settings_status(p, "正在检测 Silan 后端连接状态…", StatusTone::Neutral);
-                        let state = p.state.clone();
-                        let slot = p.pending_async.clone();
-                        let hwnd_raw = p.hwnd.0 as isize;
-                        std::thread::spawn(move || {
-                            let (cfg, secrets, signer) = state.snapshot_ai_context();
-                            let Some(s) = signer else {
+                    set_settings_status(&p, "正在与 Silan 后端完成 DPoP 配对…", StatusTone::Neutral);
+                    let state = p.state.clone();
+                    let slot = p.pending_async.clone();
+                    let hwnd_raw = p.hwnd.0 as isize;
+                    std::thread::spawn(move || {
+                        let signer = state.ensure_dpop_signer();
+                        let label = format!(
+                            "Silan Windows IME ({})",
+                            std::env::var("COMPUTERNAME").unwrap_or_else(|_| "PC".into())
+                        );
+                        match exchange_pairing_token(&server, &tok, &label, &signer) {
+                            Ok(grant) => {
+                                let dev = grant.device_id.clone().unwrap_or_default();
+                                let default_space = if space_id.is_empty()
+                                    && grant.allowed_space_ids.len() == 1
+                                {
+                                    grant.allowed_space_ids[0].clone()
+                                } else {
+                                    space_id
+                                };
+                                state.update_config_and_secrets(|cfg, secrets| {
+                                    cfg.silan_server_url = server.clone();
+                                    cfg.silan_device_id = grant.device_id.unwrap_or_default();
+                                    cfg.silan_compartment_id =
+                                        grant.compartment_id.unwrap_or_default();
+                                    cfg.silan_allowed_space_ids = grant.allowed_space_ids;
+                                    cfg.silan_space_id = default_space;
+                                    cfg.silan_authority_epoch = grant.authority_epoch;
+                                    cfg.silan_scopes = grant.scopes;
+                                    cfg.silan_access_expires_at_ms = grant.access_expires_at_ms;
+                                    cfg.silan_renewal_expires_at_ms =
+                                        grant.renewal_expires_at_ms;
+                                    secrets.silan_access_token = grant.access_token;
+                                    if let Some(rt) = grant.refresh_token {
+                                        secrets.silan_refresh_token = rt;
+                                    }
+                                });
                                 post_async_settings_result(
                                     hwnd_raw,
                                     &slot,
-                                    "尚未配对 Silan 后端".into(),
+                                    format!("配对成功 · device={dev}"),
+                                    StatusTone::Ok,
+                                    true,
+                                );
+                            }
+                            Err(e) => {
+                                post_async_settings_result(
+                                    hwnd_raw,
+                                    &slot,
+                                    format!("配对失败：{e}"),
                                     StatusTone::Err,
                                     false,
                                 );
-                                return;
-                            };
-                            match check_health(&cfg.silan_server_url, &secrets.silan_access_token, &s) {
-                                Ok(h) => {
-                                    state.update_config_and_secrets(|c, _| {
-                                        c.silan_authority_epoch = h.authority_epoch;
-                                        if !h.scopes.is_empty() {
-                                            c.silan_scopes = h.scopes.clone();
-                                        }
-                                    });
-                                    post_async_settings_result(
-                                        hwnd_raw,
-                                        &slot,
-                                        format!(
-                                            "连接正常 · {} · epoch={} · scopes={}",
-                                            h.protocol_version,
-                                            h.authority_epoch,
-                                            h.scopes.join(" ")
-                                        ),
-                                        StatusTone::Ok,
-                                        true,
-                                    );
-                                }
-                                Err(e) => {
-                                    post_async_settings_result(
-                                        hwnd_raw,
-                                        &slot,
-                                        format!("健康检测失败：{e}"),
-                                        StatusTone::Err,
-                                        false,
-                                    );
-                                }
                             }
-                        });
-                    }
-                    IDC_SET_DISCONNECT_BTN => {
-                        let is_paired = p.state.config.lock().unwrap().is_silan_paired();
-                        if !is_paired {
-                            set_settings_status(p, "当前未配对 Silan 后端", StatusTone::Neutral);
-                            return;
                         }
-                        let prompt = to_wide("确定断开与当前 Silan 后端的配对吗？\n本地离线输入不受影响。");
-                        let title = to_wide("断开 Silan 连接");
+                    });
+                }
+                IDC_SET_HEALTH_BTN => {
+                    set_settings_status(&p, "正在检测 Silan 后端连接状态…", StatusTone::Neutral);
+                    let state = p.state.clone();
+                    let slot = p.pending_async.clone();
+                    let hwnd_raw = p.hwnd.0 as isize;
+                    std::thread::spawn(move || {
+                        let (cfg, secrets, signer) = state.snapshot_ai_context();
+                        let Some(s) = signer else {
+                            post_async_settings_result(
+                                hwnd_raw,
+                                &slot,
+                                "尚未配对 Silan 后端".into(),
+                                StatusTone::Err,
+                                false,
+                            );
+                            return;
+                        };
+                        match check_health(&cfg.silan_server_url, &secrets.silan_access_token, &s) {
+                            Ok(h) => {
+                                state.update_config_and_secrets(|c, _| {
+                                    c.silan_authority_epoch = h.authority_epoch;
+                                    if !h.scopes.is_empty() {
+                                        c.silan_scopes = h.scopes.clone();
+                                    }
+                                });
+                                post_async_settings_result(
+                                    hwnd_raw,
+                                    &slot,
+                                    format!(
+                                        "连接正常 · {} · epoch={} · scopes={}",
+                                        h.protocol_version,
+                                        h.authority_epoch,
+                                        h.scopes.join(" ")
+                                    ),
+                                    StatusTone::Ok,
+                                    true,
+                                );
+                            }
+                            Err(e) => {
+                                post_async_settings_result(
+                                    hwnd_raw,
+                                    &slot,
+                                    format!("健康检测失败：{e}"),
+                                    StatusTone::Err,
+                                    false,
+                                );
+                            }
+                        }
+                    });
+                }
+                IDC_SET_DISCONNECT_BTN => {
+                    let is_paired = p.state.config.lock().unwrap().is_silan_paired();
+                    if !is_paired {
+                        set_settings_status(&p, "当前未配对 Silan 后端", StatusTone::Neutral);
+                        return LRESULT(0);
+                    }
+                    let prompt = to_wide("确定断开与当前 Silan 后端的配对吗？\n本地离线输入不受影响。");
+                    let title = to_wide("断开 Silan 连接");
+                    if MessageBoxW(
+                        p.hwnd,
+                        PCWSTR(prompt.as_ptr()),
+                        PCWSTR(title.as_ptr()),
+                        MB_YESNO | MB_ICONWARNING,
+                    ) != IDYES
+                    {
+                        return LRESULT(0);
+                    }
+                    set_settings_status(&p, "正在安全断开 Silan 配对…", StatusTone::Neutral);
+                    let state = p.state.clone();
+                    let slot = p.pending_async.clone();
+                    let hwnd_raw = p.hwnd.0 as isize;
+                    std::thread::spawn(move || {
+                        let (cfg, secrets, signer) = state.snapshot_ai_context();
+                        if let Some(s) = signer {
+                            let _ = disconnect(
+                                &cfg.silan_server_url,
+                                &secrets.silan_access_token,
+                                &cfg.silan_device_id,
+                                false,
+                                &s,
+                            );
+                        }
+                        state.update_config_and_secrets(|c, sec| {
+                            c.silan_device_id.clear();
+                            c.silan_compartment_id.clear();
+                            c.silan_allowed_space_ids.clear();
+                            c.silan_space_id.clear();
+                            c.silan_scopes.clear();
+                            c.silan_authority_epoch = 0;
+                            c.silan_typing_sync_enabled = false;
+                            sec.clear_silan_session();
+                        });
+                        post_async_settings_result(
+                            hwnd_raw,
+                            &slot,
+                            "已安全断开 Silan 配对".into(),
+                            StatusTone::Ok,
+                            true,
+                        );
+                    });
+                }
+                IDC_SET_DEL_24H_BTN | IDC_SET_DEL_ALL_BTN => {
+                    let range = if id == IDC_SET_DEL_24H_BTN { "24h" } else { "all" };
+                    if range == "all" {
+                        let prompt = to_wide(
+                            "确定彻底遗忘云端所有由本输入法同步的打字事件记录吗？此操作不可撤销。",
+                        );
+                        let title = to_wide("彻底遗忘云端记录");
                         if MessageBoxW(
                             p.hwnd,
                             PCWSTR(prompt.as_ptr()),
@@ -2278,129 +2325,75 @@ unsafe extern "system" fn settings_wnd_proc(
                             MB_YESNO | MB_ICONWARNING,
                         ) != IDYES
                         {
-                            return;
+                            return LRESULT(0);
                         }
-                        set_settings_status(p, "正在安全断开 Silan 配对…", StatusTone::Neutral);
-                        let state = p.state.clone();
-                        let slot = p.pending_async.clone();
-                        let hwnd_raw = p.hwnd.0 as isize;
-                        std::thread::spawn(move || {
-                            let (cfg, secrets, signer) = state.snapshot_ai_context();
-                            if let Some(s) = signer {
-                                let _ = disconnect(
-                                    &cfg.silan_server_url,
-                                    &secrets.silan_access_token,
-                                    &cfg.silan_device_id,
-                                    false,
-                                    &s,
-                                );
-                            }
-                            state.update_config_and_secrets(|c, sec| {
-                                c.silan_device_id.clear();
-                                c.silan_compartment_id.clear();
-                                c.silan_allowed_space_ids.clear();
-                                c.silan_space_id.clear();
-                                c.silan_scopes.clear();
-                                c.silan_authority_epoch = 0;
-                                c.silan_typing_sync_enabled = false;
-                                sec.clear_silan_session();
-                            });
+                    }
+                    set_settings_status(
+                        &p,
+                        if range == "24h" {
+                            "正在清理近 24 小时云端记录…"
+                        } else {
+                            "正在彻底遗忘全部云端记录…"
+                        },
+                        StatusTone::Neutral,
+                    );
+                    let state = p.state.clone();
+                    let slot = p.pending_async.clone();
+                    let hwnd_raw = p.hwnd.0 as isize;
+                    std::thread::spawn(move || {
+                        let (cfg, secrets, signer) = state.snapshot_ai_context();
+                        let Some(s) = signer else {
                             post_async_settings_result(
                                 hwnd_raw,
                                 &slot,
-                                "已安全断开 Silan 配对".into(),
-                                StatusTone::Ok,
-                                true,
+                                "尚未配对 Silan 后端，无需清理云端记录".into(),
+                                StatusTone::Err,
+                                false,
                             );
-                        });
-                    }
-                    IDC_SET_DEL_24H_BTN | IDC_SET_DEL_ALL_BTN => {
-                        let range = if id == IDC_SET_DEL_24H_BTN { "24h" } else { "all" };
-                        if range == "all" {
-                            let prompt = to_wide(
-                                "确定彻底遗忘云端所有由本输入法同步的打字事件记录吗？此操作不可撤销。",
-                            );
-                            let title = to_wide("彻底遗忘云端记录");
-                            if MessageBoxW(
-                                p.hwnd,
-                                PCWSTR(prompt.as_ptr()),
-                                PCWSTR(title.as_ptr()),
-                                MB_YESNO | MB_ICONWARNING,
-                            ) != IDYES
-                            {
-                                return;
-                            }
-                        }
-                        set_settings_status(
-                            p,
-                            if range == "24h" {
-                                "正在清理近 24 小时云端记录…"
-                            } else {
-                                "正在彻底遗忘全部云端记录…"
-                            },
-                            StatusTone::Neutral,
-                        );
-                        let state = p.state.clone();
-                        let slot = p.pending_async.clone();
-                        let hwnd_raw = p.hwnd.0 as isize;
-                        std::thread::spawn(move || {
-                            let (cfg, secrets, signer) = state.snapshot_ai_context();
-                            let Some(s) = signer else {
+                            return;
+                        };
+                        match delete_events_by_range(
+                            &cfg.silan_server_url,
+                            &secrets.silan_access_token,
+                            &s,
+                            range,
+                        ) {
+                            Ok(count) => {
                                 post_async_settings_result(
                                     hwnd_raw,
                                     &slot,
-                                    "尚未配对 Silan 后端，无需清理云端记录".into(),
+                                    format!("已完成：共清理 {count} 条云端打字事件（range={range}）"),
+                                    StatusTone::Ok,
+                                    false,
+                                );
+                            }
+                            Err(e) => {
+                                post_async_settings_result(
+                                    hwnd_raw,
+                                    &slot,
+                                    format!("清理失败：{e}"),
                                     StatusTone::Err,
                                     false,
                                 );
-                                return;
-                            };
-                            match delete_events_by_range(
-                                &cfg.silan_server_url,
-                                &secrets.silan_access_token,
-                                &s,
-                                range,
-                            ) {
-                                Ok(count) => {
-                                    post_async_settings_result(
-                                        hwnd_raw,
-                                        &slot,
-                                        format!("已完成：共清理 {count} 条云端打字事件（range={range}）"),
-                                        StatusTone::Ok,
-                                        false,
-                                    );
-                                }
-                                Err(e) => {
-                                    post_async_settings_result(
-                                        hwnd_raw,
-                                        &slot,
-                                        format!("清理失败：{e}"),
-                                        StatusTone::Err,
-                                        false,
-                                    );
-                                }
                             }
-                        });
-                    }
-                    IDC_SET_OPEN_DIR_BTN => {
-                        if let Some(dir) = p.state.config_path.parent() {
-                            let _ = std::fs::create_dir_all(dir);
-                            let wide = to_wide(&dir.to_string_lossy());
-                            let _ = ShellExecuteW(
-                                p.hwnd,
-                                w!("open"),
-                                PCWSTR(wide.as_ptr()),
-                                PCWSTR::null(),
-                                PCWSTR::null(),
-                                SW_SHOW,
-                            );
                         }
-                    }
-                    _ => {}
+                    });
                 }
-            });
-            if let Some(st) = open_ask_after {
-                open_ask_panel(st, None);
+                IDC_SET_OPEN_DIR_BTN => {
+                    if let Some(dir) = p.state.config_path.parent() {
+                        let _ = std::fs::create_dir_all(dir);
+                        let wide = to_wide(&dir.to_string_lossy());
+                        let _ = ShellExecuteW(
+                            p.hwnd,
+                            w!("open"),
+                            PCWSTR(wide.as_ptr()),
+                            PCWSTR::null(),
+                            PCWSTR::null(),
+                            SW_SHOW,
+                        );
+                    }
+                }
+                _ => {}
             }
             LRESULT(0)
         }
@@ -2409,5 +2402,6 @@ unsafe extern "system" fn settings_wnd_proc(
             LRESULT(0)
         }
         _ => DefWindowProcW(hwnd, msg, wparam, lparam),
-    }
+    }))
+    .unwrap_or_else(|_| DefWindowProcW(hwnd, msg, wparam, lparam))
 }

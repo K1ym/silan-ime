@@ -3,7 +3,7 @@
 ; librime v1.19.0, pre-deployed Silan dictionaries, and Silan brand icon into a single installer.
 
 #ifndef MyAppVersion
-  #define MyAppVersion "0.2.0"
+  #define MyAppVersion "0.2.1"
 #endif
 
 #ifndef StageDir

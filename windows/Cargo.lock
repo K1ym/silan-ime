@@ -821,7 +821,7 @@ dependencies = [
 
 [[package]]
 name = "silan-ime-core"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "base64",
  "p256",
@@ -835,7 +835,7 @@ dependencies = [
 
 [[package]]
 name = "silan-ime-server"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "base64",
  "serde",
@@ -848,7 +848,7 @@ dependencies = [
 
 [[package]]
 name = "silan-ime-tsf"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "serde_json",
  "silan-ime-core",
