@@ -10,6 +10,9 @@ mod register;
 mod tip;
 
 #[cfg(windows)]
+pub(crate) use win_entry::{dec_object_count, inc_object_count};
+
+#[cfg(windows)]
 mod win_entry {
     use crate::guids::CLSID_SILAN_IME;
     use crate::register::{register_server, unregister_server};
@@ -27,6 +30,15 @@ mod win_entry {
 
     static MODULE_HANDLE: AtomicIsize = AtomicIsize::new(0);
     static LOCK_COUNT: AtomicUsize = AtomicUsize::new(0);
+    static OBJECT_COUNT: AtomicUsize = AtomicUsize::new(0);
+
+    pub fn inc_object_count() {
+        OBJECT_COUNT.fetch_add(1, Ordering::AcqRel);
+    }
+
+    pub fn dec_object_count() {
+        OBJECT_COUNT.fetch_sub(1, Ordering::AcqRel);
+    }
 
     fn current_hmodule() -> HMODULE {
         HMODULE(MODULE_HANDLE.load(Ordering::Acquire) as *mut c_void)
@@ -101,7 +113,7 @@ mod win_entry {
 
     #[no_mangle]
     pub extern "system" fn DllCanUnloadNow() -> HRESULT {
-        if LOCK_COUNT.load(Ordering::Acquire) == 0 {
+        if LOCK_COUNT.load(Ordering::Acquire) == 0 && OBJECT_COUNT.load(Ordering::Acquire) == 0 {
             S_OK
         } else {
             S_FALSE
