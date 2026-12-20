@@ -69,7 +69,7 @@ Filename: "{app}\silan_ime_server.exe"; Description: "Launch Silan IME backgroun
 
 [UninstallRun]
 Filename: "{sys}\taskkill.exe"; Parameters: "/F /IM silan_ime_server.exe"; Flags: runhidden waituntilterminated; RunOnceId: "KillSilanServer"
-Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\register-tip-user.ps1"" -Action disable"; Flags: runhidden waituntilterminated runasoriginaluser; RunOnceId: "DisableSilanTip"
+Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\register-tip-user.ps1"" -Action disable"; Flags: runhidden waituntilterminated; RunOnceId: "DisableSilanTip"
 Filename: "{sys}\regsvr32.exe"; Parameters: "/u /s ""{app}\silan_tsf.dll"""; Flags: runhidden waituntilterminated; RunOnceId: "UnregSilanTsf"
 
 [Code]
